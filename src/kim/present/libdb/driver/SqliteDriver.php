@@ -1,0 +1,116 @@
+<?php
+
+/**
+ *
+ *  ____                           _   _  ___
+ * |  _ \ _ __ ___  ___  ___ _ __ | |_| |/ (_)_ __ ___
+ * | |_) | '__/ _ \/ __|/ _ \ '_ \| __| ' /| | '_ ` _ \
+ * |  __/| | |  __/\__ \  __/ | | | |_| . \| | | | | | |
+ * |_|   |_|  \___||___/\___|_| |_|\__|_|\_\_|_| |_| |_|
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the MIT License. see <https://opensource.org/licenses/MIT>.
+ *
+ * @author       PresentKim (debe3721@gmail.com)
+ * @link         https://github.com/PresentKim
+ * @license      https://opensource.org/licenses/MIT MIT License
+ *
+ *   (\ /)
+ *  ( . .) ♥
+ *  c(")(")
+ *
+ * @noinspection PhpUnused
+ */
+
+declare(strict_types=1);
+
+namespace kim\present\libdb\driver;
+
+use kim\present\libdb\CompiledQuery;
+use kim\present\libdb\QueryMode;
+use kim\present\libdb\QueryResult;
+use kim\present\libdb\SqlException;
+use SQLite3;
+
+/** Driver for SQLite files and in-memory databases. */
+final class SqliteDriver implements Driver{
+    private SQLite3 $db;
+
+    /**
+     * @throws SqlException if the database cannot be opened
+     */
+    public function __construct(string $file){
+        try{
+            $this->db = new SQLite3($file);
+            $this->db->enableExceptions(true);
+            $this->db->busyTimeout(5000);
+            $this->db->exec("PRAGMA foreign_keys = ON");
+            if($file !== ":memory:"){
+                $this->db->exec("PRAGMA journal_mode = WAL");
+            }
+        }catch(\Throwable $e){
+            throw new SqlException("Failed to open SQLite database \"$file\": " . $e->getMessage(), "", $e);
+        }
+    }
+
+    public function execute(CompiledQuery $query) : QueryResult{
+        try{
+            $statement = $this->db->prepare($query->sql);
+            if($statement === false){
+                throw new \RuntimeException($this->db->lastErrorMsg());
+            }
+            try{
+                foreach($query->params as $index => $value){
+                    $statement->bindValue($index + 1, $value, self::typeOf($value));
+                }
+                $result = $statement->execute();
+                if($result === false){
+                    throw new \RuntimeException($this->db->lastErrorMsg());
+                }
+                try{
+                    return $this->read($query->mode, $result);
+                }finally{
+                    $result->finalize();
+                }
+            }finally{
+                $statement->close();
+            }
+        }catch(\Throwable $e){
+            throw new SqlException($e->getMessage(), $query->sql, $e);
+        }
+    }
+
+    public function close() : void{
+        $this->db->close();
+    }
+
+    private function read(QueryMode $mode, \SQLite3Result $result) : QueryResult{
+        switch($mode){
+            case QueryMode::SELECT:
+                $rows = [];
+                while(($row = $result->fetchArray(SQLITE3_ASSOC)) !== false){
+                    $rows[] = ValueNormalizer::normalizeRow($row);
+                }
+                return new QueryResult($rows);
+            case QueryMode::CHANGE:
+                return new QueryResult([], $this->db->changes());
+            case QueryMode::INSERT:
+                $changes = $this->db->changes();
+                return new QueryResult([], $changes, $changes > 0 ? $this->db->lastInsertRowID() : 0);
+            default:
+                //SQLite3Stmt::execute() already ran the statement to completion
+                return new QueryResult();
+        }
+    }
+
+    private static function typeOf(int|float|string|null $value) : int{
+        return match(true){
+            $value === null => SQLITE3_NULL,
+            is_int($value) => SQLITE3_INTEGER,
+            is_float($value) => SQLITE3_FLOAT,
+            //binary strings keep their exact bytes only as BLOB
+            mb_check_encoding($value, "UTF-8") => SQLITE3_TEXT,
+            default => SQLITE3_BLOB
+        };
+    }
+}
