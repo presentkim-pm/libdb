@@ -1,0 +1,100 @@
+<?php
+
+/**
+ *
+ *  ____                           _   _  ___
+ * |  _ \ _ __ ___  ___  ___ _ __ | |_| |/ (_)_ __ ___
+ * | |_) | '__/ _ \/ __|/ _ \ '_ \| __| ' /| | '_ ` _ \
+ * |  __/| | |  __/\__ \  __/ | | | |_| . \| | | | | | |
+ * |_|   |_|  \___||___/\___|_| |_|\__|_|\_\_|_| |_| |_|
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the MIT License. see <https://opensource.org/licenses/MIT>.
+ *
+ * @author       PresentKim (debe3721@gmail.com)
+ * @link         https://github.com/PresentKim
+ * @license      https://opensource.org/licenses/MIT MIT License
+ *
+ *   (\ /)
+ *  ( . .) ♥
+ *  c(")(")
+ *
+ * @noinspection PhpUnused
+ */
+
+declare(strict_types=1);
+
+namespace kim\present\libdb\dialect;
+
+use kim\present\libdb\DialectType;
+use kim\present\libdb\schema\Column;
+use kim\present\libdb\schema\Table;
+
+/** SQL for SQLite 3.24 and newer. */
+final class SqliteDialect extends AbstractDialect{
+    public function getType() : DialectType{
+        return DialectType::SQLITE;
+    }
+
+    public function quoteIdentifier(string $name) : string{
+        return "\"" . str_replace("\"", "\"\"", $name) . "\"";
+    }
+
+    public function compileCreateTable(Table $table) : array{
+        $this->assertValidKeys($table);
+        $primaryKey = $table->getPrimaryKey();
+
+        $definitions = [];
+        foreach($table->getColumns() as $column){
+            if($column->isAutoIncrement()){
+                // SQLite only auto increments a column declared exactly as INTEGER PRIMARY KEY AUTOINCREMENT
+                $definitions[] = $this->quoteIdentifier($column->getName()) . " INTEGER PRIMARY KEY AUTOINCREMENT";
+                continue;
+            }
+            $definition = $this->compileColumnBase($column);
+            if($column->isUnique()){
+                $definition .= " UNIQUE";
+            }
+            $definitions[] = $definition;
+        }
+        if($primaryKey !== [] && !$primaryKey[0]->isAutoIncrement()){
+            $definitions[] = "PRIMARY KEY " . $this->compileNameList(array_map(
+                static fn(Column $column) : string => $column->getName(),
+                $primaryKey
+            ));
+        }
+        array_push($definitions, ...$this->compileForeignKeys($table));
+
+        $statements = [
+            "CREATE TABLE IF NOT EXISTS " . $this->quoteIdentifier($table->getName())
+            . " (" . implode(", ", $definitions) . ")"
+        ];
+        foreach($table->getIndexes() as $index){
+            $statements[] = "CREATE " . ($index->unique ? "UNIQUE " : "") . "INDEX IF NOT EXISTS "
+                . $this->quoteIdentifier($index->name) . " ON " . $this->quoteIdentifier($table->getName())
+                . " " . $this->compileNameList($index->columns);
+        }
+        return $statements;
+    }
+
+    public function compileInsertPrefix(bool $orIgnore) : string{
+        return $orIgnore ? "INSERT OR IGNORE INTO" : "INSERT INTO";
+    }
+
+    public function compileEmptyInsertValues() : string{
+        return "DEFAULT VALUES";
+    }
+
+    public function compileUpsertClause(array $keys, string $assignments) : string{
+        $target = $this->compileNameList(array_map(static fn(Column $column) : string => $column->getName(), $keys));
+        return " ON CONFLICT" . $target . ($assignments === "" ? " DO NOTHING" : " DO UPDATE SET " . $assignments);
+    }
+
+    public function compileExcluded(Column $column) : string{
+        return "excluded." . $this->quoteIdentifier($column->getName());
+    }
+
+    public function compileForUpdate() : string{
+        return "";
+    }
+}

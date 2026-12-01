@@ -1,0 +1,188 @@
+<?php
+
+/**
+ *
+ *  ____                           _   _  ___
+ * |  _ \ _ __ ___  ___  ___ _ __ | |_| |/ (_)_ __ ___
+ * | |_) | '__/ _ \/ __|/ _ \ '_ \| __| ' /| | '_ ` _ \
+ * |  __/| | |  __/\__ \  __/ | | | |_| . \| | | | | | |
+ * |_|   |_|  \___||___/\___|_| |_|\__|_|\_\_|_| |_| |_|
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the MIT License. see <https://opensource.org/licenses/MIT>.
+ *
+ * @author       PresentKim (debe3721@gmail.com)
+ * @link         https://github.com/PresentKim
+ * @license      https://opensource.org/licenses/MIT MIT License
+ *
+ *   (\ /)
+ *  ( . .) ♥
+ *  c(")(")
+ *
+ * @noinspection PhpUnused
+ */
+
+declare(strict_types=1);
+
+namespace kim\present\libdb\schema;
+
+use kim\present\libdb\dialect\Dialect;
+use kim\present\libdb\expr\Expression;
+use kim\present\libdb\expr\ParamBag;
+use kim\present\libdb\schema\type\ColumnType;
+use kim\present\libdb\schema\type\NullableType;
+
+/**
+ * A column of a table. It is both the schema of the column and an expression that refers to it in queries.
+ * Columns are created by the factories of {@link Table}, which also register them.
+ *
+ * @template-covariant T
+ * @extends Expression<T>
+ */
+final class Column extends Expression{
+    private bool $primaryKey = false;
+    private bool $autoIncrement = false;
+    private bool $unique = false;
+    private bool $hasDefault = false;
+    private int|float|string|null $default = null;
+    /** @var Column<mixed>|null */
+    private ?Column $reference = null;
+    private ReferenceOption $onDelete = ReferenceOption::RESTRICT;
+
+    /**
+     * @internal use the column factories of {@link Table}
+     *
+     * @param ColumnType<T> $type
+     */
+    public function __construct(
+        private readonly Table $table,
+        private readonly string $name,
+        private readonly ColumnType $type
+    ){}
+
+    public function getTable() : Table{
+        return $this->table;
+    }
+
+    public function getName() : string{
+        return $this->name;
+    }
+
+    /** @return ColumnType<T> */
+    public function getType() : ColumnType{
+        return $this->type;
+    }
+
+    public function isPrimaryKey() : bool{
+        return $this->primaryKey;
+    }
+
+    public function isAutoIncrement() : bool{
+        return $this->autoIncrement;
+    }
+
+    public function isUnique() : bool{
+        return $this->unique;
+    }
+
+    public function hasDefault() : bool{
+        return $this->hasDefault;
+    }
+
+    /** Returns the default value as stored in the database. Only meaningful if {@link hasDefault()} is true. */
+    public function getDefault() : int|float|string|null{
+        return $this->default;
+    }
+
+    /** @return Column<mixed>|null the column this one references, if any */
+    public function getReference() : ?Column{
+        return $this->reference;
+    }
+
+    public function getOnDelete() : ReferenceOption{
+        return $this->onDelete;
+    }
+
+    /**
+     * Makes this column (part of) the primary key of the table.
+     *
+     * @return $this
+     */
+    public function primaryKey() : static{
+        $this->primaryKey = true;
+        return $this;
+    }
+
+    /**
+     * Makes the database assign increasing values to this column when none is given. The column must be the primary key.
+     *
+     * @return $this
+     */
+    public function autoIncrement() : static{
+        $this->autoIncrement = true;
+        return $this;
+    }
+
+    /**
+     * Forbids two rows from having the same value in this column.
+     *
+     * @return $this
+     */
+    public function unique() : static{
+        $this->unique = true;
+        return $this;
+    }
+
+    /**
+     * Sets the value used when an insert does not give one.
+     *
+     * @template V of T
+     * @param V $value
+     * @return $this
+     */
+    public function default(mixed $value) : static{
+        $this->default = $this->type->toDatabase($value);
+        $this->hasDefault = true;
+        return $this;
+    }
+
+    /**
+     * Adds a foreign key to the target column.
+     *
+     * @template V of T
+     * @param Column<V> $target
+     * @return $this
+     */
+    public function references(Column $target, ReferenceOption $onDelete = ReferenceOption::RESTRICT) : static{
+        $this->reference = $target;
+        $this->onDelete = $onDelete;
+        return $this;
+    }
+
+    /**
+     * Returns a column that also accepts NULL. The new column takes the place of this one in the table, so this
+     * object must not be used afterwards: assign the result to the property that held this column.
+     *
+     * @return Column<T|null>
+     */
+    public function nullable() : Column{
+        $nullable = new Column($this->table, $this->name, new NullableType($this->type));
+        $nullable->primaryKey = $this->primaryKey;
+        $nullable->autoIncrement = $this->autoIncrement;
+        $nullable->unique = $this->unique;
+        $nullable->hasDefault = $this->hasDefault;
+        $nullable->default = $this->default;
+        $nullable->reference = $this->reference;
+        $nullable->onDelete = $this->onDelete;
+        $this->table->replaceColumn($this, $nullable);
+        return $nullable;
+    }
+
+    public function compile(Dialect $dialect, ParamBag $params) : string{
+        return $dialect->quoteIdentifier($this->table->getName()) . "." . $dialect->quoteIdentifier($this->name);
+    }
+
+    public function getValueType() : ColumnType{
+        return $this->type;
+    }
+}
