@@ -1,0 +1,34 @@
+{
+  "name": "presentkim/library-name",
+  "description": "Description of Library",
+  "type": "library",
+  "license": "MIT",
+  "require": {
+    "php": "^8.4",
+    "pocketmine/pocketmine-mp": "^5.0"
+  },
+  "require-dev": {
+    "axolotl-pm/pocketmine-mp": "^5.51",
+    "phpstan/phpstan": "^2.1",
+    "phpstan/phpstan-phpunit": "^2.0",
+    "phpstan/phpstan-strict-rules": "^2.0",
+    "phpunit/phpunit": "^12.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "kim\\present\\libraryname\\": "src/kim/present/libraryname/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "kim\\present\\libraryname\\tests\\": "tests/"
+    }
+  },
+  "scripts": {
+    "test": "phpunit",
+    "analyse": "phpstan analyse --no-progress"
+  },
+  "config": {
+    "sort-packages": true
+  }
+}
