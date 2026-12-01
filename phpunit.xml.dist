@@ -8,7 +8,7 @@
          failOnNotice="true"
          displayDetailsOnTestsThatTriggerDeprecations="true">
   <testsuites>
-    <testsuite name="libsql">
+    <testsuite name="libdb">
       <directory>tests</directory>
     </testsuite>
   </testsuites>

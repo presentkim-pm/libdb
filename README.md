@@ -12,8 +12,8 @@
 <!-- PROJECT LOGO -->
 <br />
 <div align="center">
-  <img src="https://raw.githubusercontent.com/presentkim-pm/libsql/main/assets/icon.png" alt="Logo" width="80" height="80"/>
-  <h3>libsql</h3>
+  <img src="https://raw.githubusercontent.com/presentkim-pm/libdb/main/assets/icon.png" alt="Logo" width="80" height="80"/>
+  <h3>libdb</h3>
   <p align="center">
     A library for axolotl-pm/PocketMine-MP
 
@@ -23,7 +23,7 @@
 </div>
 
 ```php
-echo Libsql::greet("Steve"); // Hello, Steve!
+echo Libdb::greet("Steve"); // Hello, Steve!
 ```
 
 -----
@@ -31,7 +31,7 @@ echo Libsql::greet("Steve"); // Hello, Steve!
 ## 📦 Installation
 
 ```sh
-composer require presentkim/libsql
+composer require presentkim/libdb
 ```
 
 | Requirement | Version                                                          |
@@ -47,20 +47,20 @@ composer require presentkim/libsql
 ## 🚀 Quick start
 
 ```php
-use kim\present\libsql\Libsql;
+use kim\present\libdb\Libdb;
 
-$message = Libsql::greet($player->getName()); // "Hello, Steve!"
+$message = Libdb::greet($player->getName()); // "Hello, Steve!"
 ```
 
 -----
 
 ## 📖 API reference
 
-All classes are in `kim\present\libsql`.
+All classes are in `kim\present\libdb`.
 
 | Method                                  | Description                                    |
 |-----------------------------------------|------------------------------------------------|
-| `Libsql::greet(string $name) : string` | Returns a greeting for the given name (example) |
+| `Libdb::greet(string $name) : string` | Returns a greeting for the given name (example) |
 
 -----
 
@@ -81,23 +81,23 @@ The server's native extensions are not needed for the tests, so `ext-*` requirem
 Distributed under the **MIT** License. See [LICENSE][license-url] for more information.
 
 
-[packagist-badge]: https://img.shields.io/packagist/v/presentkim/libsql.svg?style=for-the-badge
+[packagist-badge]: https://img.shields.io/packagist/v/presentkim/libdb.svg?style=for-the-badge
 
-[packagist-url]: https://packagist.org/packages/presentkim/libsql
+[packagist-url]: https://packagist.org/packages/presentkim/libdb
 
-[ci-badge]: https://img.shields.io/github/actions/workflow/status/presentkim-pm/libsql/ci.yml?branch=main&style=for-the-badge
+[ci-badge]: https://img.shields.io/github/actions/workflow/status/presentkim-pm/libdb/ci.yml?branch=main&style=for-the-badge
 
-[ci-url]: https://github.com/presentkim-pm/libsql/actions/workflows/ci.yml
+[ci-url]: https://github.com/presentkim-pm/libdb/actions/workflows/ci.yml
 
-[stars-badge]: https://img.shields.io/github/stars/presentkim-pm/libsql.svg?style=for-the-badge
+[stars-badge]: https://img.shields.io/github/stars/presentkim-pm/libdb.svg?style=for-the-badge
 
-[license-badge]: https://img.shields.io/github/license/presentkim-pm/libsql.svg?style=for-the-badge
+[license-badge]: https://img.shields.io/github/license/presentkim-pm/libdb.svg?style=for-the-badge
 
-[stars-url]: https://github.com/presentkim-pm/libsql/stargazers
+[stars-url]: https://github.com/presentkim-pm/libdb/stargazers
 
-[issues-url]: https://github.com/presentkim-pm/libsql/issues
+[issues-url]: https://github.com/presentkim-pm/libdb/issues
 
-[license-url]: https://github.com/presentkim-pm/libsql/blob/main/LICENSE
+[license-url]: https://github.com/presentkim-pm/libdb/blob/main/LICENSE
 
 [axolotl-url]: https://github.com/axolotl-pm/PocketMine-MP
 

@@ -1,11 +1,12 @@
 {
-  "name": "presentkim/libsql",
-  "description": "A library for axolotl-pm/PocketMine-MP",
+  "name": "presentkim/libdb",
+  "description": "Async SQL library for axolotl-pm/PocketMine-MP: typed table objects, a query DSL and raw SQL on SQLite and MySQL worker threads",
   "type": "library",
   "license": "MIT",
   "require": {
     "php": "^8.4",
-    "pocketmine/pocketmine-mp": "^5.0"
+    "pocketmine/pocketmine-mp": "^5.0",
+    "sof3/await-generator": "^3.6.1"
   },
   "require-dev": {
     "axolotl-pm/pocketmine-mp": "^5.51",
@@ -16,12 +17,12 @@
   },
   "autoload": {
     "psr-4": {
-      "kim\\present\\libsql\\": "src/kim/present/libsql/"
+      "kim\\present\\libdb\\": "src/kim/present/libdb/"
     }
   },
   "autoload-dev": {
     "psr-4": {
-      "kim\\present\\libsql\\tests\\": "tests/"
+      "kim\\present\\libdb\\tests\\": "tests/"
     }
   },
   "scripts": {
