@@ -31,3 +31,40 @@ jobs:
 
       - name: Run tests
         run: composer test
+
+  mysql:
+    name: MySQL (PHP 8.4)
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: libdb_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      LIBDB_MYSQL_HOST: 127.0.0.1
+      LIBDB_MYSQL_USER: root
+      LIBDB_MYSQL_PASSWORD: root
+      LIBDB_MYSQL_SCHEMA: libdb_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: mysqli, sqlite3
+          coverage: none
+          ini-values: error_reporting=-1, zend.assertions=1
+
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress --ignore-platform-req='ext-*'
+
+      - name: Run MySQL tests
+        run: composer test -- tests/MysqlDatabaseTest.php
