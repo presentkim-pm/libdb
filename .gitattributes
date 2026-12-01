@@ -7,3 +7,4 @@
 /tests export-ignore
 /phpunit.xml.dist export-ignore
 /.editorconfig export-ignore
+/stubs export-ignore

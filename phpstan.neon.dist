@@ -7,8 +7,8 @@ parameters:
 	level: 9
 	checkMissingCallableSignature: true
 	treatPhpDocTypesAsCertain: false
-	stubFiles:
-		- vendor/axolotl-pm/pocketmine-mp/tests/phpstan/stubs/pmmpthread.stub
+	scanFiles:
+		- stubs/pmmpthread.php
 	paths:
 		- src
 		- tests
