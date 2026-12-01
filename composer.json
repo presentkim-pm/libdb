@@ -1,6 +1,6 @@
 {
-  "name": "presentkim/library-name",
-  "description": "Description of Library",
+  "name": "presentkim/libsql",
+  "description": "A library for axolotl-pm/PocketMine-MP",
   "type": "library",
   "license": "MIT",
   "require": {
@@ -16,12 +16,12 @@
   },
   "autoload": {
     "psr-4": {
-      "kim\\present\\libraryname\\": "src/kim/present/libraryname/"
+      "kim\\present\\libsql\\": "src/kim/present/libsql/"
     }
   },
   "autoload-dev": {
     "psr-4": {
-      "kim\\present\\libraryname\\tests\\": "tests/"
+      "kim\\present\\libsql\\tests\\": "tests/"
     }
   },
   "scripts": {
