@@ -15,7 +15,7 @@
   <img src="https://raw.githubusercontent.com/presentkim-pm/libdb/main/assets/icon.png" alt="Logo" width="80" height="80"/>
   <h3>libdb</h3>
   <p align="center">
-    Async SQL for axolotl-pm/PocketMine-MP: tables as objects, a typed query DSL and raw SQL on SQLite and MySQL
+    Async SQL for axolotl-pm/PocketMine-MP: write the DAO class and libdb does the rest, with a typed query DSL and raw SQL for special cases, on SQLite and MySQL
 
 [Packagist][packagist-url] · [Changelog](CHANGELOG.md) · [Report a bug][issues-url] · [Request a feature][issues-url]
 
@@ -23,14 +23,22 @@
 </div>
 
 ```php
-$id = yield from $db->insert($users)->set($users->name, "Steve")->set($users->coins, 100)->execute();
-
-yield from $db->update($users)->set($users->coins, $users->coins->plus(50))->where($users->id->eq($id))->execute();
-
-$rows = yield from $db->select($users)->where($users->coins->gte(100))->orderBy($users->coins->desc())->limit(10)->fetchAll();
-foreach($rows as $row){
-    echo $row->get($users->name) . ": " . $row->get($users->coins); // typed: string and int
+#[Table("users")]
+final class User extends Entity{
+    #[Id, AutoIncrement]
+    public int $id;
+    #[Varchar(32), Unique]
+    public string $name;
+    public int $coins = 0;
 }
+
+$repo = $db->entities(User::class);
+$user = yield from $repo->findById(1);
+$user->coins += 10; // that is all: libdb sends the UPDATE for you, batched with every other change of the tick
+
+$new = new User();
+$new->name = "Steve";
+$repo->persist($new); // INSERTs of the same tick share one multi-row statement
 ```
 
 -----
@@ -40,12 +48,13 @@ foreach($rows as $row){
 An async SQL library for plugins that replaces [poggit/libasynql][libasynql-url]. Queries run on worker threads and
 come back as [await-generator][await-generator-url] generators.
 
-- **Typed tables** : declare a `Table` class once, and every column is a typed object. `$row->get($users->coins)` is an
-  `int` for PHPStan and at runtime, with no string keys to mistype
-- **Entities** : load a row as an object, change its properties, and libdb sends the `UPDATE` for you at the end of
-  the tick. `$user->coins += 10;` is all it takes
-- **Query DSL and raw SQL** : `select` / `insert` / `update` / `delete` / `upsert` / `batchInsert` with joins and
-  aggregates, or plain SQL with `?` and `:name` parameters when you want full control
+- **Write the DAO class, nothing else** : declare a class with typed public properties and a few attributes. libdb
+  derives the table, creates it, loads rows as objects and tracks your changes. `$user->coins += 10;` is all it takes
+- **Fast by default** : every change and new row of a tick is sent in one batch, as one worker round trip and one
+  transaction. Loaded rows are kept in memory, so `findById()` of a loaded entity costs no query
+- **Typed tables and query DSL** : when you need joins, aggregates or upserts, declare a `Table` class and every
+  column is a typed object. `$row->get($users->coins)` is an `int` for PHPStan and at runtime. Plain SQL with `?` and
+  `:name` parameters is there when you want full control
 - **SQLite and MySQL** : the same code runs on both. The DSL compiles per dialect, and raw SQL can be given per dialect
 - **Worker threads** : SQLite uses one worker, MySQL a configurable pool. The server thread is never blocked
 - **Transactions and migrations** : `$db->transaction()` commits or rolls back for you, `$db->migrate()` applies
@@ -117,10 +126,9 @@ final class MyPlugin extends PluginBase{
     protected function onEnable() : void{
         $this->saveDefaultConfig();
         $this->db = Database::create($this, $this->getConfig()->get("database"));
-        $users = new Users();
 
-        Await::f2c(function() use ($users) : \Generator{
-            yield from $this->db->createMissing($users);
+        Await::f2c(function() : \Generator{
+            yield from $this->db->entities(User::class)->createTable();
         });
     }
 
@@ -133,7 +141,144 @@ final class MyPlugin extends PluginBase{
 You can also build the config in code: `DatabaseConfig::sqlite("data.sqlite")` or
 `DatabaseConfig::mysql("127.0.0.1", "root", "", "myplugin", port: 3306, workers: 2)`.
 
-### Define a table
+### Quick start: entities
+
+An entity is a row as an object, and its class is all you write. Public properties are the columns, attributes add
+what the types cannot say. libdb builds the table from the class, so there is no table class, no SQL and no mapping.
+
+```php
+use kim\present\libdb\entity\attribute\AutoIncrement;
+use kim\present\libdb\entity\attribute\Id;
+use kim\present\libdb\entity\attribute\Index;
+use kim\present\libdb\entity\attribute\Table;
+use kim\present\libdb\entity\attribute\Transient;
+use kim\present\libdb\entity\attribute\Unique;
+use kim\present\libdb\entity\attribute\Varchar;
+use kim\present\libdb\entity\Entity;
+
+enum Rank : string{
+    case MEMBER = "member";
+    case ADMIN = "admin";
+}
+
+#[Table("users")]
+final class User extends Entity{
+    #[Id, AutoIncrement]
+    public int $id;
+    #[Varchar(32), Unique]
+    public string $name;
+    #[Index]
+    public int $coins = 0;
+    public ?string $nick = null;
+    public Rank $rank = Rank::MEMBER; // a backed enum is stored as its value
+    /** @var list<string> */
+    public array $tags = []; // stored as JSON
+    #[Transient]
+    public int $cacheOnly = 0; // not stored
+}
+```
+
+```php
+$repo = $db->entities(User::class); // EntityRepository<User>
+yield from $repo->createTable();    // CREATE TABLE and CREATE INDEX IF NOT EXISTS, from the class
+
+// create: a plain object, a plain constructor
+$steve = new User();
+$steve->name = "Steve";
+$repo->persist($steve);      // queued. The INSERT goes out at the end of the tick, with the other new users
+$alex = new User();
+$alex->name = "Alex";
+yield from $repo->add($alex); // or insert now and wait: $alex->id is filled in
+
+// read
+$user = yield from $repo->findById($alex->id);         // ?User. Answered from memory if it is loaded
+$admins = yield from $repo->findBy(["rank" => Rank::ADMIN], orderBy: ["coins" => "DESC"], limit: 10); // list<User>
+$one = yield from $repo->findOneBy(["name" => "Steve"]); // ?User
+$count = yield from $repo->count(["rank" => Rank::ADMIN]);
+$all = yield from $repo->findAll();
+
+// change: assign as usual. Nothing is sent now, the UPDATE (changed columns only) goes out at the end of the tick
+$user->coins += 10;
+$user->tags[] = "vip"; // arrays are tracked too
+
+yield from $repo->save($user);    // optional: send this entity's change now and wait
+yield from $repo->refresh($user); // reload from the database, drops unsent changes
+yield from $repo->remove($user);  // DELETE now. $user is detached: reading works, changing it throws
+yield from $repo->flush();        // send everything of this repository now
+```
+
+Everything that is waiting at the end of a tick, changes and new rows of every repository, is sent as **one batch**:
+one trip to the worker and one transaction. Rows of the same shape share one multi-row `INSERT`, and an `UPDATE` only
+sets the columns you changed. `findBy()`, `findOneBy()` and `count()` send what is waiting first, so a query always
+sees your own changes.
+
+How a class is read:
+
+| Property                       | Column on SQLite / MySQL                                                              |
+|--------------------------------|---------------------------------------------------------------------------------------|
+| `int`                          | `INTEGER` / `INT`, or `BIGINT` with `#[Long]`                                         |
+| `float`                        | `REAL` / `DOUBLE`                                                                     |
+| `bool`                         | `INTEGER` / `TINYINT(1)`                                                              |
+| `string`                       | `TEXT` / `VARCHAR(255)`, or `#[Varchar(n)]`, `#[Text]` (`TEXT`), `#[Blob]` (`BLOB` / `LONGBLOB`) |
+| `array`                        | JSON (`TEXT` / `JSON`), read back as an array                                         |
+| backed enum                    | its value: `TEXT` / `VARCHAR(64)` for string enums, `INTEGER` / `INT` for int enums   |
+| `?T`                           | the column of `T`, nullable                                                           |
+
+- Attributes (all in `kim\present\libdb\entity\attribute`): `#[Table("name")]` on the class (the default is the class
+  name in snake case), `#[Id]` on exactly one property, `#[AutoIncrement]`, `#[Column("name")]` to rename,
+  `#[Varchar]`, `#[Text]`, `#[Blob]`, `#[Long]`, `#[Json]`, `#[Unique]`, `#[Index]`, `#[UniqueIndex]`, `#[Transient]`.
+  `#[Index("group")]` on several properties makes one composite index, in declaration order. `#[UniqueIndex]` works the
+  same
+- A default value in the class (`public int $coins = 0;`) is the `DEFAULT` of the column when it is a number, string,
+  bool or enum, and it is what a new object starts with. Only public, non-static properties are stored. Other
+  properties, and `#[Transient]` ones, are yours
+- A class that cannot be mapped (no `#[Id]`, an `object` property, a readonly property other than the id, ...) throws a
+  `LogicException` that names the property, the first time the class is used
+- A persisted property without a default must be set before `persist()` (`#[AutoIncrement]` ids are filled in by the
+  insert). The id can be `readonly` and set by the constructor, and it cannot be changed once the entity is stored
+- Once an entity is stored (`add()`, a flush, or loaded from the database), assigning a value of the wrong type throws
+  an `InvalidArgumentException`, and assigning the value it already has changes nothing
+- Loading a row twice gives the same object, so a change made through one reference is seen by the other. A query never
+  overwrites an object that is already loaded: call `refresh()` if something else changed the row. Entities are held
+  weakly, so an object nobody references can be loaded again later
+- Loaded objects are created without running your constructor. Stored entities cannot be cloned
+- The end-of-tick flush exists with `Database::create()`. With `Database::createDirect()` nothing is scheduled: call
+  `flush()`, `save()`, `add()`, `$db->flush()`, `$db->waitAll()` or `$db->close()`. `waitAll()` and `close()` flush first
+- A batch is all or nothing. If it fails, libdb sends its statements one by one, so one bad row does not hold up the
+  others: a rejected `INSERT` (a duplicate name, say) is dropped and its error is logged or thrown from the call that
+  flushed, and a rejected `UPDATE` keeps its change for the next flush. Inside a transaction the batch is rolled back to where it
+  started and the error is thrown to your body, which decides what happens to the transaction
+
+Auto increment ids of queued rows: on SQLite the ids of one multi-row `INSERT` are consecutive and libdb computes them
+from the last one. MySQL may skip ids inside a multi-row `INSERT` (`auto_increment_increment`, `innodb_autoinc_lock_mode`),
+so on MySQL every new row that needs a generated id gets its own statement. They still travel in the same batch.
+
+Inside a transaction use `$tx->entities(User::class)`. Its changes and new rows are sent in one batch right before
+`COMMIT`, are rolled back with the transaction, and the entities are detached when it ends: changing one afterwards
+throws a `LogicException`.
+
+```php
+yield from $db->transaction(function(Transaction $tx) : \Generator{
+    $user = yield from $tx->entities(User::class)->findById(1);
+    $user->coins -= 50; // sent before COMMIT
+});
+```
+
+For the special cases, an entity still works with the query DSL below: `$repo->column("coins")` gives the typed column,
+`$repo->query()` a `SelectQuery` of every column, and `$repo->wrapRows($rows)` turns its rows into entities.
+
+```php
+$coins = $repo->column("coins");
+$rows = yield from $repo->query()->where($coins->gt(100))->orderBy($coins->desc())->fetchAll();
+$rich = $repo->wrapRows($rows); // list<User>, the loaded ones are reused
+```
+
+### Advanced: tables and queries
+
+Entities cover the common case. For joins, aggregates, upserts, existing schemas or raw SQL, describe a table with a
+class of its own and use the query builders. Both ways share the same connection, dialects and transactions.
+
+#### Define a table
 
 A table is a class whose properties are its columns. Define it once and share the instance.
 
@@ -187,81 +332,7 @@ final class Posts extends Table{
 
 The examples below run inside a generator, for example the `Await::f2c()` body above, with `$db` being your `Database`.
 
-### Entities (objects that save themselves)
-
-An entity is a row as an object. Declare a class for a table, read columns as properties, and assign to them to
-change the row. Nothing is sent when you assign: the changes are collected, and the server sends one `UPDATE` per
-entity with only the changed columns.
-
-```php
-use kim\present\libdb\entity\Entity;
-
-/**
- * @property-read int $id
- * @property string $name
- * @property int $coins
- * @property string|null $nick
- */
-final class User extends Entity{
-    public static function getTableClass() : string{
-        return Users::class;
-    }
-}
-```
-
-```php
-$repo = $db->entities(User::class); // EntityRepository<User>
-
-$user = yield from $repo->findById(1); // ?User
-$user->coins += 10; // marks coins as changed, no query yet
-$user->name = "Alex"; // joins the change above
-// at the end of the server tick: UPDATE users SET coins = ?, name = ? WHERE id = ?
-
-yield from $user->save(); // optional: send this entity's changes now and wait for the result
-
-$new = yield from $repo->create(function(User $u) : void{
-    $u->name = "Steve";
-}); // INSERT, returns the entity with its generated id and the column defaults
-
-$rich = yield from $repo->find($users->coins->gte(100)); // list<User>, optional second argument: a limit
-$one = yield from $repo->findOne($users->name->eq("Steve")); // ?User
-$all = yield from $repo->all();
-
-$rows = yield from $repo->query()->orderBy($users->coins->desc())->limit(10)->fetchAll();
-$top = $repo->wrapRows($rows); // list<User> from your own select
-
-yield from $user->refresh(); // reload from the database, drops unsaved changes
-yield from $user->delete(); // DELETE. The entity is deleted: changing it throws a LogicException
-yield from $repo->flush(); // send the changes of every entity of this repository now
-```
-
-- Property names are the names of the public `Column` properties of the table class, and the table needs a
-  constructor without required parameters and a single-column primary key
-- Add `@property` and `@property-read` tags to the class doc comment. They are what lets PHPStan know the types
-- Values are the PHP values of the column (`bool`, enums, arrays for `json`). A value that does not fit the column type
-  throws an `InvalidArgumentException` at the assignment. Assigning the value an entity already has changes nothing
-- The primary key cannot be changed. When the key is not generated, set it inside the `create()` closure
-- Loading a row twice gives the same object, so a change made through one reference is seen by the other. A reload
-  never overwrites changes that were not saved yet
-- Changes are saved at the end of the tick when the database comes from `Database::create()`. With
-  `Database::createDirect()` nothing is scheduled: call `save()`, `flush()`, `$db->flush()`, `$db->waitAll()` or
-  `$db->close()`. `waitAll()` and `close()` always save pending changes first
-- A failed save logs the error (or throws it from the call that sent it) and leaves the entity dirty. It is retried by
-  the next change or flush
-- Entities are loaded by the row, not kept in sync: if something else changes the row, call `refresh()`
-
-Inside a transaction, use `$tx->entities(User::class)`. Those entities are flushed right before `COMMIT` and are
-rolled back with the transaction, and they are detached when it ends: changing one afterwards throws a
-`LogicException`.
-
-```php
-yield from $db->transaction(function(Transaction $tx) : \Generator{
-    $user = yield from $tx->entities(User::class)->findById(1);
-    $user->coins -= 50; // sent before COMMIT
-});
-```
-
-### Select
+#### Select
 
 ```php
 $u = $users;
@@ -287,7 +358,7 @@ $exists = yield from $db->select($u)->where($u->name->eq("Steve"))->exists();  /
 Conditions are built from the column: `eq`, `neq`, `lt`, `lte`, `gt`, `gte`, `between`, `inList`, `notInList`, `isNull`,
 `isNotNull` and `like`. Combine them with `Op::and(...)`, `Op::or(...)` and `Op::not()` from `kim\present\libdb\expr\Op`.
 
-### Insert, update, delete
+#### Insert, update, delete
 
 ```php
 // insert() returns the generated id
@@ -305,7 +376,7 @@ yield from $db->delete($u)->where($u->coins->lt(0))->execute();
 `update()` and `delete()` without a `where()` throw a `LogicException`, so a forgotten condition cannot wipe a table.
 Say it on purpose with `->all()`.
 
-### Upsert and batch insert
+#### Upsert and batch insert
 
 ```php
 use kim\present\libdb\expr\Op;
@@ -326,7 +397,7 @@ $inserted = yield from $db->batchInsert($u, ["Alex", "Alice"], function(InsertRo
 
 Without `update()`, an upsert leaves the existing row as it is.
 
-### Joins and aggregates
+#### Joins and aggregates
 
 ```php
 $p = $posts;
@@ -352,30 +423,7 @@ $row = yield from $db->select($u, $total)->fetchOne();
 
 Available aggregates: `count()`, `countDistinct()`, `sum()`, `avg()`, `min()` and `max()`.
 
-### Transactions
-
-```php
-use kim\present\libdb\Transaction;
-
-$moved = yield from $db->transaction(function(Transaction $tx) use ($u) : \Generator{
-    yield from $tx->update($u)->set($u->coins, $u->coins->minus(50))->where($u->name->eq("Steve"))->execute();
-    yield from $tx->update($u)->set($u->coins, $u->coins->plus(50))->where($u->name->eq("Alex"))->execute();
-    return 50; // becomes the result of transaction()
-});
-```
-
-The transaction commits when the body returns and rolls back when it throws, and the exception reaches your `try` /
-`catch`.
-
-> [!WARNING]
-> Inside the body, run every query on `$tx`, never on `$db`. A transaction holds one connection until it ends, and a
-> query sent to `$db` waits for a free one. With SQLite there is only one worker, so the body would wait for itself and
-> deadlock forever.
-
-`$tx` offers the same builders as `$db`: `select`, `insert`, `update`, `delete`, `upsert`, `batchInsert` and `raw`.
-Do not keep `$tx` after the body ends, it throws a `LogicException`.
-
-### Raw SQL
+#### Raw SQL
 
 When the DSL is not enough, write SQL yourself. Use `?` for a list of parameters or `:name` for a map, never both in one
 query. Parameters are always bound, never pasted into the SQL.
@@ -398,6 +446,30 @@ $rows = yield from $db->raw([
 
 Failures throw `SqlException`, and `getSql()` returns the statement that failed.
 
+### Transactions
+
+```php
+use kim\present\libdb\Transaction;
+
+$moved = yield from $db->transaction(function(Transaction $tx) use ($u) : \Generator{
+    yield from $tx->update($u)->set($u->coins, $u->coins->minus(50))->where($u->name->eq("Steve"))->execute();
+    yield from $tx->update($u)->set($u->coins, $u->coins->plus(50))->where($u->name->eq("Alex"))->execute();
+    return 50; // becomes the result of transaction()
+});
+```
+
+The transaction commits when the body returns and rolls back when it throws, and the exception reaches your `try` /
+`catch`.
+
+> [!WARNING]
+> Inside the body, run every query on `$tx`, never on `$db`. A transaction holds one connection until it ends, and a
+> query sent to `$db` waits for a free one. With SQLite there is only one worker, so the body would wait for itself and
+> deadlock forever.
+
+`$tx` offers the same builders as `$db`: `select`, `insert`, `update`, `delete`, `upsert`, `batchInsert` and `raw`, and
+`$tx->entities()` for entities (see the quick start).
+Do not keep `$tx` after the body ends, it throws a `LogicException`.
+
 ### Schema and migrations
 
 `createMissing()` creates the tables and their indexes when they do not exist yet. List a referenced table before the
@@ -407,7 +479,7 @@ tables that reference it.
 yield from $db->createMissing($users, $posts);
 ```
 
-It never alters an existing table. For changes after release, use `migrate()`: each step runs once, in its own
+`$db->entities(User::class)->createTable()` does the same for an entity class. It never alters an existing table. For changes after release, use `migrate()`: each step runs once, in its own
 transaction, in ascending version order, and the applied versions are stored per name in a `libdb_migrations` table.
 
 ```php
