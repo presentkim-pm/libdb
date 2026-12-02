@@ -26,281 +26,519 @@ declare(strict_types=1);
 
 namespace kim\present\libdb\tests;
 
+use Generator;
 use InvalidArgumentException;
 use kim\present\libdb\Database;
 use kim\present\libdb\DatabaseConfig;
+use kim\present\libdb\dialect\MysqlDialect;
+use kim\present\libdb\dialect\SqliteDialect;
+use kim\present\libdb\entity\attribute\AutoIncrement;
+use kim\present\libdb\entity\attribute\Id;
+use kim\present\libdb\entity\attribute\Varchar;
+use kim\present\libdb\entity\Entity;
+use kim\present\libdb\entity\EntityContext;
+use kim\present\libdb\entity\EntityMetadata;
+use kim\present\libdb\entity\EntityRepository;
 use kim\present\libdb\query\ResultRow;
+use kim\present\libdb\SqlException;
+use kim\present\libdb\tests\dsl\Account;
 use kim\present\libdb\tests\dsl\Rank;
 use kim\present\libdb\tests\dsl\User;
-use kim\present\libdb\tests\dsl\Users;
 use kim\present\libdb\Transaction;
 use LogicException;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
-/** Runs the entity layer end to end on a direct database. */
+/** Runs the entity layer end to end on a direct SQLite database. */
 final class EntityTest extends TestCase{
     private Database $db;
-    private Users $users;
+    /** @var EntityRepository<User> */
+    private EntityRepository $users;
 
     protected function setUp() : void{
         $this->db = Database::createDirect(DatabaseConfig::sqlite(":memory:"));
-        $this->users = new Users();
-        GeneratorRunner::await($this->db->createMissing($this->users));
+        $this->users = $this->db->entities(User::class);
+        GeneratorRunner::await($this->users->createTable());
     }
 
     protected function tearDown() : void{
         $this->db->close();
     }
 
-    public function testCreateReturnsIdAndDefaults() : void{
-        $user = $this->createUser("Steve");
+    public function testMetadataInfersColumns() : void{
+        $table = EntityMetadata::of(User::class)->table;
+        self::assertSame("users", $table->getName());
+        $sqlite = new SqliteDialect();
+        $mysql = new MysqlDialect();
+        $columns = [];
+        foreach($table->getColumns() as $column){
+            $columns[$column->getName()] = $column;
+        }
+        self::assertSame(["id", "name", "coins", "nick", "active", "rank", "tags"], array_keys($columns));
+        self::assertSame("INT", $columns["id"]->getType()->getSqlType($mysql));
+        self::assertTrue($columns["id"]->isAutoIncrement());
+        self::assertSame("VARCHAR(32)", $columns["name"]->getType()->getSqlType($mysql));
+        self::assertTrue($columns["name"]->isUnique());
+        self::assertSame(0, $columns["coins"]->getDefault());
+        self::assertTrue($columns["nick"]->getType()->isNullable());
+        self::assertFalse($columns["nick"]->hasDefault());
+        self::assertSame(1, $columns["active"]->getDefault());
+        self::assertSame("member", $columns["rank"]->getDefault());
+        self::assertSame("JSON", $columns["tags"]->getType()->getSqlType($mysql));
+        self::assertSame("TEXT", $columns["tags"]->getType()->getSqlType($sqlite));
+        self::assertFalse($columns["tags"]->hasDefault());
+        self::assertSame(["idx_users_coins"], array_map(static fn($index) => $index->name, $table->getIndexes()));
+
+        $account = EntityMetadata::of(Account::class)->table;
+        self::assertSame("account", $account->getName());
+        self::assertSame(
+            ["uuid", "balance", "ratio", "bio", "avatar", "display_name", "rank", "stats"],
+            array_map(static fn($column) => $column->getName(), $account->getColumns())
+        );
+        self::assertSame(
+            ["idx_account_display_name_rank", "uq_account_display_name_rank"],
+            array_map(static fn($index) => $index->name, $account->getIndexes())
+        );
+        self::assertSame(
+            "BIGINT",
+            $account->getColumns()[1]->getType()->getSqlType($mysql)
+        );
+    }
+
+    public function testMetadataRejectsUnsupportedClasses() : void{
+        $noId = new class extends Entity{
+            public int $x = 0;
+        };
+        $badType = new class extends Entity{
+            #[Id]
+            public int $id;
+            public object $thing;
+        };
+        $readonly = new class extends Entity{
+            #[Id]
+            public int $id;
+
+            public function __construct(public readonly int $locked = 0){}
+        };
+        $badString = new class extends Entity{
+            #[Id, AutoIncrement]
+            public string $id;
+        };
+        $badAttribute = new class extends Entity{
+            #[Id]
+            public int $id;
+            #[Varchar(10)]
+            public int $n = 0;
+        };
+        $expected = [
+            $noId::class => "#[Id]",
+            $badType::class => "object",
+            $readonly::class => "readonly",
+            $badString::class => "int",
+            $badAttribute::class => "string attribute"
+        ];
+        foreach($expected as $class => $needle){
+            try{
+                EntityMetadata::of($class);
+                self::fail("Expected a LogicException for " . $needle);
+            }catch(LogicException $e){
+                self::assertStringContainsString($needle, $e->getMessage());
+            }
+        }
+    }
+
+    public function testAddFillsTheIdAndKeepsDefaults() : void{
+        $user = $this->newUser("Steve");
+        GeneratorRunner::await($this->users->add($user));
         self::assertSame(1, $user->id);
-        self::assertSame(1, $user->getId());
         self::assertSame("Steve", $user->name);
         self::assertSame(0, $user->coins);
         self::assertNull($user->nick);
         self::assertTrue($user->active);
         self::assertSame(Rank::MEMBER, $user->rank);
+        self::assertSame([], $user->tags);
         self::assertFalse(isset($user->nick));
-        self::assertTrue(isset($user->name));
-        self::assertFalse($user->isDirty());
-        self::assertSame("Steve", $this->dbValue(1, "name"));
+        self::assertSame(
+            ["name" => "Steve", "rank" => "member", "tags" => "[]"],
+            $this->row(1, ["name", "rank", "tags"])
+        );
     }
 
-    public function testReadingAnUnsetPropertyWhileCreatingFails() : void{
-        $repo = $this->db->entities(User::class);
-        $this->expectException(LogicException::class);
-        GeneratorRunner::await($repo->create(static function(User $user) : void{
-            self::assertSame("", $user->name);
-        }));
-    }
-
-    public function testFindByIdReturnsTheSameObject() : void{
-        $created = $this->createUser("Steve");
-        $repo = $this->db->entities(User::class);
-        self::assertSame($created, $this->one($repo->findById(1)));
-        self::assertSame($created, $this->one($this->db->entities(User::class)->findById(1)));
-        self::assertNull($this->one($repo->findById(99)));
-    }
-
-    public function testChangesAreSentOnlyByFlush() : void{
-        $user = $this->createUser("Steve");
-        $user->coins += 10;
-        $user->name = "Alex";
-        self::assertTrue($user->isDirty());
-        self::assertSame(0, $this->dbValue(1, "coins"));
-        self::assertSame("Steve", $this->dbValue(1, "name"));
-
-        GeneratorRunner::await($user->save());
-        self::assertFalse($user->isDirty());
-        self::assertSame(10, $this->dbValue(1, "coins"));
-        self::assertSame("Alex", $this->dbValue(1, "name"));
-    }
-
-    public function testFlushUpdatesOnlyTheDirtyColumns() : void{
-        $user = $this->createUser("Steve");
-        GeneratorRunner::await($this->db->raw("UPDATE users SET coins = 500 WHERE id = 1")->run());
-        $user->nick = "S";
-        GeneratorRunner::await($this->db->flush());
-        self::assertSame("S", $this->dbValue(1, "nick"));
-        self::assertSame(500, $this->dbValue(1, "coins"));
-    }
-
-    public function testSettingTheSameValueIsNotDirty() : void{
-        $user = $this->createUser("Steve");
-        $user->name = "Steve";
-        $user->nick = null;
-        self::assertFalse($user->isDirty());
-    }
-
-    public function testWrongTypeThrows() : void{
-        $user = $this->createUser("Steve");
-        try{
-            $this->assign($user, "coins", "many");
-            self::fail("A string must not fit an int column");
-        }catch(InvalidArgumentException){
-            self::assertFalse($user->isDirty());
-            self::assertSame(0, $user->coins);
+    public function testPersistAndFlushInsertManyRowsWithIds() : void{
+        $counter = new CountingRunner($this->db);
+        $repo = (new EntityContext($counter, null, true))->repository(User::class);
+        $users = [$this->newUser("a"), $this->newUser("b"), $this->newUser("c")];
+        foreach($users as $user){
+            $repo->persist($user);
         }
+        $other = $this->newUser("d");
+        $other->id = 10;
+        $repo->persist($other);
+        self::assertSame([], $counter->roundTrips);
+
+        GeneratorRunner::await($repo->flush());
+        self::assertCount(1, $counter->roundTrips);
+        // a, b and c have the same shape and share one multi-row INSERT, d has its own id and its own statement
+        self::assertCount(2, $counter->roundTrips[0]);
+        self::assertSame(2, substr_count($counter->roundTrips[0][0], "), (")); // three rows
+        self::assertSame([1, 2, 3, 10], array_map(static fn(User $user) : int => $user->id, [...$users, $other]));
+        self::assertSame("c", $this->row(3, ["name"])["name"] ?? null);
+        self::assertSame("d", $this->row(10, ["name"])["name"] ?? null);
+        self::assertSame($users[1], GeneratorRunner::await($repo->findById(2)));
     }
 
-    public function testPrimaryKeyAndUnknownPropertiesAreRejected() : void{
-        $user = $this->createUser("Steve");
+    public function testIdentityMapAnswersFindByIdWithoutQuery() : void{
+        $counter = new CountingRunner($this->db);
+        $repo = (new EntityContext($counter, null, true))->repository(User::class);
+        $user = $this->newUser("Steve");
+        GeneratorRunner::await($repo->add($user));
+        $counter->reset();
+
+        self::assertSame($user, GeneratorRunner::await($repo->findById(1)));
+        self::assertSame([], $counter->roundTrips);
+
+        $found = GeneratorRunner::await($repo->findOneBy(["name" => "Steve"]));
+        self::assertSame($user, $found);
+        self::assertNull(GeneratorRunner::await($repo->findById(99)));
+        self::assertCount(2, $counter->roundTrips);
+    }
+
+    public function testFlushSendsOnlyChangedColumnsInOneBatch() : void{
+        $counter = new CountingRunner($this->db);
+        $context = new EntityContext($counter, null, true);
+        $repo = $context->repository(User::class);
+        $a = $this->newUser("a");
+        $b = $this->newUser("b");
+        $repo->persist($a);
+        $repo->persist($b);
+        GeneratorRunner::await($context->flush());
+        $counter->reset();
+
+        $a->coins += 10;
+        $b->nick = "B";
+        $b->rank = Rank::ADMIN;
+        $a->name = "a";
+        $c = $this->newUser("c");
+        $repo->persist($c);
+        GeneratorRunner::await($context->flush());
+
+        self::assertCount(1, $counter->roundTrips);
+        [$insert, $updateA, $updateB] = $counter->roundTrips[0];
+        self::assertStringStartsWith("INSERT", $insert);
+        self::assertSame("UPDATE \"users\" SET \"coins\" = ? WHERE (\"users\".\"id\" = ?)", $updateA);
+        self::assertStringContainsString("SET \"nick\" = ?, \"rank\" = ?", $updateB);
+        self::assertSame(["coins" => 10], $this->row(1, ["coins"]));
+        self::assertSame(["nick" => "B", "rank" => "admin"], $this->row(2, ["nick", "rank"]));
+
+        $counter->reset();
+        $a->coins = 10;
+        GeneratorRunner::await($context->flush());
+        self::assertSame([], $counter->roundTrips);
+    }
+
+    public function testArrayChangesAreTracked() : void{
+        $user = $this->addedUser("Steve");
+        $user->tags[] = "x";
+        $user->tags[] = "y";
+        GeneratorRunner::await($this->users->save($user));
+        self::assertSame("[\"x\",\"y\"]", $this->row(1, ["tags"])["tags"] ?? null);
+
+        $user->tags = ["z"];
+        GeneratorRunner::await($this->db->flush());
+        self::assertSame("[\"z\"]", $this->row(1, ["tags"])["tags"] ?? null);
+
+
+        // a loaded entity tracks array changes as well
+        $other = (new EntityContext($this->db, null, true))->repository(User::class);
+        $loaded = GeneratorRunner::await($other->findById(1));
+        self::assertInstanceOf(User::class, $loaded);
+        self::assertNotSame($user, $loaded);
+        $loaded->tags[] = "q";
+        GeneratorRunner::await($other->flush());
+        self::assertSame("[\"z\",\"q\"]", $this->row(1, ["tags"])["tags"] ?? null);
+    }
+
+    public function testAssignmentsAreCheckedAndCompoundOperatorsWork() : void{
+        $user = $this->addedUser("Steve");
+        $user->coins += 5;
+        $user->coins++;
+        $user->nick ??= "S";
+        self::assertSame(6, $user->coins);
+        self::assertSame("S", $user->nick);
+
+        $set = static function(User $user, string $name, mixed $value) : void{
+            $user->__set($name, $value);
+        };
         try{
-            $this->assign($user, "id", 5);
-            self::fail("The primary key must not be changed");
+            $set($user, "coins", "many");
+            self::fail("A string must not fit an int property");
+        }catch(InvalidArgumentException){
+            self::assertSame(6, $user->coins);
+        }
+        try{
+            $set($user, "nick", 5);
+            self::fail("An int must not fit a string property");
+        }catch(InvalidArgumentException){
+            self::assertSame("S", $user->nick);
+        }
+        try{
+            $set($user, "id", 5);
+            self::fail("The id must not be changed");
         }catch(LogicException){
             self::assertSame(1, $user->id);
         }
         $this->expectException(LogicException::class);
-        $this->assign($user, "missing", 1);
+        $set($user, "missing", 1);
     }
 
-    public function testDeleteDetachesTheEntity() : void{
-        $user = $this->createUser("Steve");
-        GeneratorRunner::await($user->delete());
-        self::assertTrue($user->isDeleted());
-        self::assertNull($this->dbValue(1, "name"));
+    public function testManagedEntitiesCannotBeCloned() : void{
+        $user = $this->addedUser("Steve");
+        $plain = $this->newUser("Alex");
+        self::assertSame("Alex", (clone $plain)->name);
         $this->expectException(LogicException::class);
-        $this->assign($user, "coins", 1);
+        $copy = clone $user;
+        self::assertNotSame($user, $copy);
     }
 
-    public function testRefreshDropsUnsavedChanges() : void{
-        $user = $this->createUser("Steve");
-        $user->coins = 7;
-        GeneratorRunner::await($this->db->raw("UPDATE users SET nick = 'x' WHERE id = 1")->run());
-        GeneratorRunner::await($user->refresh());
-        self::assertFalse($user->isDirty());
-        self::assertSame(0, $user->coins);
-        self::assertSame("x", $user->nick);
-        GeneratorRunner::await($this->db->flush());
-        self::assertSame(0, $this->dbValue(1, "coins"));
-    }
-
-    public function testFindersAndWrapRows() : void{
-        $this->createUser("a", 5);
-        $this->createUser("b", 50);
-        $this->createUser("c", 500);
-        $repo = $this->db->entities(User::class);
-        $u = $this->users;
-
-        self::assertSame(["b", "c"], $this->names($this->many($repo->find($u->coins->gte(50)))));
-        self::assertCount(3, $this->many($repo->all()));
-        self::assertCount(1, $this->many($repo->find(null, 1)));
-        $one = $this->one($repo->findOne($u->name->eq("c")));
-        self::assertNotNull($one);
-        self::assertSame(500, $one->coins);
-
-        $rows = $this->rows($repo->query()->orderBy($u->coins->desc())->limit(2)->fetchAll());
-        self::assertSame(["c", "b"], $this->names($repo->wrapRows($rows)));
-    }
-
-    public function testReloadingKeepsUnsavedChanges() : void{
-        $user = $this->createUser("Steve");
-        $user->coins = 9;
-        self::assertSame($user, $this->one($this->db->entities(User::class)->findById(1)));
-        self::assertSame(9, $user->coins);
-        self::assertTrue($user->isDirty());
-    }
-
-    public function testTransactionEntitiesAreFlushedOnCommit() : void{
-        $this->createUser("Steve");
-        $leaked = GeneratorRunner::await($this->db->transaction(function(Transaction $tx) : \Generator{
-            $user = yield from $tx->entities(User::class)->findById(1);
-            self::assertInstanceOf(User::class, $user);
-            $user->coins = 42;
-            return $user;
-        }));
-        self::assertInstanceOf(User::class, $leaked);
-        self::assertSame(42, $this->dbValue(1, "coins"));
-        $this->expectException(LogicException::class);
-        $this->assign($leaked, "coins", 1);
-    }
-
-    public function testTransactionEntitiesAreRolledBack() : void{
-        $this->createUser("Steve");
-        try{
-            GeneratorRunner::await($this->db->transaction(function(Transaction $tx) : \Generator{
-                $user = yield from $tx->entities(User::class)->findById(1);
-                self::assertInstanceOf(User::class, $user);
-                $user->coins = 42;
-                yield from $user->save();
-                throw new RuntimeException("abort");
-            }));
-            self::fail("The exception must reach the caller");
-        }catch(RuntimeException){
-            self::assertSame(0, $this->dbValue(1, "coins"));
-        }
-    }
-
-    public function testCloseFlushesPendingChanges() : void{
+    public function testStringIdsReadonlyIdsAndColumnTypesRoundTrip() : void{
         $file = tempnam(sys_get_temp_dir(), "libdb");
         self::assertNotFalse($file);
         try{
             $db = Database::createDirect(DatabaseConfig::sqlite($file));
-            GeneratorRunner::await($db->createMissing($this->users));
-            $user = GeneratorRunner::await($db->entities(User::class)->create(static function(User $user) : void{
-                $user->name = "Steve";
-            }));
-            self::assertInstanceOf(User::class, $user);
-            $user->coins = 3;
+            $accounts = $db->entities(Account::class);
+            GeneratorRunner::await($accounts->createTable());
+            $account = new Account("abc");
+            $account->balance = 5_000_000_000;
+            $account->ratio = 2.25;
+            $account->displayName = "Steve";
+            $account->rank = Rank::ADMIN;
+            $account->stats = ["kills" => 3];
+            GeneratorRunner::await($accounts->add($account));
             $db->close();
 
             $db = Database::createDirect(DatabaseConfig::sqlite($file));
-            $row = GeneratorRunner::await($db->raw("SELECT coins FROM users WHERE id = 1")->fetchOne());
-            self::assertSame(["coins" => 3], $row);
+            $accounts = $db->entities(Account::class);
+            $loaded = GeneratorRunner::await($accounts->findById("abc"));
+            self::assertInstanceOf(Account::class, $loaded);
+            self::assertSame("abc", $loaded->uuid);
+            self::assertSame(5_000_000_000, $loaded->balance);
+            self::assertSame(2.25, $loaded->ratio);
+            self::assertSame("", $loaded->bio);
+            self::assertSame("Steve", $loaded->displayName);
+            self::assertSame(Rank::ADMIN, $loaded->rank);
+            self::assertSame(["kills" => 3], $loaded->stats);
+
+            $loaded->ratio = 3;
+            self::assertSame(3.0, $loaded->ratio);
+            $loaded->rank = null;
+            GeneratorRunner::await($accounts->flush());
+            $row = GeneratorRunner::await($db->raw("SELECT ratio, rank FROM account")->fetchOne());
+            self::assertSame(["ratio" => 3.0, "rank" => null], $row);
             $db->close();
         }finally{
             unlink($file);
         }
     }
 
-    private function createUser(string $name, int $coins = 0) : User{
-        $user = GeneratorRunner::await($this->db->entities(User::class)->create(
-            static function(User $user) use ($name, $coins) : void{
-                $user->name = $name;
-                $user->coins = $coins;
-            }
-        ));
-        self::assertInstanceOf(User::class, $user);
+    public function testFindByOrderLimitAndCount() : void{
+        foreach([["a", 5], ["b", 50], ["c", 500], ["d", 50]] as [$name, $coins]){
+            $user = $this->newUser($name);
+            $user->coins = $coins;
+            $this->users->persist($user);
+        }
+        $names = static fn(array $users) : array => array_map(static fn(User $user) : string => $user->name, $users);
+
+        // the finders send the queued INSERTs first
+        $top = GeneratorRunner::await($this->users->findBy([], ["coins" => "DESC", "name" => "ASC"], 3));
+        self::assertIsArray($top);
+        self::assertSame(["c", "b", "d"], $names($top));
+        $fifty = GeneratorRunner::await($this->users->findBy(["coins" => 50], ["name" => "desc"]));
+        self::assertIsArray($fifty);
+        self::assertSame(["d", "b"], $names($fifty));
+        self::assertSame(2, GeneratorRunner::await($this->users->count(["coins" => 50])));
+        self::assertSame(1, GeneratorRunner::await($this->users->count(["name" => ["a", "zzz"]])));
+        self::assertSame(4, GeneratorRunner::await($this->users->count()));
+        $match = ["nick" => null, "active" => true, "rank" => [Rank::MEMBER]];
+        self::assertSame(4, GeneratorRunner::await($this->users->count($match)));
+        $all = GeneratorRunner::await($this->users->findAll());
+        self::assertIsArray($all);
+        self::assertCount(4, $all);
+        $one = GeneratorRunner::await($this->users->findOneBy(["coins" => 500]));
+        self::assertInstanceOf(User::class, $one);
+        self::assertSame("c", $one->name);
+
+        $col = $this->users->column("coins");
+        $query = $this->users->query()
+            ->where($col->gt(40))
+            ->orderBy($col->desc(), $this->users->column("name"))
+            ->limit(2);
+        $rows = GeneratorRunner::await($query->fetchAll());
+        self::assertIsArray($rows);
+        $selected = [];
+        foreach($rows as $row){
+            self::assertInstanceOf(ResultRow::class, $row);
+            $selected[] = $row;
+        }
+        $wrapped = $this->users->wrapRows($selected);
+        self::assertSame(["c", "b"], $names($wrapped));
+        self::assertSame($one, $wrapped[0]);
+
+        $this->expectException(InvalidArgumentException::class);
+        GeneratorRunner::await($this->users->findBy(["tags" => []]));
+    }
+
+    public function testRemoveDetachesTheEntity() : void{
+        $user = $this->addedUser("Steve");
+        GeneratorRunner::await($this->users->remove($user));
+        self::assertNull($this->scalar("SELECT name FROM users WHERE id = 1"));
+        self::assertNull(GeneratorRunner::await($this->users->findById(1)));
+        self::assertSame("Steve", $user->name);
+        $this->expectException(LogicException::class);
+        $user->coins = 1;
+    }
+
+    public function testRemovingAQueuedEntityOnlyDropsIt() : void{
+        $user = $this->newUser("Steve");
+        $this->users->persist($user);
+        GeneratorRunner::await($this->users->remove($user));
+        GeneratorRunner::await($this->users->flush());
+        self::assertSame(0, GeneratorRunner::await($this->users->count()));
+    }
+
+    public function testRefreshDropsUnsavedChanges() : void{
+        $user = $this->addedUser("Steve");
+        $user->coins = 7;
+        GeneratorRunner::await($this->db->raw("UPDATE users SET nick = 'x' WHERE id = 1")->run());
+        GeneratorRunner::await($this->users->refresh($user));
+        self::assertSame(0, $user->coins);
+        self::assertSame("x", $user->nick);
+        GeneratorRunner::await($this->db->flush());
+        self::assertSame(0, $this->row(1, ["coins"])["coins"] ?? null);
+    }
+
+    public function testPersistRulesAreChecked() : void{
+        $user = $this->newUser("Steve");
+        $this->users->persist($user);
+        try{
+            $this->users->persist($user);
+            self::fail("Persisting twice must fail");
+        }catch(LogicException){
+        }
+        try{
+            $this->users->persist(new User());
+            self::fail("A property without a default must be set");
+        }catch(LogicException $e){
+            self::assertStringContainsString("name", $e->getMessage());
+        }
+        GeneratorRunner::await($this->db->flush());
+        $this->expectException(LogicException::class);
+        $this->users->persist($user);
+    }
+
+    public function testAFailedInsertDoesNotBlockTheOtherWrites() : void{
+        $steve = $this->addedUser("Steve");
+        $steve->coins = 9;
+        $duplicate = $this->newUser("Steve");
+        $fine = $this->newUser("Alex");
+        $this->users->persist($duplicate);
+        $this->users->persist($fine);
+        try{
+            GeneratorRunner::await($this->db->flush());
+            self::fail("The unique violation must be reported");
+        }catch(SqlException){
+        }
+        self::assertSame(9, $this->row(1, ["coins"])["coins"] ?? null);
+        self::assertSame("Alex", $fine->name);
+        self::assertSame(2, $fine->id);
+        // the duplicate stays a plain object and is not retried
+        GeneratorRunner::await($this->db->flush());
+        self::assertSame(2, GeneratorRunner::await($this->users->count()));
+    }
+
+    public function testTransactionEntitiesAreFlushedOnCommit() : void{
+        $this->addedUser("Steve");
+        $leaked = GeneratorRunner::await($this->db->transaction(function(Transaction $tx) : Generator{
+            $repo = $tx->entities(User::class);
+            $user = yield from $repo->findById(1);
+            self::assertInstanceOf(User::class, $user);
+            $user->coins = 42;
+            $new = new User();
+            $new->name = "Alex";
+            $repo->persist($new);
+            return $user;
+        }));
+        self::assertInstanceOf(User::class, $leaked);
+        self::assertSame(42, $this->row(1, ["coins"])["coins"] ?? null);
+        self::assertSame("Alex", $this->scalar("SELECT name FROM users WHERE id = 2"));
+        $this->expectException(LogicException::class);
+        $leaked->coins = 1;
+    }
+
+    public function testTransactionEntitiesAreRolledBack() : void{
+        $this->addedUser("Steve");
+        try{
+            GeneratorRunner::await($this->db->transaction(function(Transaction $tx) : Generator{
+                $repo = $tx->entities(User::class);
+                $user = yield from $repo->findById(1);
+                self::assertInstanceOf(User::class, $user);
+                $user->coins = 42;
+                yield from $repo->save($user);
+                throw new RuntimeException("abort");
+            }));
+            self::fail("The exception must reach the caller");
+        }catch(RuntimeException){
+            self::assertSame(0, $this->row(1, ["coins"])["coins"] ?? null);
+        }
+    }
+
+    public function testCloseFlushesPendingWork() : void{
+        $file = tempnam(sys_get_temp_dir(), "libdb");
+        self::assertNotFalse($file);
+        try{
+            $db = Database::createDirect(DatabaseConfig::sqlite($file));
+            $repo = $db->entities(User::class);
+            GeneratorRunner::await($repo->createTable());
+            $user = $this->newUser("Steve");
+            GeneratorRunner::await($repo->add($user));
+            $user->coins = 3;
+            $queued = $this->newUser("Alex");
+            $repo->persist($queued);
+            $db->close();
+
+            $db = Database::createDirect(DatabaseConfig::sqlite($file));
+            $rows = GeneratorRunner::await($db->raw("SELECT name, coins FROM users ORDER BY id")->fetchAll());
+            self::assertSame([["name" => "Steve", "coins" => 3], ["name" => "Alex", "coins" => 0]], $rows);
+            $db->close();
+        }finally{
+            unlink($file);
+        }
+    }
+
+    private function newUser(string $name) : User{
+        $user = new User();
+        $user->name = $name;
         return $user;
     }
 
-    /** Assigns by name, so that invalid assignments can be tested without static analysis errors. */
-    private function assign(User $user, string $name, mixed $value) : void{
-        $user->__set($name, $value);
-    }
-
-    /** @param \Generator<mixed, mixed, mixed, User|null> $generator */
-    private function one(\Generator $generator) : ?User{
-        $user = GeneratorRunner::await($generator);
-        return $user instanceof User ? $user : null;
+    private function addedUser(string $name) : User{
+        $user = $this->newUser($name);
+        GeneratorRunner::await($this->users->add($user));
+        return $user;
     }
 
     /**
-     * @param \Generator<mixed, mixed, mixed, list<User>> $generator
+     * @param list<string> $columns
      *
-     * @return list<User>
+     * @return array<mixed>
      */
-    private function many(\Generator $generator) : array{
-        $users = GeneratorRunner::await($generator);
-        self::assertIsArray($users);
-        $result = [];
-        foreach($users as $user){
-            self::assertInstanceOf(User::class, $user);
-            $result[] = $user;
-        }
-        return $result;
+    private function row(int $id, array $columns) : array{
+        $sql = "SELECT " . implode(", ", $columns) . " FROM users WHERE id = ?";
+        $row = GeneratorRunner::await($this->db->raw($sql, [$id])->fetchOne());
+        return is_array($row) ? $row : [];
     }
 
-    /**
-     * @param list<User> $users
-     *
-     * @return list<string>
-     */
-    private function names(array $users) : array{
-        return array_map(static fn(User $user) : string => $user->name, $users);
-    }
-
-    /**
-     * @param \Generator<mixed, mixed, mixed, list<ResultRow>> $generator
-     *
-     * @return list<ResultRow>
-     */
-    private function rows(\Generator $generator) : array{
-        $rows = GeneratorRunner::await($generator);
-        self::assertIsArray($rows);
-        $result = [];
-        foreach($rows as $row){
-            self::assertInstanceOf(ResultRow::class, $row);
-            $result[] = $row;
-        }
-        return $result;
-    }
-
-    private function dbValue(int $id, string $column) : mixed{
-        $row = GeneratorRunner::await($this->db->raw("SELECT " . $column . " AS v FROM users WHERE id = ?", [$id])->fetchOne());
-        return is_array($row) ? $row["v"] : null;
+    private function scalar(string $sql) : mixed{
+        $row = GeneratorRunner::await($this->db->raw($sql)->fetchOne());
+        return is_array($row) ? array_values($row)[0] ?? null : null;
     }
 }

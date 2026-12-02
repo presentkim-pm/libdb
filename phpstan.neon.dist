@@ -7,6 +7,9 @@ parameters:
 	level: 9
 	checkMissingCallableSignature: true
 	treatPhpDocTypesAsCertain: false
+	# Entity routes the access to its persisted properties through __get and __set, and libdb unsets them by name
+	universalObjectCratesClasses:
+		- kim\present\libdb\entity\Entity
 	scanFiles:
 		- stubs/pmmpthread.php
 	paths:

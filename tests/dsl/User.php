@@ -26,18 +26,28 @@ declare(strict_types=1);
 
 namespace kim\present\libdb\tests\dsl;
 
+use kim\present\libdb\entity\attribute\AutoIncrement;
+use kim\present\libdb\entity\attribute\Id;
+use kim\present\libdb\entity\attribute\Index;
+use kim\present\libdb\entity\attribute\Table;
+use kim\present\libdb\entity\attribute\Transient;
+use kim\present\libdb\entity\attribute\Unique;
+use kim\present\libdb\entity\attribute\Varchar;
 use kim\present\libdb\entity\Entity;
 
-/**
- * @property-read int $id
- * @property string $name
- * @property int $coins
- * @property string|null $nick
- * @property bool $active
- * @property Rank $rank
- */
+#[Table("users")]
 final class User extends Entity{
-    public static function getTableClass() : string{
-        return Users::class;
-    }
+    #[Id, AutoIncrement]
+    public int $id;
+    #[Varchar(32), Unique]
+    public string $name;
+    #[Index]
+    public int $coins = 0;
+    public ?string $nick = null;
+    public bool $active = true;
+    public Rank $rank = Rank::MEMBER;
+    /** @var list<string> */
+    public array $tags = [];
+    #[Transient]
+    public int $cacheOnly = 0;
 }

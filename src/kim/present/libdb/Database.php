@@ -34,8 +34,8 @@ use kim\present\libdb\dialect\MysqlDialect;
 use kim\present\libdb\dialect\SqliteDialect;
 use kim\present\libdb\driver\DriverFactory;
 use kim\present\libdb\entity\Entity;
+use kim\present\libdb\entity\EntityContext;
 use kim\present\libdb\entity\EntityRepository;
-use kim\present\libdb\entity\EntityStore;
 use kim\present\libdb\migration\Migrator;
 use kim\present\libdb\query\QueryBuilderTrait;
 use kim\present\libdb\query\RawQuery;
@@ -59,8 +59,7 @@ final class Database implements QueryRunner{
     /** @var list<Closure(int) : void> transactions waiting for a free slot */
     private array $slotWaiters = [];
     private bool $closed = false;
-    /** @var array<class-string<Entity>, EntityStore> */
-    private array $entityStores = [];
+    private readonly EntityContext $entityContext;
     private bool $flushScheduled = false;
 
     private function __construct(
@@ -72,6 +71,7 @@ final class Database implements QueryRunner{
             DialectType::SQLITE => new SqliteDialect(),
             DialectType::MYSQL => new MysqlDialect()
         };
+        $this->entityContext = new EntityContext($this, $this->scheduleFlush(...), true);
     }
 
     /**
@@ -117,6 +117,29 @@ final class Database implements QueryRunner{
             }
         );
         return $result instanceof QueryResult ? $result : throw new LogicException("The executor returned no result");
+    }
+
+    /**
+     * Runs the queries in order on one free connection, in their own transaction, with one round trip to the worker.
+     * If one of them fails, every change of the batch is rolled back.
+     *
+     * @param list<CompiledQuery> $queries
+     *
+     * @return Generator<mixed, mixed, mixed, list<QueryResult>> the result of each query, in the same order
+     * @throws SqlException when the database rejects one of the queries
+     * @throws LogicException if the database is closed
+     */
+    public function runBatch(array $queries) : Generator{
+        $this->assertOpen();
+        if(count($queries) === 0){
+            return [];
+        }
+        $results = yield from Await::promise(
+            function(Closure $resolve, Closure $reject) use ($queries) : void{
+                $this->executor->submitBatch($queries, true, null, $resolve, $reject);
+            }
+        );
+        return self::toResults($results, count($queries));
     }
 
     /**
@@ -194,9 +217,10 @@ final class Database implements QueryRunner{
     }
 
     /**
-     * Returns the repository of an entity class. Entities changed through it are saved at the end of the server tick
-     * when the database was opened with {@link create()}; a database from {@link createDirect()} saves them when you
-     * call {@link flush()}, `$entity->save()`, {@link waitAll()} or {@link close()}.
+     * Returns the repository of an entity class. Changes made to its entities and entities added with `persist()`
+     * are sent, in one batch with those of every other repository, at the end of the server tick when the database
+     * was opened with {@link create()}; a database from {@link createDirect()} sends them when you call {@link flush()},
+     * `$repo->flush()`, `$repo->save()`, {@link waitAll()} or {@link close()}.
      * Repositories of one class share their loaded entities, so the same row is always the same object.
      *
      * @template E of Entity
@@ -204,31 +228,20 @@ final class Database implements QueryRunner{
      * @param class-string<E> $entityClass
      *
      * @return EntityRepository<E>
-     * @throws LogicException if the entity or its table cannot be used
+     * @throws LogicException if the entity class cannot be mapped to a table
      */
     public function entities(string $entityClass) : EntityRepository{
-        $this->entityStores[$entityClass] ??= new EntityStore($this, $entityClass, $this->scheduleFlush(...));
-        return new EntityRepository($this->entityStores[$entityClass], $entityClass);
+        return $this->entityContext->repository($entityClass);
     }
 
     /**
-     * Sends the unsaved changes of every loaded entity now.
+     * Sends the unsaved changes and the queued new entities of every repository now, in one batch.
      *
      * @return Generator<mixed, mixed, mixed, void>
-     * @throws SqlException the first failure, after every entity was tried. Entities that failed stay dirty.
+     * @throws SqlException the first failure. A failed INSERT is dropped from the queue, a failed UPDATE stays pending
      */
     public function flush() : Generator{
-        $error = null;
-        foreach($this->entityStores as $store){
-            try{
-                yield from $store->flush();
-            }catch(SqlException $e){
-                $error ??= $e;
-            }
-        }
-        if($error !== null){
-            throw $error;
-        }
+        yield from $this->entityContext->flush();
     }
 
     /**
@@ -297,6 +310,22 @@ final class Database implements QueryRunner{
                 $plugin->getLogger()->logException($e);
             });
         }));
+    }
+
+    /**
+     * @return list<QueryResult>
+     */
+    private static function toResults(mixed $results, int $expected) : array{
+        $list = [];
+        if(is_array($results)){
+            foreach($results as $result){
+                if(!$result instanceof QueryResult){
+                    throw new LogicException("The executor returned a malformed batch result");
+                }
+                $list[] = $result;
+            }
+        }
+        return count($list) === $expected ? $list : throw new LogicException("The executor returned a malformed batch result");
     }
 
     private function assertOpen() : void{
