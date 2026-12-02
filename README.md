@@ -42,6 +42,8 @@ come back as [await-generator][await-generator-url] generators.
 
 - **Typed tables** : declare a `Table` class once, and every column is a typed object. `$row->get($users->coins)` is an
   `int` for PHPStan and at runtime, with no string keys to mistype
+- **Entities** : load a row as an object, change its properties, and libdb sends the `UPDATE` for you at the end of
+  the tick. `$user->coins += 10;` is all it takes
 - **Query DSL and raw SQL** : `select` / `insert` / `update` / `delete` / `upsert` / `batchInsert` with joins and
   aggregates, or plain SQL with `?` and `:name` parameters when you want full control
 - **SQLite and MySQL** : the same code runs on both. The DSL compiles per dialect, and raw SQL can be given per dialect
@@ -184,6 +186,80 @@ final class Posts extends Table{
 - Table options : `index(...$columns)`, `uniqueIndex(...$columns)`, `primaryKey(...$columns)` for composite keys
 
 The examples below run inside a generator, for example the `Await::f2c()` body above, with `$db` being your `Database`.
+
+### Entities (objects that save themselves)
+
+An entity is a row as an object. Declare a class for a table, read columns as properties, and assign to them to
+change the row. Nothing is sent when you assign: the changes are collected, and the server sends one `UPDATE` per
+entity with only the changed columns.
+
+```php
+use kim\present\libdb\entity\Entity;
+
+/**
+ * @property-read int $id
+ * @property string $name
+ * @property int $coins
+ * @property string|null $nick
+ */
+final class User extends Entity{
+    public static function getTableClass() : string{
+        return Users::class;
+    }
+}
+```
+
+```php
+$repo = $db->entities(User::class); // EntityRepository<User>
+
+$user = yield from $repo->findById(1); // ?User
+$user->coins += 10; // marks coins as changed, no query yet
+$user->name = "Alex"; // joins the change above
+// at the end of the server tick: UPDATE users SET coins = ?, name = ? WHERE id = ?
+
+yield from $user->save(); // optional: send this entity's changes now and wait for the result
+
+$new = yield from $repo->create(function(User $u) : void{
+    $u->name = "Steve";
+}); // INSERT, returns the entity with its generated id and the column defaults
+
+$rich = yield from $repo->find($users->coins->gte(100)); // list<User>, optional second argument: a limit
+$one = yield from $repo->findOne($users->name->eq("Steve")); // ?User
+$all = yield from $repo->all();
+
+$rows = yield from $repo->query()->orderBy($users->coins->desc())->limit(10)->fetchAll();
+$top = $repo->wrapRows($rows); // list<User> from your own select
+
+yield from $user->refresh(); // reload from the database, drops unsaved changes
+yield from $user->delete(); // DELETE. The entity is deleted: changing it throws a LogicException
+yield from $repo->flush(); // send the changes of every entity of this repository now
+```
+
+- Property names are the names of the public `Column` properties of the table class, and the table needs a
+  constructor without required parameters and a single-column primary key
+- Add `@property` and `@property-read` tags to the class doc comment. They are what lets PHPStan know the types
+- Values are the PHP values of the column (`bool`, enums, arrays for `json`). A value that does not fit the column type
+  throws an `InvalidArgumentException` at the assignment. Assigning the value an entity already has changes nothing
+- The primary key cannot be changed. When the key is not generated, set it inside the `create()` closure
+- Loading a row twice gives the same object, so a change made through one reference is seen by the other. A reload
+  never overwrites changes that were not saved yet
+- Changes are saved at the end of the tick when the database comes from `Database::create()`. With
+  `Database::createDirect()` nothing is scheduled: call `save()`, `flush()`, `$db->flush()`, `$db->waitAll()` or
+  `$db->close()`. `waitAll()` and `close()` always save pending changes first
+- A failed save logs the error (or throws it from the call that sent it) and leaves the entity dirty. It is retried by
+  the next change or flush
+- Entities are loaded by the row, not kept in sync: if something else changes the row, call `refresh()`
+
+Inside a transaction, use `$tx->entities(User::class)`. Those entities are flushed right before `COMMIT` and are
+rolled back with the transaction, and they are detached when it ends: changing one afterwards throws a
+`LogicException`.
+
+```php
+yield from $db->transaction(function(Transaction $tx) : \Generator{
+    $user = yield from $tx->entities(User::class)->findById(1);
+    $user->coins -= 50; // sent before COMMIT
+});
+```
 
 ### Select
 
