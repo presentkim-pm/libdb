@@ -39,6 +39,17 @@ interface Driver{
      */
     public function execute(CompiledQuery $query) : QueryResult;
 
+    /**
+     * Runs the queries in order. With $wrap, they run in one transaction that is rolled back when one of them fails;
+     * without it, they run inside the transaction that is already open on this connection.
+     *
+     * @param list<CompiledQuery> $queries
+     *
+     * @return list<QueryResult> the result of each query, in the same order
+     * @throws SqlException with the failed SQL attached
+     */
+    public function executeBatch(array $queries, bool $wrap) : array;
+
     /** Closes the connection. The driver must not be used afterwards. */
     public function close() : void;
 }

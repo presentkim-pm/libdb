@@ -41,4 +41,16 @@ interface QueryRunner{
      * @throws SqlException when the database rejects the query
      */
     public function run(CompiledQuery $query) : Generator;
+
+    /**
+     * Runs the queries in order on one connection as a single unit: inside a transaction (or inside the current one
+     * when this runner already is a transaction), with one round trip to the worker. If any query fails, every change
+     * of the batch is rolled back and the error is thrown.
+     *
+     * @param list<CompiledQuery> $queries
+     *
+     * @return Generator<mixed, mixed, mixed, list<QueryResult>> the result of each query, in the same order
+     * @throws SqlException when the database rejects one of the queries
+     */
+    public function runBatch(array $queries) : Generator;
 }

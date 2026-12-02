@@ -50,6 +50,11 @@ final class RawQueryTest extends TestCase{
                 yield from [];
                 return new QueryResult();
             }
+
+            public function runBatch(array $queries) : Generator{
+                yield from [];
+                return array_map(static fn(CompiledQuery $query) : QueryResult => new QueryResult(), $queries);
+            }
         };
     }
 

@@ -76,14 +76,17 @@ final class SqlWorker extends Thread{
         $notifier = $this->sleeperEntry->createNotifier();
         $driver = null;
         while(($job = $this->nextJob()) !== null){
-            [$id, $query] = JobCodec::decodeJob($job);
+            [$id, $work, $wrap] = JobCodec::decodeAnyJob($job);
+            $sql = is_array($work) ? ($work[0]->sql ?? "") : $work->sql;
             try{
                 $driver ??= DriverFactory::create(DatabaseConfig::fromSerialized($this->config));
-                $message = JobCodec::encodeSuccess($id, $driver->execute($query));
+                $message = is_array($work)
+                    ? JobCodec::encodeBatchSuccess($id, $driver->executeBatch($work, $wrap))
+                    : JobCodec::encodeSuccess($id, $driver->execute($work));
             }catch(SqlException $e){
-                $message = JobCodec::encodeFailure($id, $e->getMessage(), $e->getSql() !== "" ? $e->getSql() : $query->sql);
+                $message = JobCodec::encodeFailure($id, $e->getMessage(), $e->getSql() !== "" ? $e->getSql() : $sql);
             }catch(\Throwable $e){
-                $message = JobCodec::encodeFailure($id, $e::class . ": " . $e->getMessage(), $query->sql);
+                $message = JobCodec::encodeFailure($id, $e::class . ": " . $e->getMessage(), $sql);
             }
             $this->output->synchronized(function() use ($message) : void{
                 $this->output[] = $message;

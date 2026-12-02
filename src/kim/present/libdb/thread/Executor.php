@@ -45,6 +45,17 @@ interface Executor{
      */
     public function submit(CompiledQuery $query, ?int $slot, Closure $onSuccess, Closure $onError) : void;
 
+    /**
+     * Queues queries that run in order on one connection with one round trip. Scheduling is the same as for
+     * {@link submit()}. With $wrap the worker runs them in their own transaction and rolls everything back when one
+     * fails; without it they run inside the transaction already open on the slot.
+     *
+     * @param list<CompiledQuery> $queries
+     * @param Closure(list<QueryResult>) : void $onSuccess the results, in the order of the queries
+     * @param Closure(SqlException) : void $onError
+     */
+    public function submitBatch(array $queries, bool $wrap, ?int $slot, Closure $onSuccess, Closure $onError) : void;
+
     /** Reserves a free slot for a transaction, or returns null if there is none right now. */
     public function reserve() : ?int;
 

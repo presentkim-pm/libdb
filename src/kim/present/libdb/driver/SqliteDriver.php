@@ -31,15 +31,21 @@ use kim\present\libdb\QueryMode;
 use kim\present\libdb\QueryResult;
 use kim\present\libdb\SqlException;
 use SQLite3;
+use SQLite3Stmt;
 
 /** Driver for SQLite files and in-memory databases. */
 final class SqliteDriver implements Driver{
     private SQLite3 $db;
+    /** @var StatementCache<SQLite3Stmt> */
+    private StatementCache $cache;
 
     /**
      * @throws SqlException if the database cannot be opened
      */
     public function __construct(string $file){
+        $this->cache = new StatementCache(static function(SQLite3Stmt $statement) : void{
+            $statement->close();
+        });
         try{
             $this->db = new SQLite3($file);
             $this->db->enableExceptions(true);
@@ -54,33 +60,56 @@ final class SqliteDriver implements Driver{
     }
 
     public function execute(CompiledQuery $query) : QueryResult{
+        $statement = null;
+        $cacheable = StatementCache::isCacheable($query->sql);
         try{
-            $statement = $this->db->prepare($query->sql);
-            if($statement === false){
+            $statement = $cacheable ? $this->cache->get($query->sql) : null;
+            if($statement === null){
+                $statement = $this->db->prepare($query->sql);
+                if($statement === false){
+                    throw new \RuntimeException($this->db->lastErrorMsg());
+                }
+                if($cacheable){
+                    $this->cache->put($query->sql, $statement);
+                }
+            }
+            foreach($query->params as $index => $value){
+                $statement->bindValue($index + 1, $value, self::typeOf($value));
+            }
+            $result = $statement->execute();
+            if($result === false){
                 throw new \RuntimeException($this->db->lastErrorMsg());
             }
             try{
-                foreach($query->params as $index => $value){
-                    $statement->bindValue($index + 1, $value, self::typeOf($value));
-                }
-                $result = $statement->execute();
-                if($result === false){
-                    throw new \RuntimeException($this->db->lastErrorMsg());
-                }
-                try{
-                    return $this->read($query->mode, $result);
-                }finally{
-                    $result->finalize();
-                }
+                return $this->read($query->mode, $result);
             }finally{
-                $statement->close();
+                $result->finalize();
             }
         }catch(\Throwable $e){
             throw new SqlException($e->getMessage(), $query->sql, $e);
+        }finally{
+            if($statement instanceof SQLite3Stmt){
+                if($cacheable){
+                    //release the locks and the bound values, the statement is reused by the next run of this SQL
+                    //reset() reports the error of the failed run again, which is already being thrown
+                    try{
+                        $statement->reset();
+                        $statement->clear();
+                    }catch(\Throwable){
+                    }
+                }else{
+                    $statement->close();
+                }
+            }
         }
     }
 
+    public function executeBatch(array $queries, bool $wrap) : array{
+        return BatchRunner::run($this, $queries, $wrap, "BEGIN IMMEDIATE");
+    }
+
     public function close() : void{
+        $this->cache->clear();
         $this->db->close();
     }
 

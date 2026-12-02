@@ -52,9 +52,9 @@ final class ThreadedExecutor implements Executor{
     private array $reserved = [];
     /** @var array<int, int> slot => queries sent to the worker that have not come back yet */
     private array $load = [];
-    /** @var array<int, array{int, string, Closure(QueryResult) : void, Closure(SqlException) : void}> id => slot, sql, callbacks */
+    /** @var array<int, array{int, string, Closure(QueryResult|list<QueryResult>) : void, Closure(SqlException) : void}> id => slot, sql, callbacks */
     private array $pending = [];
-    /** @var list<array{CompiledQuery, Closure(QueryResult) : void, Closure(SqlException) : void}> waiting for a free slot */
+    /** @var list<array{CompiledQuery|list<CompiledQuery>, bool, Closure(QueryResult|list<QueryResult>) : void, Closure(SqlException) : void}> work (query or batch, wrap flag) waiting for a free slot */
     private array $waiting = [];
     private int $nextId = 0;
     private bool $closed = false;
@@ -76,19 +76,35 @@ final class ThreadedExecutor implements Executor{
     }
 
     public function submit(CompiledQuery $query, ?int $slot, Closure $onSuccess, Closure $onError) : void{
-        if($this->closed){
-            throw new \LogicException("Executor is closed");
-        }
-        if($slot === null){
-            $slot = $this->pickFreeSlot();
-            if($slot === null){
-                $this->waiting[] = [$query, $onSuccess, $onError];
-                return;
-            }
-        }elseif(!isset($this->workers[$slot])){
-            throw new \InvalidArgumentException("Unknown slot $slot");
-        }
-        $this->dispatch($slot, $query, $onSuccess, $onError);
+        $this->enqueue(
+            $query,
+            false,
+            $slot,
+            static function(QueryResult|array $result) use ($query, $onSuccess, $onError) : void{
+                if($result instanceof QueryResult){
+                    $onSuccess($result);
+                }else{
+                    $onError(new SqlException("The worker answered a query with a batch result", $query->sql));
+                }
+            },
+            $onError
+        );
+    }
+
+    public function submitBatch(array $queries, bool $wrap, ?int $slot, Closure $onSuccess, Closure $onError) : void{
+        $this->enqueue(
+            $queries,
+            $wrap,
+            $slot,
+            static function(QueryResult|array $result) use ($queries, $onSuccess, $onError) : void{
+                if(is_array($result)){
+                    $onSuccess($result);
+                }else{
+                    $onError(new SqlException("The worker answered a batch with a single result", $queries[0]->sql ?? ""));
+                }
+            },
+            $onError
+        );
     }
 
     public function reserve() : ?int{
@@ -102,8 +118,8 @@ final class ThreadedExecutor implements Executor{
     public function release(int $slot) : void{
         $this->reserved[$slot] = false;
         while(count($this->waiting) > 0 && ($free = $this->pickFreeSlot()) !== null){
-            [$query, $onSuccess, $onError] = array_shift($this->waiting);
-            $this->dispatch($free, $query, $onSuccess, $onError);
+            [$work, $wrap, $onSuccess, $onError] = array_shift($this->waiting);
+            $this->dispatch($free, $work, $wrap, $onSuccess, $onError);
         }
     }
 
@@ -148,10 +164,10 @@ final class ThreadedExecutor implements Executor{
             [$slot, , $onSuccess, $onError] = $this->pending[$id];
             unset($this->pending[$id]);
             --$this->load[$slot];
-            if($result instanceof QueryResult){
-                $onSuccess($result);
-            }else{
+            if($result instanceof SqlException){
                 $onError($result);
+            }else{
+                $onSuccess($result);
             }
         }
     }
@@ -171,19 +187,42 @@ final class ThreadedExecutor implements Executor{
     }
 
     /**
-     * @param Closure(QueryResult) : void $onSuccess
+     * @param CompiledQuery|list<CompiledQuery> $work
+     * @param Closure(QueryResult|list<QueryResult>) : void $onSuccess
      * @param Closure(SqlException) : void $onError
      */
-    private function dispatch(int $slot, CompiledQuery $query, Closure $onSuccess, Closure $onError) : void{
+    private function enqueue(CompiledQuery|array $work, bool $wrap, ?int $slot, Closure $onSuccess, Closure $onError) : void{
+        if($this->closed){
+            throw new \LogicException("Executor is closed");
+        }
+        if($slot === null){
+            $slot = $this->pickFreeSlot();
+            if($slot === null){
+                $this->waiting[] = [$work, $wrap, $onSuccess, $onError];
+                return;
+            }
+        }elseif(!isset($this->workers[$slot])){
+            throw new \InvalidArgumentException("Unknown slot $slot");
+        }
+        $this->dispatch($slot, $work, $wrap, $onSuccess, $onError);
+    }
+
+    /**
+     * @param CompiledQuery|list<CompiledQuery> $work
+     * @param Closure(QueryResult|list<QueryResult>) : void $onSuccess
+     * @param Closure(SqlException) : void $onError
+     */
+    private function dispatch(int $slot, CompiledQuery|array $work, bool $wrap, Closure $onSuccess, Closure $onError) : void{
+        $sql = is_array($work) ? ($work[0]->sql ?? "") : $work->sql;
         $worker = $this->workers[$slot];
         if($worker->isTerminated()){
-            $onError(new SqlException("SQL worker thread is not running", $query->sql));
+            $onError(new SqlException("SQL worker thread is not running", $sql));
             return;
         }
         $id = $this->nextId++;
-        $this->pending[$id] = [$slot, $query->sql, $onSuccess, $onError];
+        $this->pending[$id] = [$slot, $sql, $onSuccess, $onError];
         ++$this->load[$slot];
-        $worker->enqueue(JobCodec::encodeJob($id, $query));
+        $worker->enqueue(is_array($work) ? JobCodec::encodeBatchJob($id, $work, $wrap) : JobCodec::encodeJob($id, $work));
     }
 
     /** Fails the queries of workers that crashed, so that waitAll() cannot wait forever for them. */

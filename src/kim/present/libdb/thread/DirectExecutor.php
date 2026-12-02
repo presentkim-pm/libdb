@@ -60,6 +60,23 @@ final class DirectExecutor implements Executor{
         $onSuccess($result);
     }
 
+    public function submitBatch(array $queries, bool $wrap, ?int $slot, Closure $onSuccess, Closure $onError) : void{
+        if($this->closed){
+            throw new \LogicException("Executor is closed");
+        }
+        if($slot === null && $this->reserved){
+            $this->waiting[] = fn() => $this->submitBatch($queries, $wrap, null, $onSuccess, $onError);
+            return;
+        }
+        try{
+            $results = $this->driver->executeBatch($queries, $wrap);
+        }catch(SqlException $e){
+            $onError($e);
+            return;
+        }
+        $onSuccess($results);
+    }
+
     public function reserve() : ?int{
         if($this->reserved){
             return null;

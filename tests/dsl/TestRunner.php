@@ -52,6 +52,14 @@ final class TestRunner implements QueryRunner{
         return $this->dialect;
     }
 
+    public function runBatch(array $queries) : Generator{
+        $results = [];
+        foreach($queries as $query){
+            $results[] = yield from $this->run($query);
+        }
+        return $results;
+    }
+
     public function run(CompiledQuery $query) : Generator{
         yield from [];
         $sqlite = $this->sqlite ?? throw new \LogicException("This runner cannot execute queries");

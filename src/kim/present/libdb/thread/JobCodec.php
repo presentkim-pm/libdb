@@ -58,6 +58,51 @@ final class JobCodec{
         return [$data[0], $data[1]];
     }
 
+    /**
+     * Encodes a list of queries to run on a worker in one go.
+     *
+     * @param list<CompiledQuery> $queries
+     */
+    public static function encodeBatchJob(int $id, array $queries, bool $wrap) : string{
+        return serialize([$id, $queries, $wrap]);
+    }
+
+    /**
+     * Decodes a job made by {@link encodeJob()} or {@link encodeBatchJob()}. The wrap flag is false for a single query.
+     *
+     * @return array{int, CompiledQuery|list<CompiledQuery>, bool}
+     * @throws InvalidArgumentException if the string is malformed
+     */
+    public static function decodeAnyJob(string $encoded) : array{
+        $data = unserialize($encoded, ["allowed_classes" => [CompiledQuery::class, QueryMode::class]]);
+        if(!is_array($data) || !isset($data[0], $data[1]) || !is_int($data[0])){
+            throw new InvalidArgumentException("Malformed job");
+        }
+        if($data[1] instanceof CompiledQuery){
+            return [$data[0], $data[1], false];
+        }
+        if(!is_array($data[1]) || !isset($data[2]) || !is_bool($data[2])){
+            throw new InvalidArgumentException("Malformed job");
+        }
+        $queries = [];
+        foreach($data[1] as $query){
+            if(!$query instanceof CompiledQuery){
+                throw new InvalidArgumentException("Malformed job");
+            }
+            $queries[] = $query;
+        }
+        return [$data[0], $queries, $data[2]];
+    }
+
+    /**
+     * Encodes the results of a successful batch.
+     *
+     * @param list<QueryResult> $results
+     */
+    public static function encodeBatchSuccess(int $id, array $results) : string{
+        return serialize([$id, $results]);
+    }
+
     /** Encodes the result of a successful query. */
     public static function encodeSuccess(int $id, QueryResult $result) : string{
         return serialize([$id, $result]);
@@ -71,7 +116,9 @@ final class JobCodec{
     /**
      * Decodes the result of {@link encodeSuccess()} or {@link encodeFailure()}.
      *
-     * @return array{int, QueryResult|SqlException}
+     * Also decodes {@link encodeBatchSuccess()}, which yields a list of results.
+     *
+     * @return array{int, QueryResult|list<QueryResult>|SqlException}
      * @throws InvalidArgumentException if the string is malformed
      */
     public static function decodeResult(string $encoded) : array{
@@ -81,6 +128,16 @@ final class JobCodec{
         }
         if(isset($data[1]) && $data[1] instanceof QueryResult){
             return [$data[0], $data[1]];
+        }
+        if(isset($data[1]) && is_array($data[1])){
+            $results = [];
+            foreach($data[1] as $result){
+                if(!$result instanceof QueryResult){
+                    throw new InvalidArgumentException("Malformed result");
+                }
+                $results[] = $result;
+            }
+            return [$data[0], $results];
         }
         if(isset($data[1], $data[2]) && is_string($data[1]) && is_string($data[2])){
             return [$data[0], new SqlException($data[1], $data[2])];

@@ -34,6 +34,7 @@ use kim\present\libdb\SqlException;
 use mysqli;
 use mysqli_result;
 use mysqli_sql_exception;
+use mysqli_stmt;
 
 /** Driver for MySQL and MariaDB servers, built on mysqli prepared statements. */
 final class MysqlDriver implements Driver{
@@ -43,12 +44,21 @@ final class MysqlDriver implements Driver{
     private ?mysqli $mysqli = null;
     /** Whether a transaction is open on the current connection, tracked from the statements that were run. */
     private bool $inTransaction = false;
+    /** @var StatementCache<mysqli_stmt> prepared statements of the current connection */
+    private StatementCache $cache;
 
     /**
      * @throws SqlException if the connection cannot be established
      */
     public function __construct(private readonly DatabaseConfig $config){
         mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+        $this->cache = new StatementCache(static function(mysqli_stmt $statement) : void{
+            try{
+                $statement->close();
+            }catch(mysqli_sql_exception){
+                //the connection is already gone
+            }
+        });
         $this->connect();
     }
 
@@ -65,6 +75,8 @@ final class MysqlDriver implements Driver{
                 $wasInTransaction = $this->inTransaction;
                 $this->inTransaction = false;
                 $this->mysqli = null;
+                //statements belong to the dead connection
+                $this->cache->clear();
                 if($wasInTransaction || $retried){
                     throw new SqlException($e->getMessage(), $query->sql, $e);
                 }
@@ -73,7 +85,12 @@ final class MysqlDriver implements Driver{
         }
     }
 
+    public function executeBatch(array $queries, bool $wrap) : array{
+        return BatchRunner::run($this, $queries, $wrap, "BEGIN");
+    }
+
     public function close() : void{
+        $this->cache->clear();
         if($this->mysqli !== null){
             try{
                 $this->mysqli->close();
@@ -110,6 +127,7 @@ final class MysqlDriver implements Driver{
         }catch(\Throwable $e){
             throw new SqlException("Failed to connect to MySQL: " . $e->getMessage(), "", $e);
         }
+        $this->cache->clear();
         $this->mysqli = $mysqli;
         $this->inTransaction = false;
     }
@@ -127,13 +145,21 @@ final class MysqlDriver implements Driver{
             return new QueryResult();
         }
 
-        $statement = $mysqli->prepare($query->sql);
-        if($statement === false){
-            throw new SqlException($mysqli->error, $query->sql);
+        $cacheable = StatementCache::isCacheable($query->sql);
+        $statement = $cacheable ? $this->cache->get($query->sql) : null;
+        if($statement === null){
+            $statement = $mysqli->prepare($query->sql);
+            if($statement === false){
+                throw new SqlException($mysqli->error, $query->sql);
+            }
+            if($cacheable){
+                $this->cache->put($query->sql, $statement);
+            }
         }
         try{
             if(count($query->params) > 0){
-                $statement->bind_param(self::typesOf($query->params), ...$query->params);
+                $params = $query->params;
+                $statement->bind_param(self::typesOf($params), ...$params);
             }
             $statement->execute();
             $queryResult = match($query->mode){
@@ -147,7 +173,15 @@ final class MysqlDriver implements Driver{
                 QueryMode::GENERIC => new QueryResult()
             };
         }finally{
-            $statement->close();
+            if($cacheable){
+                try{
+                    $statement->reset();
+                }catch(mysqli_sql_exception){
+                    //a lost connection is reported by the statement that failed
+                }
+            }else{
+                $statement->close();
+            }
         }
         $this->trackTransaction($query->sql);
         return $queryResult;
@@ -185,7 +219,10 @@ final class MysqlDriver implements Driver{
         $head = strtoupper(substr(ltrim($sql), 0, 20));
         if(str_starts_with($head, "BEGIN") || str_starts_with($head, "START TRANSACTION")){
             $this->inTransaction = true;
-        }elseif(str_starts_with($head, "COMMIT") || str_starts_with($head, "ROLLBACK")){
+        }elseif(
+            str_starts_with($head, "COMMIT") ||
+            (str_starts_with($head, "ROLLBACK") && !str_starts_with($head, "ROLLBACK TO"))
+        ){
             $this->inTransaction = false;
         }
     }
