@@ -33,6 +33,9 @@ use kim\present\libdb\dialect\Dialect;
 use kim\present\libdb\dialect\MysqlDialect;
 use kim\present\libdb\dialect\SqliteDialect;
 use kim\present\libdb\driver\DriverFactory;
+use kim\present\libdb\entity\Entity;
+use kim\present\libdb\entity\EntityRepository;
+use kim\present\libdb\entity\EntityStore;
 use kim\present\libdb\migration\Migrator;
 use kim\present\libdb\query\QueryBuilderTrait;
 use kim\present\libdb\query\RawQuery;
@@ -41,6 +44,7 @@ use kim\present\libdb\thread\Executor;
 use kim\present\libdb\thread\ThreadedExecutor;
 use LogicException;
 use pocketmine\plugin\PluginBase;
+use pocketmine\scheduler\ClosureTask;
 use SOFe\AwaitGenerator\Await;
 use Throwable;
 
@@ -55,8 +59,15 @@ final class Database implements QueryRunner{
     /** @var list<Closure(int) : void> transactions waiting for a free slot */
     private array $slotWaiters = [];
     private bool $closed = false;
+    /** @var array<class-string<Entity>, EntityStore> */
+    private array $entityStores = [];
+    private bool $flushScheduled = false;
 
-    private function __construct(private readonly Executor $executor, DialectType $type){
+    private function __construct(
+        private readonly Executor $executor,
+        DialectType $type,
+        private readonly ?PluginBase $plugin = null
+    ){
         $this->dialect = match($type){
             DialectType::SQLITE => new SqliteDialect(),
             DialectType::MYSQL => new MysqlDialect()
@@ -75,7 +86,7 @@ final class Database implements QueryRunner{
         if(is_array($config)){
             $config = DatabaseConfig::fromArray($config, $plugin->getDataFolder());
         }
-        return new self(new ThreadedExecutor($config), $config->type);
+        return new self(new ThreadedExecutor($config), $config->type, $plugin);
     }
 
     /**
@@ -149,6 +160,7 @@ final class Database implements QueryRunner{
             yield from $transaction->run(new CompiledQuery($begin, [], QueryMode::GENERIC));
             try{
                 $result = yield from $body($transaction);
+                yield from $transaction->flushEntities();
                 yield from $transaction->run(new CompiledQuery("COMMIT", [], QueryMode::GENERIC));
                 return $result;
             }catch(Throwable $e){
@@ -182,21 +194,109 @@ final class Database implements QueryRunner{
     }
 
     /**
-     * Blocks the server thread until every query has finished and its callback ran. Only for shutdown or tests.
+     * Returns the repository of an entity class. Entities changed through it are saved at the end of the server tick
+     * when the database was opened with {@link create()}; a database from {@link createDirect()} saves them when you
+     * call {@link flush()}, `$entity->save()`, {@link waitAll()} or {@link close()}.
+     * Repositories of one class share their loaded entities, so the same row is always the same object.
+     *
+     * @template E of Entity
+     *
+     * @param class-string<E> $entityClass
+     *
+     * @return EntityRepository<E>
+     * @throws LogicException if the entity or its table cannot be used
      */
-    public function waitAll() : void{
-        $this->executor->waitAll();
+    public function entities(string $entityClass) : EntityRepository{
+        $this->entityStores[$entityClass] ??= new EntityStore($this, $entityClass, $this->scheduleFlush(...));
+        return new EntityRepository($this->entityStores[$entityClass], $entityClass);
     }
 
     /**
-     * Waits for the pending queries and closes the connections. Safe to call twice; running queries afterwards throws.
+     * Sends the unsaved changes of every loaded entity now.
+     *
+     * @return Generator<mixed, mixed, mixed, void>
+     * @throws SqlException the first failure, after every entity was tried. Entities that failed stay dirty.
+     */
+    public function flush() : Generator{
+        $error = null;
+        foreach($this->entityStores as $store){
+            try{
+                yield from $store->flush();
+            }catch(SqlException $e){
+                $error ??= $e;
+            }
+        }
+        if($error !== null){
+            throw $error;
+        }
+    }
+
+    /**
+     * Blocks the server thread until every query has finished and its callback ran. Unsaved entity changes are sent
+     * first. Only for shutdown or tests.
+     *
+     * @throws SqlException if saving an entity failed, after everything else has finished
+     */
+    public function waitAll() : void{
+        $error = $this->startFlush();
+        $this->executor->waitAll();
+        if($error() !== null){
+            throw $error();
+        }
+    }
+
+    /**
+     * Saves the unsaved entity changes, waits for the pending queries and closes the connections.
+     * Safe to call twice; running queries afterwards throws.
+     *
+     * @throws SqlException if saving an entity failed, the database is closed anyway
      */
     public function close() : void{
         if($this->closed){
             return;
         }
+        $error = $this->startFlush();
+        $this->executor->waitAll();
         $this->executor->close();
         $this->closed = true;
+        if($error() !== null){
+            throw $error();
+        }
+    }
+
+    /**
+     * Starts flushing the entities and returns a reader of the failure, if any.
+     *
+     * @return Closure() : ?Throwable
+     */
+    private function startFlush() : Closure{
+        $error = null;
+        if(!$this->closed){
+            Await::g2c($this->flush(), null, static function(Throwable $e) use (&$error) : void{
+                $error = $e;
+            });
+        }
+        return static function() use (&$error) : ?Throwable{
+            return $error;
+        };
+    }
+
+    /** Schedules one flush for the next tick, if there is a plugin and none is scheduled yet. */
+    private function scheduleFlush() : void{
+        if($this->plugin === null || $this->flushScheduled || $this->closed){
+            return;
+        }
+        $plugin = $this->plugin;
+        $this->flushScheduled = true;
+        $plugin->getScheduler()->scheduleTask(new ClosureTask(function() use ($plugin) : void{
+            $this->flushScheduled = false;
+            if($this->closed){
+                return;
+            }
+            Await::g2c($this->flush(), null, static function(Throwable $e) use ($plugin) : void{
+                $plugin->getLogger()->logException($e);
+            });
+        }));
     }
 
     private function assertOpen() : void{

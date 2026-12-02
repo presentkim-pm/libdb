@@ -28,6 +28,9 @@ namespace kim\present\libdb;
 
 use Generator;
 use kim\present\libdb\dialect\Dialect;
+use kim\present\libdb\entity\Entity;
+use kim\present\libdb\entity\EntityRepository;
+use kim\present\libdb\entity\EntityStore;
 use kim\present\libdb\query\QueryBuilderTrait;
 use kim\present\libdb\query\RawQuery;
 use kim\present\libdb\thread\Executor;
@@ -43,6 +46,8 @@ final class Transaction implements QueryRunner{
     use QueryBuilderTrait;
 
     private bool $finished = false;
+    /** @var array<class-string<Entity>, EntityStore> */
+    private array $entityStores = [];
 
     /**
      * @internal created by {@link Database::transaction()}
@@ -88,8 +93,43 @@ final class Transaction implements QueryRunner{
         return RawQuery::create($this, $sql, $params);
     }
 
+    /**
+     * Returns the repository of an entity class that runs on this transaction. Its entities are loaded and saved
+     * inside the transaction: they are flushed right before COMMIT, never at the end of the tick, and they are
+     * detached when the transaction ends (changing them throws a LogicException).
+     *
+     * @template E of Entity
+     *
+     * @param class-string<E> $entityClass
+     *
+     * @return EntityRepository<E>
+     * @throws LogicException if the entity or its table cannot be used, or the transaction has finished
+     */
+    public function entities(string $entityClass) : EntityRepository{
+        if($this->finished){
+            throw new LogicException("The transaction has already finished");
+        }
+        $this->entityStores[$entityClass] ??= new EntityStore($this, $entityClass, null);
+        return new EntityRepository($this->entityStores[$entityClass], $entityClass);
+    }
+
+    /**
+     * @internal called by {@link Database::transaction()} before COMMIT
+     *
+     * @return Generator<mixed, mixed, mixed, void>
+     * @throws SqlException
+     */
+    public function flushEntities() : Generator{
+        foreach($this->entityStores as $store){
+            yield from $store->flush();
+        }
+    }
+
     /** @internal called by {@link Database::transaction()} when the transaction ends */
     public function finish() : void{
         $this->finished = true;
+        foreach($this->entityStores as $store){
+            $store->close();
+        }
     }
 }
