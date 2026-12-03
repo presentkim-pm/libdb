@@ -34,6 +34,7 @@ use kim\present\libdb\entity\EntityRepository;
 use kim\present\libdb\query\QueryBuilderTrait;
 use kim\present\libdb\query\RawQuery;
 use kim\present\libdb\thread\Executor;
+use InvalidArgumentException;
 use LogicException;
 use SOFe\AwaitGenerator\Await;
 
@@ -46,6 +47,7 @@ final class Transaction implements QueryRunner{
     use QueryBuilderTrait;
 
     private bool $finished = false;
+    private bool $committed = false;
     private readonly EntityContext $entityContext;
 
     /**
@@ -54,9 +56,16 @@ final class Transaction implements QueryRunner{
     public function __construct(
         private readonly Executor $executor,
         private readonly Dialect $dialect,
-        private readonly int $slot
+        private readonly int $slot,
+        EntityContext $databaseContext
     ){
-        $this->entityContext = new EntityContext($this, null, false);
+        $this->entityContext = new EntityContext(
+            $this,
+            null,
+            false,
+            $databaseContext,
+            endedMessage: "The transaction has already finished"
+        );
     }
 
     public function getDialect() : Dialect{
@@ -130,15 +139,19 @@ final class Transaction implements QueryRunner{
     }
 
     /**
-     * Returns the repository of an entity class that runs on this transaction. Its entities are loaded and saved
-     * inside the transaction: they are flushed right before COMMIT, never at the end of the tick, and they are
-     * detached when the transaction ends (changing them throws a LogicException).
+     * Returns the repository of an entity class that runs on this transaction. It shares the loaded objects with
+     * `$db->entities()`: a row that is already loaded is the same object here. What you change through this
+     * repository, and the entities you persist, are written inside the transaction, in one batch right before COMMIT
+     * (never at the end of the tick). If the transaction is rolled back, the entities it touched get the values they
+     * had before the transaction; entities that it loaded or inserted are detached, and removed ones are alive again.
+     * When it commits, nothing else is needed: the objects are the same ones.
      *
      * @template E of Entity
      *
      * @param class-string<E> $entityClass
      *
      * @return EntityRepository<E>
+     * @throws InvalidArgumentException if the class does not extend {@link Entity}
      * @throws LogicException if the entity or its table cannot be used, or the transaction has finished
      */
     public function entities(string $entityClass) : EntityRepository{
@@ -155,9 +168,14 @@ final class Transaction implements QueryRunner{
         yield from $this->entityContext->flush();
     }
 
+    /** @internal called by {@link Database::transaction()} after COMMIT succeeded */
+    public function markCommitted() : void{
+        $this->committed = true;
+    }
+
     /** @internal called by {@link Database::transaction()} when the transaction ends */
     public function finish() : void{
         $this->finished = true;
-        $this->entityContext->close();
+        $this->entityContext->end($this->committed);
     }
 }
