@@ -1,0 +1,219 @@
+<?php
+
+/**
+ *
+ *  ____                           _   _  ___
+ * |  _ \ _ __ ___  ___  ___ _ __ | |_| |/ (_)_ __ ___
+ * | |_) | '__/ _ \/ __|/ _ \ '_ \| __| ' /| | '_ ` _ \
+ * |  __/| | |  __/\__ \  __/ | | | |_| . \| | | | | | |
+ * |_|   |_|  \___||___/\___|_| |_|\__|_|\_\_|_| |_| |_|
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the MIT License. see <https://opensource.org/licenses/MIT>.
+ *
+ * @author       PresentKim (debe3721@gmail.com)
+ * @link         https://github.com/PresentKim
+ * @license      https://opensource.org/licenses/MIT MIT License
+ *
+ *   (\ /)
+ *  ( . .) ♥
+ *  c(")(")
+ *
+ * @noinspection PhpUnused
+ */
+
+declare(strict_types=1);
+
+namespace kim\present\libdb\tests\docs;
+
+use coinshomes\Home;
+use coinshomes\PlayerData;
+use kim\present\libdb\Database;
+use kim\present\libdb\entity\EntityFlushException;
+use kim\present\libdb\SchemaMismatchException;
+use kim\present\libdb\tests\GeneratorRunner;
+use kim\present\libdb\tests\TestDatabase;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Checks the entities of the example plugins that the documentation shows, so that the docs cannot rot: the plugins
+ * themselves are analysed by PHPStan with the rest of the tests, and the recipes the docs describe run here.
+ */
+#[Group("mysql")]
+final class DocsExamplesTest extends TestCase{
+    private Database $db;
+
+    public static function setUpBeforeClass() : void{
+        require_once __DIR__ . "/coinshomes/src/coinshomes/PlayerData.php";
+        require_once __DIR__ . "/coinshomes/src/coinshomes/Home.php";
+        require_once __DIR__ . "/quickstart/src/quickstart/PlayerData.php";
+    }
+
+    protected function setUp() : void{
+        $this->db = TestDatabase::open();
+        GeneratorRunner::await($this->db->entities(PlayerData::class)->createTable());
+        GeneratorRunner::await($this->db->entities(Home::class)->createTable());
+    }
+
+    protected function tearDown() : void{
+        $this->db->close();
+    }
+
+    public function testThePluginsDeclareTheirEntryPoints() : void{
+        foreach(["quickstart" => "quickstart\\Main", "coinshomes" => "coinshomes\\Main"] as $directory => $main){
+            $yml = file_get_contents(__DIR__ . "/$directory/plugin.yml");
+            self::assertIsString($yml);
+            self::assertStringContainsString("main: $main\n", $yml);
+            self::assertFileExists(__DIR__ . "/$directory/src/" . str_replace("\\", "/", $main) . ".php");
+            self::assertFileExists(__DIR__ . "/$directory/resources/config.yml");
+        }
+    }
+
+    public function testPlayerDataIsLoadedChangedSavedAndEvicted() : void{
+        $repo = $this->db->entities(PlayerData::class);
+        $data = GeneratorRunner::await($repo->findOrCreate(["uuid" => "u-1"]));
+        self::assertInstanceOf(PlayerData::class, $data);
+        self::assertSame("u-1", $data->uuid);
+        self::assertSame(0, $data->coins);
+        $data->coins += 10;
+        GeneratorRunner::await($repo->save($data));
+        self::assertTrue($repo->evict($data));
+
+        $again = GeneratorRunner::await($repo->findOrCreate(["uuid" => "u-1"]));
+        self::assertInstanceOf(PlayerData::class, $again);
+        self::assertNotSame($data, $again);
+        self::assertSame(10, $again->coins);
+    }
+
+    public function testAHomeIsOneRowPerOwnerAndName() : void{
+        $repo = $this->db->entities(Home::class);
+        $base = GeneratorRunner::await($repo->findOrCreate(["owner" => "u-1", "name" => "base"]));
+        $mine = GeneratorRunner::await($repo->findOrCreate(["owner" => "u-1", "name" => "mine"]));
+        $other = GeneratorRunner::await($repo->findOrCreate(["owner" => "u-2", "name" => "base"]));
+        self::assertInstanceOf(Home::class, $base);
+        self::assertInstanceOf(Home::class, $mine);
+        self::assertInstanceOf(Home::class, $other);
+        $mine->x = 5.5;
+        GeneratorRunner::await($repo->flush());
+
+        $found = GeneratorRunner::await($repo->findBy(["owner" => "u-1"], orderBy: ["name" => "ASC"]));
+        self::assertIsArray($found);
+        $homes = [];
+        foreach($found as $home){
+            self::assertInstanceOf(Home::class, $home);
+            $homes[] = $home;
+        }
+        self::assertSame(["base", "mine"], array_map(static fn(Home $home) : string => $home->name, $homes));
+        self::assertSame(5.5, $homes[1]->x);
+        self::assertSame("world", $homes[0]->world);
+
+        // asking again for a home that exists gives that row, not a second one
+        self::assertSame($base, GeneratorRunner::await($repo->findOrCreate(["owner" => "u-1", "name" => "base"])));
+        self::assertSame(3, GeneratorRunner::await($repo->count()));
+    }
+
+    public function testAnotherServerWinningTheRaceIsAUniqueViolation() : void{
+        // what docs/multi-server.md shows: findOrCreate saw no row, then another server inserted it first
+        $repo = $this->db->entities(Home::class);
+        $mine = new Home();
+        $mine->owner = "u-1";
+        $mine->name = "base";
+        GeneratorRunner::await($this->db->raw(
+            "INSERT INTO homes (owner, name, world, x, y, z) VALUES ('u-1', 'base', 'nether', 1, 2, 3)"
+        )->run());
+
+        try{
+            GeneratorRunner::await($repo->add($mine));
+            self::fail("The duplicate was accepted");
+        }catch(EntityFlushException $e){
+            self::assertTrue($e->isUniqueViolation());
+            self::assertSame([$mine], $e->getDroppedEntities());
+        }
+        self::assertFalse($repo->isManaged($mine));
+
+        $winner = GeneratorRunner::await($repo->findOneBy(["owner" => "u-1", "name" => "base"]));
+        self::assertInstanceOf(Home::class, $winner);
+        self::assertSame("nether", $winner->world);
+    }
+
+    public function testFindOrCreateThenSaveReportsTheViolationToo() : void{
+        // the recipe of docs/multi-server.md: findOrCreate saw no row, another server inserted it, then save() runs
+        $repo = $this->db->entities(Home::class);
+        $mine = GeneratorRunner::await($repo->findOrCreate(["owner" => "u-1", "name" => "base"]));
+        self::assertInstanceOf(Home::class, $mine);
+        GeneratorRunner::await($this->db->raw(
+            "INSERT INTO homes (owner, name, world, x, y, z) VALUES ('u-1', 'base', 'nether', 1, 2, 3)"
+        )->run());
+
+        try{
+            GeneratorRunner::await($repo->save($mine));
+            self::fail("The duplicate was accepted");
+        }catch(EntityFlushException $e){
+            self::assertTrue($e->isUniqueViolation());
+        }
+        self::assertFalse($repo->isManaged($mine));
+        $winner = GeneratorRunner::await($repo->findOneBy(["owner" => "u-1", "name" => "base"]));
+        self::assertInstanceOf(Home::class, $winner);
+        self::assertNotSame($mine, $winner);
+        self::assertSame("nether", $winner->world);
+    }
+
+    public function testAnAdditiveChangeIsHandledAtStartup() : void{
+        if(TestDatabase::isMysql()){
+            self::markTestSkipped("The old table is written in SQLite SQL");
+        }
+        // what docs/schema.md shows: an old table that lacks a column with a default
+        GeneratorRunner::await($this->db->raw("DROP TABLE homes")->run());
+        GeneratorRunner::await($this->db->raw(
+            "CREATE TABLE homes (id INTEGER PRIMARY KEY AUTOINCREMENT, owner VARCHAR(36) NOT NULL, "
+            . "name VARCHAR(32) NOT NULL, x DOUBLE NOT NULL DEFAULT 0, y DOUBLE NOT NULL DEFAULT 0, z DOUBLE NOT NULL DEFAULT 0)"
+        )->run());
+        $repo = $this->db->entities(Home::class);
+
+        try{
+            GeneratorRunner::await($repo->createTable());
+            self::fail("The missing column was not noticed");
+        }catch(SchemaMismatchException $e){
+            self::assertSame(["world"], $e->getMissingColumns());
+            self::assertSame([], $e->getExtraColumns());
+        }
+        self::assertSame(["world"], GeneratorRunner::await($repo->addMissingColumns()));
+        GeneratorRunner::await($repo->createTable()); // passes now
+    }
+
+    /** @return array<string, array{string, list<string>}> page => the files that it shows whole */
+    public static function shownFiles() : array{
+        return [
+            "README.md" => ["README.md", [
+                "quickstart/plugin.yml",
+                "quickstart/resources/config.yml",
+                "quickstart/src/quickstart/PlayerData.php",
+                "quickstart/src/quickstart/Main.php",
+            ]],
+            "docs/getting-started.md" => ["docs/getting-started.md", [
+                "coinshomes/plugin.yml",
+                "coinshomes/resources/config.yml",
+                "coinshomes/src/coinshomes/PlayerData.php",
+                "coinshomes/src/coinshomes/Home.php",
+            ]],
+        ];
+    }
+
+    /**
+     * @param list<string> $files
+     */
+    #[DataProvider("shownFiles")]
+    public function testThePagesShowTheTestedFiles(string $page, array $files) : void{
+        $text = file_get_contents(dirname(__DIR__, 2) . "/" . $page);
+        self::assertIsString($text);
+        foreach($files as $file){
+            $source = file_get_contents(__DIR__ . "/" . $file);
+            self::assertIsString($source);
+            // the page shows the file without the opening tag and the strict_types line
+            $shown = trim(preg_replace('/^<\?php\s*(declare\(strict_types=1\);\s*)?/', "", $source) ?? $source);
+            self::assertStringContainsString($shown, $text, "$page no longer shows $file as it is");
+        }
+    }
+}

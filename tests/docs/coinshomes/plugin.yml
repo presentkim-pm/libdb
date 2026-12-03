@@ -1,0 +1,17 @@
+name: CoinsHomes
+version: 1.0.0
+api: 5.0.0
+main: coinshomes\Main
+commands:
+  coins:
+    description: Show your coins, or add some (a demo)
+    usage: /coins [add <amount>]
+  sethome:
+    description: Save your position as a home
+    usage: /sethome [name]
+  home:
+    description: Teleport to a home
+    usage: /home [name]
+  homes:
+    description: List your homes
+    usage: /homes

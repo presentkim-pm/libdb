@@ -1,0 +1,151 @@
+# Configuration
+
+**What you will learn:** every key of the `database:` config section, its type and default, how to size the connection
+pool, and how to build the same settings in PHP instead of YAML.
+
+## The section
+
+`Database::create($plugin, $section)` takes the **`database:` section** of your plugin config, as
+`$this->getConfig()->get("database")`. Not the whole config. The format follows libasynql, so an existing libasynql
+section keeps working ([migration guide](libasynql.md)).
+
+```yaml
+database:
+  type: sqlite            # "sqlite" or "mysql"
+
+  sqlite:
+    file: data.sqlite     # relative to the plugin data folder
+
+  mysql:
+    host: 127.0.0.1
+    port: 3306
+    username: root
+    password: ""          # quote a numeric password: "1234"
+    schema: myplugin
+    connect-timeout: 5    # seconds
+    read-timeout: 30      # seconds, 0 = forever
+    # socket: /run/mysqld/mysqld.sock
+    # ssl:
+    #   ca: /etc/ssl/ca.pem
+    #   cert: /etc/ssl/client.pem
+    #   key: /etc/ssl/client-key.pem
+    #   verify: true
+    # init-commands:
+    #   - "SET time_zone = '+00:00'"
+    #   - "SET SESSION innodb_lock_wait_timeout = 10"
+
+  worker-limit: 2         # MySQL only
+  queue-limit: 10000      # both
+  debug-log: false        # both
+```
+
+Only the section of the chosen `type` is read. The other one may stay in the file. A wrong type, a missing required key
+or a missing `database:` section throws an `InvalidArgumentException` that names the key (for example
+`mysql.schema is required`). Keys that libdb does not know are ignored.
+
+## Every key
+
+Keys are written as they appear in the YAML. "Dialect" says where the key has an effect.
+
+| Key | Type | Default | Dialect | Meaning |
+|-----|------|---------|---------|---------|
+| `type` | string | required | both | `sqlite` or `mysql`, in any case. libasynql spellings `sqlite3`, `sq3` and `mysqli` also work |
+| `sqlite.file` | string | `data.sqlite` | SQLite | Path of the database file, or `:memory:` for a database that lives as long as the server. A relative path is resolved against the plugin data folder and must stay inside it (no `..` escape). Use an absolute path to put the file elsewhere |
+| `mysql.host` | string | `127.0.0.1` | MySQL | Server host name or address |
+| `mysql.port` | int | `3306` | MySQL | 1 to 65535 |
+| `mysql.username` | string | `root` | MySQL | |
+| `mysql.password` | string | `""` | MySQL | A bare number in YAML is rejected so that it cannot change silently: write `password: "1234"`. Hidden from `var_dump()` and from exception messages |
+| `mysql.schema` | string | required | MySQL | The database name. libdb does not create it |
+| `mysql.connect-timeout` | int | `5` | MySQL | Seconds to wait for the server to accept a connection. At least 1 |
+| `mysql.read-timeout` | int | `30` | MySQL | Seconds to wait for the answer to one statement. 0 waits forever. A statement that takes longer fails as a lost connection, with an **unknown outcome** ([Errors](errors.md#outcome-unknown)). Raise it for slow maintenance queries and `migrate()` steps |
+| `mysql.socket` | string | `""` | MySQL | Path of a unix socket to use instead of host and port |
+| `mysql.ssl` | `true`, `false` or map | `false` | MySQL | `true` encrypts and verifies the server certificate against the system CAs. A map takes `ca`, `cert`, `key` (file paths, default `""`) and `verify` (default `true`; `false` encrypts but accepts any certificate). Any other value is rejected, never ignored |
+| `mysql.init-commands` | list of strings | `[]` | MySQL | SQL run on every new connection, also after a reconnect. Each entry must not be empty |
+| `worker-limit` | int | `2` | MySQL | Number of connections, each served by its own worker thread. 1 to 16. SQLite always uses one and ignores this key |
+| `queue-limit` | int | `10000` | both | The most queries that may wait for a connection or an answer at once. At least 1. It is a **top-level** key of the section, not part of `mysql:` |
+| `debug-log` | bool | `false` | both | Logs every query with its time through the plugin logger. It is a top-level key |
+
+The type of each value is checked. A string where a number belongs, or the reverse, throws `InvalidArgumentException`.
+
+## Sizing `worker-limit`
+
+Each worker holds one MySQL connection and runs one statement at a time.
+
+- **Start with the default (2).** One connection serves most plugins: libdb sends all the entity changes of a tick as
+  one batch, so a busy server does not need many connections.
+- A `transaction()` keeps its connection until it ends. With a pool of 2, two long transactions leave nothing for
+  anyone else. Raise the limit if you run transactions in parallel.
+- Every connection counts against the MySQL `max_connections` (151 by default). The total is
+  `worker-limit` of every plugin and every server that uses that MySQL server. Stay well below the limit.
+- More connections do not make one query faster. They only help when independent queries run at the same time. Two
+  queries that you start without waiting for the first may run on different connections and finish in either order
+  ([ordering](transactions.md#ordering)).
+- SQLite has one connection (WAL mode), so reads queue behind writes. A read-only pool is not implemented.
+
+## `queue-limit`
+
+When more queries than this wait for a connection or an answer, the next query fails with a transient `SqlException`
+instead of letting the queue grow without bound. The queries of a transaction (`BEGIN`, the body, `COMMIT`,
+`ROLLBACK`) are never refused, so a full queue cannot leave a transaction open. Most plugins never reach the limit. If
+you do, the cause is usually a loop that starts thousands of queries without waiting, and `batchInsert` or an entity
+batch is the better tool.
+
+## MySQL timeouts
+
+The two timeouts keep a stuck server from blocking a worker, and with it `close()` in `onDisable`, for minutes.
+`close()` has no timeout of its own: it waits until every running statement has finished or hit one of them. A
+SQLite statement that waits for a lock gives up after 5 seconds with a transient error.
+
+## PHP constructors
+
+The same settings in code, for tests, or when the config does not come from a YAML section. Both factories throw
+`InvalidArgumentException` for a value out of range. They return a `DatabaseConfig`, which `Database::create()` accepts
+instead of the array.
+
+```php
+use kim\present\libdb\Database;
+use kim\present\libdb\DatabaseConfig;
+use kim\present\libdb\MysqlSsl;
+
+$config = DatabaseConfig::sqlite("data.sqlite", queueLimit: 10000, debugLog: false);
+
+$config = DatabaseConfig::mysql(
+    host: "127.0.0.1",
+    username: "root",
+    password: "",
+    schema: "myplugin",
+    port: 3306,
+    workers: 2,                    // the YAML key is worker-limit
+    queueLimit: DatabaseConfig::DEFAULT_QUEUE_LIMIT,
+    connectTimeout: DatabaseConfig::DEFAULT_CONNECT_TIMEOUT,
+    readTimeout: DatabaseConfig::DEFAULT_READ_TIMEOUT,
+    socket: "",
+    ssl: new MysqlSsl(ca: "/etc/ssl/ca.pem", cert: "", key: "", verify: true),
+    initCommands: ["SET time_zone = '+00:00'"],
+    debugLog: false
+);
+
+$db = Database::create($this, $config);
+```
+
+Notes:
+
+- A relative SQLite path given to `DatabaseConfig::sqlite()` is **not** resolved against the plugin data folder. Only
+  the YAML section is. Pass `$this->getDataFolder() . "data.sqlite"`.
+- `Database::createDirect($config)` runs every query synchronously on the calling thread and has no end-of-tick flush.
+  It is meant for tests and tools. `DatabaseConfig::sqlite(":memory:")` gives a throw-away database. See
+  [Entities](entities.md#testing-your-plugin).
+- Constants: `DatabaseConfig::MAX_WORKERS` (16), `DEFAULT_QUEUE_LIMIT`, `DEFAULT_CONNECT_TIMEOUT`,
+  `DEFAULT_READ_TIMEOUT`.
+
+## SQLite settings that libdb applies
+
+Every SQLite connection runs with `foreign_keys = ON`, a 5 second busy timeout, and `temp_store = MEMORY`. A file
+database also gets `journal_mode = WAL` and `synchronous = NORMAL`: after a process crash nothing that was committed
+is lost, but a power loss can lose the last few commits (never the integrity of the file).
+
+## Next
+
+- Properties, attributes and what is sent when: [Entities](entities.md)
+- Troubleshooting a failed start: [Errors](errors.md)
+- Watching queue sizes and slow queries: [Observability](observability.md)

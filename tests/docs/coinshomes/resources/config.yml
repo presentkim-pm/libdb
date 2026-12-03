@@ -1,0 +1,14 @@
+database:
+  # "sqlite" or "mysql"
+  type: sqlite
+  sqlite:
+    # relative to the plugin data folder
+    file: data.sqlite
+  mysql:
+    host: 127.0.0.1
+    port: 3306
+    username: root
+    password: ""
+    schema: coinshomes
+  # MySQL only: how many connections to open. SQLite always uses one
+  worker-limit: 2
