@@ -8,6 +8,11 @@
     "pocketmine/pocketmine-mp": "^5.0",
     "sof3/await-generator": "^3.6.1"
   },
+  "suggest": {
+    "ext-pmmpthread": "Runs the worker threads of Database::create(). Every PocketMine-MP 5 server provides it (pocketmine/pocketmine-mp requires it already), so it is not required here again",
+    "ext-sqlite3": "Needed for a SQLite database (type: sqlite). Part of the PocketMine-MP binaries",
+    "ext-mysqli": "Needed for a MySQL or MariaDB database (type: mysql). Part of the PocketMine-MP binaries"
+  },
   "require-dev": {
     "axolotl-pm/pocketmine-mp": "^5.51",
     "phpstan/phpstan": "^2.1",
@@ -27,9 +32,17 @@
   },
   "scripts": {
     "test": "phpunit",
-    "analyse": "phpstan analyse --no-progress"
+    "analyse": "phpstan analyse --no-progress",
+    "docs": "php tools/api-reference.php",
+    "docs:check": "php tools/api-reference.php --check"
   },
   "config": {
     "sort-packages": true
+  },
+  "scripts-descriptions": {
+    "docs": "Regenerates docs/reference.md from the docblocks in src/",
+    "docs:check": "Fails if docs/reference.md is out of date",
+    "test": "Runs the PHPUnit tests",
+    "analyse": "Runs PHPStan"
   }
 }
