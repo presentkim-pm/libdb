@@ -6,15 +6,26 @@
 # "docs" does not run the checks: it builds tests/docs/coinshomes (the plugin of docs/getting-started.md) with the exact
 # commands of section 6 B and starts it, to prove that the packaging steps of the docs work.
 #
-# 1. downloads (and caches) the PocketMine PHP 8.4 binary, the Axolotl-PM server phar and, for "shaded", php-scoper
+# 1. downloads (and caches) the PocketMine PHP binary, the Axolotl-PM server phar and, for "shaded", php-scoper. The
+#    versions are PINNED (see "Pinned inputs" below), so that a green run says the same thing every time
 # 2. builds tests/server/plugin as a phar the way docs/getting-started.md section 6 describes: "quick" is the phar with
 #    vendor/ (A), "shaded" runs php-scoper over src/ and vendor/ first (B)
 # 3. starts the server headless; the plugin runs the checks on SQLite (and on MySQL when LIBDB_MYSQL_HOST is set),
 #    writes a JSON file and stops the server
 # 4. prints the result as markdown and exits 1 unless every check passed
 #
+# Pinned inputs (the versions that docs/compatibility.md names; change them here and there together):
+#   PocketMine PHP binary  pmmp/PHP-Binaries release tag php-build-524 (the commit that pm5-php-8.4-latest and
+#                          pm5-php-8.5-latest pointed to on 2026-12-03: PHP 8.4.16 and 8.5.x ZTS with pmmpthread 6.3.0)
+#   server                 axolotl-pm/PocketMine-MP 5.51.3
+#   php-scoper             humbug/php-scoper 0.18.20
+# LIBDB_INPUTS=latest uses the floating "latest" of all three instead (the scheduled drift job of ci.yml).
+#
 # Environment: LIBDB_MYSQL_HOST/PORT/USER/PASSWORD/SCHEMA (optional), LIBDB_SERVER_WORK (default tests/server/.work),
-# LIBDB_SERVER_TIMEOUT seconds (default 170), LIBDB_PHP_URL, LIBDB_SERVER_URL, LIBDB_SCOPER_URL.
+# LIBDB_SERVER_TIMEOUT seconds (default 170), LIBDB_INPUTS (pinned|latest), LIBDB_PHP_MINOR (8.4|8.5, the PHP of the
+# server, default 8.4), LIBDB_PHP_TAG, LIBDB_SERVER_VERSION, LIBDB_SCOPER_VERSION (override one pin), LIBDB_PHP_URL,
+# LIBDB_SERVER_URL, LIBDB_SCOPER_URL (override a whole URL), LIBDB_OPCACHE=0 (run without opcache), LIBDB_JIT (the
+# value of opcache.jit, e.g. tracing; the binary ships with it off).
 set -euo pipefail
 
 MODE="${1:-shaded}"
@@ -25,9 +36,28 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 WORK="${LIBDB_SERVER_WORK:-$HERE/.work}"
 CACHE="$WORK/cache"
 TIMEOUT="${LIBDB_SERVER_TIMEOUT:-170}"
-PHP_URL="${LIBDB_PHP_URL:-https://github.com/pmmp/PHP-Binaries/releases/download/pm5-php-8.4-latest/PHP-8.4-Linux-x86_64-PM5.tar.gz}"
-SERVER_URL="${LIBDB_SERVER_URL:-https://github.com/axolotl-pm/PocketMine-MP/releases/latest/download/PocketMine-MP.phar}"
-SCOPER_URL="${LIBDB_SCOPER_URL:-https://github.com/humbug/php-scoper/releases/latest/download/php-scoper.phar}"
+INPUTS="${LIBDB_INPUTS:-pinned}"
+PHP_MINOR="${LIBDB_PHP_MINOR:-8.4}"
+case "$INPUTS" in
+    pinned)
+        PHP_TAG="${LIBDB_PHP_TAG:-php-build-524}"
+        SERVER_VERSION="${LIBDB_SERVER_VERSION:-5.51.3}"
+        SCOPER_VERSION="${LIBDB_SCOPER_VERSION:-0.18.20}"
+        SERVER_PATH="download/$SERVER_VERSION"
+        SCOPER_PATH="download/$SCOPER_VERSION"
+        ;;
+    latest)
+        PHP_TAG="${LIBDB_PHP_TAG:-pm5-php-$PHP_MINOR-latest}"
+        SERVER_VERSION=latest
+        SCOPER_VERSION=latest
+        SERVER_PATH="latest/download"
+        SCOPER_PATH="latest/download"
+        ;;
+    *) echo "LIBDB_INPUTS must be pinned or latest" >&2; exit 2 ;;
+esac
+PHP_URL="${LIBDB_PHP_URL:-https://github.com/pmmp/PHP-Binaries/releases/download/$PHP_TAG/PHP-$PHP_MINOR-Linux-x86_64-PM5.tar.gz}"
+SERVER_URL="${LIBDB_SERVER_URL:-https://github.com/axolotl-pm/PocketMine-MP/releases/$SERVER_PATH/PocketMine-MP.phar}"
+SCOPER_URL="${LIBDB_SCOPER_URL:-https://github.com/humbug/php-scoper/releases/$SCOPER_PATH/php-scoper.phar}"
 export COMPOSER_ALLOW_SUPERUSER=1 COMPOSER_NO_INTERACTION=1
 
 mkdir -p "$CACHE"
@@ -40,22 +70,41 @@ fetch(){ # url, file
 }
 
 # 1. the tools ----------------------------------------------------------------------------------------------------
-fetch "$PHP_URL" "$CACHE/php.tar.gz"
-fetch "$SERVER_URL" "$CACHE/PocketMine-MP.phar"
-[ "$MODE" != quick ] && fetch "$SCOPER_URL" "$CACHE/php-scoper.phar"
-if [ ! -x "$WORK/php/bin/php7/bin/php" ]; then
-    rm -rf "$WORK/php"
-    mkdir -p "$WORK/php"
-    tar xzf "$CACHE/php.tar.gz" -C "$WORK/php"
+# the files are named after what they are, so that changing a pin never reuses an older download. "latest" is fetched
+# again on every run
+KEY="$INPUTS-$PHP_TAG-$PHP_MINOR"
+PHP_TAR="$CACHE/php-$PHP_TAG-$PHP_MINOR.tar.gz"
+SERVER_PHAR="$CACHE/PocketMine-MP-$SERVER_VERSION.phar"
+SCOPER_PHAR="$CACHE/php-scoper-$SCOPER_VERSION.phar"
+if [ "$INPUTS" = latest ] && [ -z "${LIBDB_KEEP_CACHE:-}" ]; then
+    rm -f "$PHP_TAR" "$SERVER_PHAR" "$SCOPER_PHAR"
+    rm -rf "$WORK/php-$KEY"
 fi
-PHPDIR="$WORK/php/bin/php7"
+fetch "$PHP_URL" "$PHP_TAR"
+fetch "$SERVER_URL" "$SERVER_PHAR"
+[ "$MODE" != quick ] && fetch "$SCOPER_URL" "$SCOPER_PHAR"
+PHPROOT="$WORK/php-$KEY"
+if [ ! -x "$PHPROOT/bin/php7/bin/php" ]; then
+    rm -rf "$PHPROOT"
+    mkdir -p "$PHPROOT"
+    tar xzf "$PHP_TAR" -C "$PHPROOT"
+fi
+PHPDIR="$PHPROOT/bin/php7"
 # The binary was built in another folder: its php.ini points at an extension folder that is not here, and the
-# child processes of the server (console reader) read the same ini. Point it at the right folder, drop opcache.
+# child processes of the server (console reader) read the same ini. Point it at the right folder. opcache is
+# loaded (the PM5 binaries ship it, with the JIT off); LIBDB_OPCACHE=0 removes it, LIBDB_JIT sets opcache.jit.
 EXTDIR="$(ls -d "$PHPDIR"/lib/php/extensions/no-debug-zts-*)"
-sed -i -e '/^zend_extension=opcache.so/d' -e '/^extension_dir=/d' -e '/^opcache\./d' "$PHPDIR/bin/php.ini"
+sed -i -e '/^extension_dir=/d' "$PHPDIR/bin/php.ini"
 echo "extension_dir=$EXTDIR" >> "$PHPDIR/bin/php.ini"
+if [ "${LIBDB_OPCACHE:-1}" = 0 ]; then
+    sed -i -e '/^zend_extension=opcache.so/d' -e '/^opcache\./d' "$PHPDIR/bin/php.ini"
+elif [ -n "${LIBDB_JIT:-}" ]; then
+    sed -i -e '/^opcache\.jit=/d' "$PHPDIR/bin/php.ini"
+    echo "opcache.jit=$LIBDB_JIT" >> "$PHPDIR/bin/php.ini"
+fi
 PHP="$PHPDIR/bin/php"
 "$PHP" -v | head -1
+echo "Inputs ($INPUTS): PHP binary $PHP_TAG ($PHP_MINOR), server $SERVER_VERSION, php-scoper $SCOPER_VERSION"
 "$PHP" -m | grep -q pmmpthread || { echo "The PHP binary has no pmmpthread" >&2; exit 1; }
 
 # 1b. the docs: the commands of docs/getting-started.md section 6 B, run on tests/docs/coinshomes ---------------------
@@ -66,7 +115,7 @@ if [ "$MODE" = docs ]; then
     cp -r "$ROOT/src" "$ROOT/composer.json" "$LIB/"
     COMPOSER="$(command -v composer)"
     composer(){ "$PHP" "$COMPOSER" "$@"; }
-    php-scoper(){ "$PHP" "$CACHE/php-scoper.phar" "$@"; }
+    php-scoper(){ "$PHP" "$SCOPER_PHAR" "$@"; }
     cp -r "$ROOT/tests/docs/coinshomes" "$WORK/docs/CoinsHomes"
     cp "$ROOT/tests/docs/packaging/build.php" "$ROOT/tests/docs/packaging/scoper.inc.php" "$WORK/docs/"
     cd "$WORK/docs"
@@ -97,7 +146,7 @@ JSON
     printf 'motd=libdb docs\nserver-port=19132\nserver-portv6=19133\nenable-ipv6=off\n' > "$WORK/data/server.properties"
     LOG="$WORK/server-docs.log"
     set +e
-    (sleep 25; echo stop) | timeout "$TIMEOUT" "$PHP" "$CACHE/PocketMine-MP.phar" --no-wizard --disable-ansi --data="$WORK/data" \
+    (sleep 25; echo stop) | timeout "$TIMEOUT" "$PHP" "$SERVER_PHAR" --no-wizard --disable-ansi --data="$WORK/data" \
         --plugins="$WORK/plugins" 2>&1 | tee "$LOG"
     set -e
     grep -q "Enabling CoinsHomes" "$LOG" || { echo "CoinsHomes was not enabled" >&2; exit 1; }
@@ -136,7 +185,7 @@ composer install --no-dev --ignore-platform-req='ext-*' --working-dir="$WORK/bui
 PHAR="$WORK/plugins/LibdbServerTest.phar"
 if [ "$MODE" = shaded ]; then
     cp "$HERE/scoper.inc.php" "$WORK/build/"
-    (cd "$WORK/build" && "$PHP" "$CACHE/php-scoper.phar" add-prefix --output-dir="$WORK/scoped" --force --quiet)
+    (cd "$WORK/build" && "$PHP" "$SCOPER_PHAR" add-prefix --output-dir="$WORK/scoped" --force --quiet)
     composer dump-autoload --working-dir="$WORK/scoped" --classmap-authoritative --no-dev
     "$PHP" -d phar.readonly=0 "$ROOT/tests/docs/packaging/build.php" "$WORK/scoped" "$PHAR"
 else
@@ -155,7 +204,7 @@ RESULT="$WORK/result-$MODE.json"
 rm -f "$RESULT"
 export LIBDB_RESULT="$RESULT"
 set +e
-timeout "$TIMEOUT" "$PHP" "$CACHE/PocketMine-MP.phar" --no-wizard --disable-ansi --data="$WORK/data" --plugins="$WORK/plugins" \
+timeout "$TIMEOUT" "$PHP" "$SERVER_PHAR" --no-wizard --disable-ansi --data="$WORK/data" --plugins="$WORK/plugins" \
     < /dev/null 2>&1 | tee "$WORK/server-$MODE.log"
 STATUS="${PIPESTATUS[0]}"
 set -e
@@ -165,7 +214,11 @@ grep -q "Enabling LibdbServerTest" "$WORK/server-$MODE.log" || { echo "The plugi
 # 4. the verdict ---------------------------------------------------------------------------------------------------
 ASSERT=("$PHP" "$HERE/assert.php" "$RESULT" "$MODE")
 [ -n "${LIBDB_MYSQL_HOST:-}" ] && ASSERT+=(--need-mysql)
-"${ASSERT[@]}" | tee "$WORK/result-$MODE.md"
+{
+    echo "Inputs ($INPUTS): PHP binary \`$PHP_TAG\` ($PHP_MINOR), server \`$SERVER_VERSION\`, php-scoper \`$SCOPER_VERSION\`"
+    echo
+    "${ASSERT[@]}"
+} | tee "$WORK/result-$MODE.md"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     cat "$WORK/result-$MODE.md" >> "$GITHUB_STEP_SUMMARY"
 fi

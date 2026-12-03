@@ -16,7 +16,7 @@ if(!is_array($result) || !isset($result["checks"], $result["numbers"])){
     exit(1);
 }
 echo "### Real server" . ($label !== "" ? " ($label)" : "") . "\n\n";
-echo $result["server"] . ", PHP " . $result["php"] . ", pmmpthread " . $result["pmmpthread"] . ", SQLite " . $result["sqlite"] . "\n\n";
+echo $result["server"] . ", PHP " . $result["php"] . ", pmmpthread " . $result["pmmpthread"] . ", SQLite " . $result["sqlite"] . ", " . ($result["opcache"] ?? "opcache unknown") . "\n\n";
 echo "| Check | Result |\n|---|---|\n";
 foreach($result["checks"] as $name => $check){
     echo "| " . $name . " | " . ($check["ok"] ? "pass" : "**FAIL** " . str_replace(["\n", "|"], [" ", "/"], (string) $check["detail"])) . " |\n";

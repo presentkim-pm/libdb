@@ -234,6 +234,57 @@ final class Main extends PluginBase{
         $r->number("$label.endoftick_1000_visible_ticks", $ticks);
         $r->check("$label: end-of-tick flush of 1000 changed entities", $seen === 1000, "seen $seen after $ticks ticks");
 
+        // The same on a busy server: a repeating task that busy-waits about 40 ms in every tick, like a plugin that is
+        // slow or a world that is busy. Results of the workers are delivered when the running tick ends, so the task
+        // also sends one SELECT from inside the busy tick: the answer is ready after the statement time, and waits for
+        // the end of the tick.
+        $busyTicks = 0;
+        /** @var list<float> $busySamples */
+        $busySamples = [];
+        $busyHandler = $this->getScheduler()->scheduleRepeatingTask(new ClosureTask(function() use (&$busyTicks, &$busySamples, $db) : void{
+            ++$busyTicks;
+            if($busyTicks > 5 && count($busySamples) < 75){ // the first ticks settle the load
+                $t = hrtime(true);
+                Await::f2c(function() use ($db, $t, &$busySamples) : Generator{
+                    yield from $db->raw("SELECT value FROM counter WHERE id = 1")->fetchValue();
+                    $busySamples[] = (hrtime(true) - $t) / 1e6;
+                });
+            }
+            $end = hrtime(true) + 40_000_000;
+            while(hrtime(true) < $end){
+            }
+        }), 1);
+        $busyStart = hrtime(true);
+        for($i = 0; $i < 400 && count($busySamples) < 75; ++$i){
+            yield from $this->ticks(1);
+        }
+        $r->number("$label.busy_roundtrip_median_ms", Report::median($busySamples));
+        $r->number("$label.busy_roundtrip_p95_ms", Report::percentile($busySamples, 0.95));
+        $r->number("$label.busy_roundtrip_max_ms", $busySamples === [] ? 0.0 : max($busySamples));
+
+        foreach($many as $e){
+            $e->value = 3;
+        }
+        $t = hrtime(true);
+        $ticks = 0;
+        $seen = 0;
+        while($ticks < 40){
+            yield from $this->ticks(1);
+            ++$ticks;
+            $seen = (int) (yield from $db->raw("SELECT COUNT(*) FROM counter WHERE id >= 1000 AND value = 3")->fetchValue());
+            if($seen === 1000){
+                break;
+            }
+        }
+        $r->number("$label.busy_endoftick_1000_visible_ms", (hrtime(true) - $t) / 1e6);
+        $r->number("$label.busy_endoftick_1000_visible_ticks", $ticks);
+        $busyHandler->cancel();
+        $busyMs = (hrtime(true) - $busyStart) / 1e6;
+        $r->number("$label.busy_tick_mean_ms", $busyTicks === 0 ? 0.0 : $busyMs / $busyTicks);
+        $r->check("$label: the busy task ran (about 40 ms of every tick)", $busyTicks >= 40, "ticks $busyTicks");
+        $r->check("$label: awaited SELECT measured on a busy server", count($busySamples) === 75);
+        $r->check("$label: end-of-tick flush of 1000 changed entities on a busy server", $seen === 1000, "seen $seen after $ticks ticks");
+
         $r->check("$label: no query failed", $db->getStats()->queriesFailed === 0, (string) $db->getStats()->lastError);
         $db->close();
         $r->check("$label: close() with nothing left unsaved", true);

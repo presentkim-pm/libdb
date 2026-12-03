@@ -3,10 +3,16 @@ name: CI
 on:
   push:
   pull_request:
+  # Once a week the jobs "Latest inputs" run with the floating versions (newest server, PHP binary, php-scoper and
+  # dependencies), so that drift in what libdb is meant to run on is noticed. They never block a push.
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
 
 jobs:
   test:
     name: PHP ${{ matrix.php }}
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -45,7 +51,8 @@ jobs:
         run: php tools/benchmark.php
 
   mysql:
-    name: MySQL ${{ matrix.mysql }} (PHP 8.4)
+    name: MySQL ${{ matrix.mysql }} (PHP ${{ matrix.php }})
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -53,6 +60,11 @@ jobs:
         # the tag of the service image: 8.0 (end of life since April 2026, still run because the docs say "8.0 or
         # newer"), the 8.4 LTS, and the newest 9.x tag that exists on Docker Hub (update it when a new one appears)
         mysql: ["8.0", "8.4", "9.7"]
+        php: ["8.4"]
+        include:
+          # PHP 8.5 against MySQL, on the LTS only
+          - mysql: "8.4"
+            php: "8.5"
     services:
       mysql:
         image: mysql:${{ matrix.mysql }}
@@ -78,7 +90,7 @@ jobs:
 
       - uses: shivammathur/setup-php@v2
         with:
-          php-version: "8.4"
+          php-version: ${{ matrix.php }}
           extensions: mysqli, sqlite3
           coverage: none
           ini-values: error_reporting=-1, zend.assertions=1
@@ -86,7 +98,9 @@ jobs:
       - name: Install dependencies
         run: composer install --no-interaction --no-progress --ignore-platform-req='ext-*'
 
-      # the classes tagged #[Group("mysql")]: the MySQL driver tests, the DSL, the batches and the entities
+      # the classes tagged #[Group("mysql")]: the MySQL driver tests, the DSL, the batches and the entities, and
+      # MultiServerTest, where two Database instances on this one MySQL stand in for two servers
+      # (docs/multi-server.md says what that does and does not prove)
       - name: Run tests on MySQL
         run: composer test -- --group mysql
 
@@ -94,18 +108,24 @@ jobs:
       # because every query is a network call; drop it for a full run when the job time allows.
       # the numbers of docs/performance.md come from 8.4, so only that job runs it
       - name: Benchmark (MySQL)
-        if: matrix.mysql == '8.4'
+        if: matrix.mysql == '8.4' && matrix.php == '8.4'
         run: php tools/benchmark.php --mysql --quick
 
   # libdb on a real PocketMine-MP server: the worker threads (pmmpthread), the end-of-tick entity flush and the
   # packaging (phar, php-scoper) have no other test. tests/server/run.sh is the whole procedure, run it locally with
-  # `tests/server/run.sh shaded` (add the LIBDB_MYSQL_* variables for MySQL). The server is the newest release of
-  # axolotl-pm/PocketMine-MP, the PHP is the newest "pm5-php-8.4" binary of pmmp/PHP-Binaries (the one the server
-  # ships with), both cached for a week.
+  # `tests/server/run.sh shaded` (add the LIBDB_MYSQL_* variables for MySQL). The inputs are PINNED in run.sh: the
+  # PHP binary is the pmmp/PHP-Binaries release php-build-524, the server is axolotl-pm/PocketMine-MP 5.51.3 and
+  # php-scoper is 0.18.20. Change them there, in docs/compatibility.md and here together. The cache key holds the hash
+  # of run.sh, so a new pin means a new download. Both PHP 8.4 and PHP 8.5 of that release are run.
   server:
-    name: Real server (PocketMine)
+    name: Real server (PocketMine, PHP ${{ matrix.php }})
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ["8.4", "8.5"]
     services:
       mysql:
         image: mysql:8.4
@@ -124,18 +144,16 @@ jobs:
       LIBDB_MYSQL_USER: root
       LIBDB_MYSQL_PASSWORD: root
       LIBDB_MYSQL_SCHEMA: libdb_test
+      LIBDB_PHP_MINOR: ${{ matrix.php }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Week of the year (cache key)
-        id: week
-        run: echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
-
+      # pinned files never change, so the cache needs no week in its key
       - name: Cache the PHP binary, the server phar and php-scoper
         uses: actions/cache@v4
         with:
           path: tests/server/.work/cache
-          key: libdb-server-tools-${{ steps.week.outputs.week }}-${{ hashFiles('tests/server/run.sh') }}
+          key: libdb-server-tools-pinned-${{ matrix.php }}-${{ hashFiles('tests/server/run.sh') }}
 
       # The shaded plugin (php-scoper over src/ and vendor/, section 6 B of the getting-started page): SQLite and MySQL,
       # three worker threads on MySQL. Fails unless every check of tests/server/plugin passes. The markdown tables
@@ -155,9 +173,82 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: real-server-results
+          name: real-server-results-php${{ matrix.php }}
           path: |
             tests/server/.work/result-*.json
             tests/server/.work/result-*.md
             tests/server/.work/server-*.log
           if-no-files-found: warn
+
+  # Drift detection. Not a gate: the jobs below use the NEWEST server, PHP binary, php-scoper and dependencies instead of
+  # the pinned ones, once a week (and on request). continue-on-error keeps a red run from blocking anything; a red
+  # "Latest inputs" job says that something changed upstream and the pins (and docs/compatibility.md) need a look.
+  latest-server:
+    name: Latest inputs, real server (PocketMine)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: libdb_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      LIBDB_INPUTS: latest
+      LIBDB_MYSQL_HOST: 127.0.0.1
+      LIBDB_MYSQL_USER: root
+      LIBDB_MYSQL_PASSWORD: root
+      LIBDB_MYSQL_SCHEMA: libdb_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run the server with the shaded plugin (floating versions)
+        run: tests/server/run.sh shaded
+
+      - name: Run the server with the quick phar (floating versions)
+        run: tests/server/run.sh quick
+
+      - name: Upload the results and the server logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: latest-server-results
+          path: |
+            tests/server/.work/result-*.json
+            tests/server/.work/result-*.md
+            tests/server/.work/server-*.log
+          if-no-files-found: warn
+
+  latest-composer:
+    name: Latest inputs, unit tests (dependencies updated)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.5"
+          coverage: none
+          ini-values: error_reporting=-1, zend.assertions=1
+
+      # composer.lock pins axolotl-pm/pocketmine-mp (and the rest) for the other jobs; this one asks for the newest
+      # versions that composer.json allows
+      - name: Update the dependencies
+        run: composer update --no-interaction --no-progress --ignore-platform-req='ext-*'
+
+      - name: Static analysis
+        run: composer analyse
+
+      - name: Run tests
+        run: composer test

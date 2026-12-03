@@ -58,6 +58,20 @@ final class Report{
         return $samples === [] ? 0.0 : $samples[(int) min(count($samples) - 1, floor(count($samples) * $p))];
     }
 
+    /** Whether the code of this run is cached by opcache, and whether the JIT is on. */
+    private static function opcache() : string{
+        if(!function_exists("opcache_get_status")){
+            return "opcache not loaded";
+        }
+        $status = @opcache_get_status(false);
+        if(!is_array($status) || ($status["opcache_enabled"] ?? false) !== true){
+            return "opcache loaded but off";
+        }
+        $jit = $status["jit"] ?? null;
+        $jitOn = is_array($jit) && ($jit["on"] ?? false) === true;
+        return "opcache on, JIT " . ($jitOn ? "on" : "off");
+    }
+
     public function toJson() : string{
         $passed = count($this->checks) - $this->failed();
         return json_encode([
@@ -69,6 +83,7 @@ final class Report{
             "server" => \pocketmine\VersionInfo::NAME . " " . \pocketmine\VersionInfo::BASE_VERSION,
             "pmmpthread" => (string) phpversion("pmmpthread"),
             "sqlite" => \SQLite3::version()["versionString"],
+            "opcache" => self::opcache(),
             "ts" => date("c")
         ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
