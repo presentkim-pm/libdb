@@ -29,6 +29,7 @@ namespace kim\present\libdb\expr;
 use kim\present\libdb\dialect\Dialect;
 use kim\present\libdb\schema\type\ColumnType;
 use kim\present\libdb\schema\type\MixedType;
+use kim\present\libdb\schema\type\ValueCheck;
 
 /**
  * A value bound as a query parameter.
@@ -37,6 +38,8 @@ use kim\present\libdb\schema\type\MixedType;
  * @extends Expression<T>
  */
 final class Literal extends Expression{
+    private int|float|string|null $converted = null;
+
     /**
      * @param T                  $value
      * @param ColumnType<T>|null $type  converts the value for binding; scalars, bools and enums are bound as they are when null
@@ -47,7 +50,22 @@ final class Literal extends Expression{
     ){}
 
     public function compile(Dialect $dialect, ParamBag $params) : string{
-        return $params->add(($this->type ?? new MixedType())->toDatabase($this->value));
+        return $params->add($this->converted ?? ($this->type ?? new MixedType())->toDatabase($this->value));
+    }
+
+    /**
+     * Converts the value now, so that a value of the wrong type fails where it is given and not where the query runs.
+     *
+     * @param string $what what the value is for, such as `users.coins`
+     *
+     * @return $this
+     * @throws \InvalidArgumentException if the value does not have the PHP type of the type
+     */
+    public function prepare(string $what) : self{
+        if($this->type !== null){
+            $this->converted = ValueCheck::toDatabase($this->type, $this->value, $what);
+        }
+        return $this;
     }
 
     public function getValueType() : ?ColumnType{

@@ -37,7 +37,7 @@ use kim\present\libdb\schema\type\ColumnType;
  * @extends Expression<T>
  */
 final class ExcludedExpression extends Expression{
-    /** @param Column<T> $column */
+    /** @param Column<covariant T> $column */
     public function __construct(private readonly Column $column){}
 
     public function compile(Dialect $dialect, ParamBag $params) : string{

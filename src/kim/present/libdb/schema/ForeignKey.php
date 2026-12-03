@@ -29,8 +29,8 @@ namespace kim\present\libdb\schema;
 /** A foreign key from one column to a column of another table. */
 final readonly class ForeignKey{
     /**
-     * @param Column<mixed> $column   the referencing column
-     * @param Column<mixed> $target   the referenced column
+     * @param Column<covariant mixed> $column   the referencing column
+     * @param Column<covariant mixed> $target   the referenced column
      * @param ReferenceOption $onDelete what happens when the referenced row is deleted
      */
     public function __construct(

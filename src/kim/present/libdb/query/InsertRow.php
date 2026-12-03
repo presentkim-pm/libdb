@@ -27,10 +27,11 @@ declare(strict_types=1);
 namespace kim\present\libdb\query;
 
 use kim\present\libdb\schema\Column;
+use kim\present\libdb\schema\type\ValueCheck;
 
 /** The values of one row of a {@link BatchInsertQuery}. */
 final class InsertRow{
-    /** @var array<string, Column<mixed>> */
+    /** @var array<string, Column<covariant mixed>> */
     private array $columns = [];
     /** @var array<string, int|float|string|null> */
     private array $values = [];
@@ -39,20 +40,26 @@ final class InsertRow{
      * Sets the value of a column.
      *
      * @template T
+     * @template V of T
      * @param Column<T> $column
-     * @param T         $value
+     * @param V         $value
      * @return $this
+     * @throws \InvalidArgumentException if the value does not have the PHP type of the column
      */
     public function set(Column $column, mixed $value) : self{
         $this->columns[$column->getName()] = $column;
-        $this->values[$column->getName()] = $column->getType()->toDatabase($value);
+        $this->values[$column->getName()] = ValueCheck::toDatabase(
+            $column->getType(),
+            $value,
+            $column->getTable()->getName() . "." . $column->getName()
+        );
         return $this;
     }
 
     /**
      * Returns the columns that were set, keyed by name.
      *
-     * @return array<string, Column<mixed>>
+     * @return array<string, Column<covariant mixed>>
      */
     public function getColumns() : array{
         return $this->columns;

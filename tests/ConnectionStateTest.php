@@ -28,6 +28,7 @@ namespace kim\present\libdb\tests;
 
 use kim\present\libdb\driver\TransactionTracker;
 use kim\present\libdb\SqlException;
+use kim\present\libdb\thread\QueuePolicy;
 use kim\present\libdb\thread\RestartBudget;
 use PHPUnit\Framework\TestCase;
 
@@ -65,6 +66,50 @@ final class ConnectionStateTest extends TestCase{
         self::assertTrue($tracker->beforeStatement("ROLLBACK"));
         self::assertFalse($tracker->isPoisoned());
         self::assertFalse($tracker->beforeStatement("SELECT 1"));
+    }
+
+    public function testADeadlockPoisonsTheTransactionLikeALostConnection() : void{
+        $tracker = new TransactionTracker();
+        $tracker->afterStatement("BEGIN");
+        self::assertTrue($tracker->statementFailed(1213));
+        self::assertTrue($tracker->isPoisoned());
+        self::assertFalse($tracker->isOpen());
+        foreach(["UPDATE t SET a = 2", "COMMIT"] as $sql){
+            try{
+                $tracker->beforeStatement($sql);
+                self::fail($sql . " must fail after a deadlock rolled the transaction back");
+            }catch(SqlException $e){
+                self::assertStringContainsString("deadlock", $e->getMessage());
+                self::assertSame(1213, $e->getErrorCode());
+                self::assertTrue($e->isTransient(), "the whole transaction can be run again");
+            }
+        }
+        self::assertTrue($tracker->beforeStatement("ROLLBACK"));
+        self::assertFalse($tracker->isPoisoned());
+        $tracker->afterStatement("BEGIN");
+        self::assertFalse($tracker->beforeStatement("UPDATE t SET a = 3"), "a new transaction works");
+    }
+
+    public function testOtherStatementErrorsKeepTheTransactionOpen() : void{
+        $tracker = new TransactionTracker();
+        $tracker->afterStatement("BEGIN");
+        foreach([1062, 1205, 1146] as $code){
+            self::assertFalse($tracker->statementFailed($code), (string) $code);
+        }
+        self::assertTrue($tracker->isOpen());
+        self::assertFalse($tracker->isPoisoned());
+        // a deadlock outside of a transaction has nothing to poison
+        $idle = new TransactionTracker();
+        self::assertFalse($idle->statementFailed(1213));
+        self::assertFalse($idle->isPoisoned());
+    }
+
+    public function testTheQueueLimitNeverRejectsWorkOfAReservedSlot() : void{
+        self::assertTrue(QueuePolicy::rejects(null, 10000, 10000));
+        self::assertFalse(QueuePolicy::rejects(null, 9999, 10000));
+        // COMMIT and ROLLBACK of a transaction must always get through
+        self::assertFalse(QueuePolicy::rejects(0, 10000, 10000));
+        self::assertFalse(QueuePolicy::rejects(3, 50000, 10000));
     }
 
     public function testALostConnectionOutsideATransactionPoisonsNothing() : void{

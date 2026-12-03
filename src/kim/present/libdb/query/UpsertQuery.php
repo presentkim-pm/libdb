@@ -42,14 +42,14 @@ use kim\present\libdb\SqlException;
  * Create it with `$db->upsert($table, ...$keyColumns)`. The key columns must be covered by a primary key or unique index.
  */
 final class UpsertQuery{
-    /** @var array<string, Column<mixed>> */
+    /** @var array<string, Column<covariant mixed>> */
     private array $columns = [];
     /** @var array<string, Expression<mixed>> */
     private array $values = [];
     /** @var array<string, Expression<mixed>> */
     private array $updates = [];
 
-    /** @param list<Column<mixed>> $conflictKeys */
+    /** @param list<Column<covariant mixed>> $conflictKeys */
     public function __construct(
         private readonly QueryRunner $runner,
         private readonly Table $table,
@@ -65,9 +65,11 @@ final class UpsertQuery{
      * unless {@link update()} gives it another expression.
      *
      * @template T
+     * @template V of T
      * @param Column<T>       $column
-     * @param T|Expression<T> $value
+     * @param V|Expression<V> $value
      * @return $this
+     * @throws \InvalidArgumentException if the value does not have the PHP type of the column
      */
     public function set(Column $column, mixed $value) : self{
         $this->columns[$column->getName()] = $column;
@@ -80,9 +82,11 @@ final class UpsertQuery{
      * `Op::excluded($column)->plus($column)`.
      *
      * @template T
+     * @template V of T
      * @param Column<T>       $column
-     * @param T|Expression<T> $value
+     * @param V|Expression<V> $value
      * @return $this
+     * @throws \InvalidArgumentException if the value does not have the PHP type of the column
      */
     public function update(Column $column, mixed $value) : self{
         $this->updates[$column->getName()] = $column->wrap($value);

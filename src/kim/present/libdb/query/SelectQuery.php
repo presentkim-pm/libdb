@@ -188,6 +188,27 @@ final class SelectQuery{
     }
 
     /**
+     * Runs the query with a limit of one row and returns one value of that row, converted to its PHP type: the first
+     * selected expression, or the given one. Null if there is no row. Meant for single-value queries such as
+     * `select($u, $u->coins->max())`.
+     *
+     * @template T = mixed
+     *
+     * @param Expression<T>|null $column a selected expression, the first one if null
+     *
+     * @return Generator<mixed, mixed, mixed, T|null>
+     * @throws SqlException
+     * @throws \InvalidArgumentException if the expression was not selected or has no result type
+     */
+    public function fetchValue(?Expression $column = null) : Generator{
+        $row = yield from $this->fetchOne();
+        if($row === null){
+            return null;
+        }
+        return $row->get($column ?? $this->columns[0]);
+    }
+
+    /**
      * Returns how many rows the query returns. A limit and offset of the query are applied before counting.
      *
      * @return Generator<mixed, mixed, mixed, int>

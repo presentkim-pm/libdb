@@ -33,7 +33,9 @@ use kim\present\libdb\expr\Expression;
 use kim\present\libdb\QueryMode;
 use kim\present\libdb\QueryRunner;
 use kim\present\libdb\schema\Column;
+use kim\present\libdb\schema\SchemaInspector;
 use kim\present\libdb\schema\Table;
+use kim\present\libdb\SchemaMismatchException;
 use kim\present\libdb\SqlException;
 
 /**
@@ -59,7 +61,7 @@ trait QueryBuilderTrait{
     /**
      * Starts an INSERT that updates the existing row when the key already exists.
      *
-     * @param Column<mixed> ...$conflictKeys the columns that identify an existing row
+     * @param Column<covariant mixed> ...$conflictKeys the columns that identify an existing row
      */
     public function upsert(Table $table, Column ...$conflictKeys) : UpsertQuery{
         return new UpsertQuery($this, $table, array_values($conflictKeys));
@@ -89,16 +91,16 @@ trait QueryBuilderTrait{
 
     /**
      * Creates the tables and their indexes if they do not exist yet. Tables that are referenced by foreign keys
-     * must come before the tables that reference them.
+     * must come before the tables that reference them. A table that already exists must have exactly the defined
+     * columns.
      *
      * @return Generator<mixed, mixed, mixed, void>
      * @throws SqlException
+     * @throws SchemaMismatchException if an existing table has other columns than defined
      */
     public function createMissing(Table ...$tables) : Generator{
         foreach($tables as $table){
-            foreach($this->getDialect()->compileCreateTable($table) as $sql){
-                yield from $this->run(new CompiledQuery($sql, [], QueryMode::GENERIC));
-            }
+            yield from SchemaInspector::create($this, $table);
         }
     }
 }

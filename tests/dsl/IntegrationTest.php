@@ -58,7 +58,7 @@ final class IntegrationTest extends TestCase{
     }
 
     private function insertUser(string $name, int $coins = 0) : int{
-        return Sync::run($this->db->insert($this->users)->set($this->users->name, $name)->set($this->users->coins, $coins)->execute());
+        return Sync::run($this->db->insert($this->users)->set($this->users->name, $name)->set($this->users->coins, $coins)->insertId());
     }
 
     public function testCreateMissingIsIdempotent() : void{

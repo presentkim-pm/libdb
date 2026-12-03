@@ -68,14 +68,64 @@ final class MysqlDatabaseTest extends TestCase{
 
     public function testRawCrudAndTypes() : void{
         self::assertSame(1, GeneratorRunner::await(
-            $this->db->raw("INSERT INTO libdb_t (name, score) VALUES (:n, :s)", ["n" => "a", "s" => 1.5])->insert()
+            $this->db->raw("INSERT INTO libdb_t (name, score) VALUES (:n, :s)", ["n" => "a", "s" => 1.5])->insertId()
         ));
-        GeneratorRunner::await($this->db->raw("INSERT INTO libdb_t (name) VALUES (?)", ["b"])->insert());
+        GeneratorRunner::await($this->db->raw("INSERT INTO libdb_t (name) VALUES (?)", ["b"])->insertId());
         self::assertSame(
             [["id" => 1, "name" => "a", "score" => 1.5], ["id" => 2, "name" => "b", "score" => null]],
             GeneratorRunner::await($this->db->raw("SELECT * FROM libdb_t ORDER BY id")->fetchAll())
         );
         self::assertSame(2, GeneratorRunner::await($this->db->raw("UPDATE libdb_t SET name = UPPER(name)")->execute()));
+    }
+
+    public function testInitCommandsRunOnTheConnection() : void{
+        $db = Database::createDirect(DatabaseConfig::mysql(
+            host: self::env("LIBDB_MYSQL_HOST", "127.0.0.1"),
+            username: self::env("LIBDB_MYSQL_USER", "root"),
+            password: self::env("LIBDB_MYSQL_PASSWORD", ""),
+            schema: self::env("LIBDB_MYSQL_SCHEMA", "libdb_test"),
+            initCommands: ["SET @libdb_init = 7", "SET SESSION time_zone = '+00:00'"]
+        ));
+        try{
+            self::assertEquals(7, GeneratorRunner::await($db->raw("SELECT @libdb_init")->fetchValue()));
+            self::assertSame("+00:00", GeneratorRunner::await($db->raw("SELECT @@session.time_zone")->fetchValue()));
+        }finally{
+            $db->close();
+        }
+    }
+
+    public function testReadTimeoutEndsAStatementThatTakesTooLong() : void{
+        $db = Database::createDirect(DatabaseConfig::mysql(
+            host: self::env("LIBDB_MYSQL_HOST", "127.0.0.1"),
+            username: self::env("LIBDB_MYSQL_USER", "root"),
+            password: self::env("LIBDB_MYSQL_PASSWORD", ""),
+            schema: self::env("LIBDB_MYSQL_SCHEMA", "libdb_test"),
+            readTimeout: 1
+        ));
+        try{
+            try{
+                GeneratorRunner::await($db->raw("SELECT SLEEP(4)")->fetchAll());
+                self::fail("expected the read timeout to end the statement");
+            }catch(SqlException $e){
+                self::assertSame(2013, $e->getErrorCode());
+            }
+            // the connection is replaced and works again
+            self::assertEquals(1, GeneratorRunner::await($db->raw("SELECT 1")->fetchValue()));
+        }finally{
+            $db->close();
+        }
+    }
+
+    public function testUniqueViolationIsRecognized() : void{
+        GeneratorRunner::await($this->db->raw("CREATE UNIQUE INDEX libdb_t_name ON libdb_t (name)")->run());
+        GeneratorRunner::await($this->db->raw("INSERT INTO libdb_t (name) VALUES ('a')")->run());
+        try{
+            GeneratorRunner::await($this->db->raw("INSERT INTO libdb_t (name) VALUES ('a')")->run());
+            self::fail("expected a duplicate");
+        }catch(SqlException $e){
+            self::assertTrue($e->isUniqueViolation());
+            self::assertSame(1062, $e->getErrorCode());
+        }
     }
 
     public function testFailureCarriesTheSql() : void{

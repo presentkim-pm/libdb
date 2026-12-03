@@ -37,6 +37,9 @@ interface ColumnType{
     /** Returns the SQL type to use in CREATE TABLE for the dialect. */
     public function getSqlType(Dialect $dialect) : string;
 
+    /** Returns the PHP type that values of this type have, for error messages: `int`, `string`, `array`, a class name. */
+    public function getPhpType() : string;
+
     /** Returns true if the column accepts NULL. */
     public function isNullable() : bool;
 

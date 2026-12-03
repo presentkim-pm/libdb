@@ -49,9 +49,9 @@ final class DatabaseDirectTest extends TestCase{
     }
 
     public function testRawCrud() : void{
-        $id = GeneratorRunner::await($this->db->raw("INSERT INTO t (name) VALUES (:name)", ["name" => "a"])->insert());
+        $id = GeneratorRunner::await($this->db->raw("INSERT INTO t (name) VALUES (:name)", ["name" => "a"])->insertId());
         self::assertSame(1, $id);
-        self::assertSame(2, GeneratorRunner::await($this->db->raw("INSERT INTO t (name) VALUES (?)", ["b"])->insert()));
+        self::assertSame(2, GeneratorRunner::await($this->db->raw("INSERT INTO t (name) VALUES (?)", ["b"])->insertId()));
 
         self::assertSame(
             [["id" => 1, "name" => "a"], ["id" => 2, "name" => "b"]],
@@ -214,7 +214,7 @@ final class DatabaseDirectTest extends TestCase{
     public function testClosedDatabaseRejectsQueries() : void{
         $this->db->close();
         $this->db->close();
-        $this->expectException(LogicException::class);
+        $this->expectException(\kim\present\libdb\DatabaseClosedException::class);
         GeneratorRunner::await($this->db->raw("SELECT 1")->fetchAll());
     }
 

@@ -176,4 +176,30 @@ final class RawQueryTest extends TestCase{
         $this->expectException(InvalidArgumentException::class);
         RawQuery::create(self::runner(new SqliteDialect()), ["mysql" => "SELECT 2"]);
     }
+
+    public function testAListParameterExpandsToAParenthesizedPlaceholderList() : void{
+        $sqlite = self::runner(new SqliteDialect());
+        $named = new RawQuery($sqlite, "SELECT * FROM t WHERE id IN :ids AND name = :name", ["ids" => [1, 2, 3], "name" => "a"]);
+        self::assertSame("SELECT * FROM t WHERE id IN (?, ?, ?) AND name = ?", $named->getSql());
+        self::assertSame([1, 2, 3, "a"], $named->getParams());
+
+        $positional = new RawQuery($sqlite, "SELECT * FROM t WHERE name = ? AND id IN ?", ["a", [4, null, true]]);
+        self::assertSame("SELECT * FROM t WHERE name = ? AND id IN (?, ?, ?)", $positional->getSql());
+        self::assertSame(["a", 4, null, 1], $positional->getParams());
+
+        $reused = new RawQuery(self::runner(new MysqlDialect()), "SELECT :ids, :ids", ["ids" => ["x", "y"]]);
+        self::assertSame("SELECT (?, ?), (?, ?)", $reused->getSql());
+        self::assertSame(["x", "y", "x", "y"], $reused->getParams());
+    }
+
+    public function testAnEmptyListParameterMatchesNothing() : void{
+        $query = new RawQuery(self::runner(new SqliteDialect()), "SELECT * FROM t WHERE id IN :ids AND a = :a", ["ids" => [], "a" => 1]);
+        self::assertSame("SELECT * FROM t WHERE id IN (NULL) AND a = ?", $query->getSql());
+        self::assertSame([1], $query->getParams());
+    }
+
+    public function testAListIsStillOnePositionalValue() : void{
+        $this->expectException(InvalidArgumentException::class);
+        new RawQuery(self::runner(new SqliteDialect()), "SELECT ?, ?", [[1, 2]]);
+    }
 }

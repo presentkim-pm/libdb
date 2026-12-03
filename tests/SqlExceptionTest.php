@@ -27,6 +27,10 @@ declare(strict_types=1);
 namespace kim\present\libdb\tests;
 
 use kim\present\libdb\CompiledQuery;
+use kim\present\libdb\DatabaseClosedException;
+use kim\present\libdb\DatabaseConfig;
+use kim\present\libdb\Database;
+use kim\present\libdb\DatabaseException;
 use kim\present\libdb\driver\SqliteDriver;
 use kim\present\libdb\QueryMode;
 use kim\present\libdb\SqlException;
@@ -41,7 +45,7 @@ final class SqlExceptionTest extends TestCase{
     }
 
     public function testMysqlCodes() : void{
-        foreach([1205, 1213, 2006, 2002] as $code){
+        foreach([1205, 1213, 2006, 2002, 2003, 1040, 1053, 4031, 3024] as $code){
             self::assertTrue(SqlException::fromMysql("m", "x", $code)->isTransient(), (string) $code);
         }
         self::assertFalse(SqlException::fromMysql("dup", "x", 1062)->isTransient());
@@ -65,5 +69,54 @@ final class SqlExceptionTest extends TestCase{
             self::assertFalse($e->isOutcomeUnknown());
         }
         $driver->close();
+    }
+
+    public function testIsUniqueViolation() : void{
+        self::assertTrue(SqlException::fromSqlite("UNIQUE constraint failed: t.id", "x", 2067)->isUniqueViolation());
+        self::assertTrue(SqlException::fromSqlite("PRIMARY KEY must be unique", "x", 1555)->isUniqueViolation());
+        self::assertTrue(SqlException::fromSqlite("UNIQUE constraint failed: t.name", "x", 19)->isUniqueViolation());
+        self::assertFalse(SqlException::fromSqlite("NOT NULL constraint failed: t.name", "x", 19)->isUniqueViolation());
+        self::assertFalse(SqlException::fromSqlite("FOREIGN KEY constraint failed", "x", 787)->isUniqueViolation());
+        self::assertTrue(SqlException::fromMysql("Duplicate entry 'a' for key 'name'", "x", 1062)->isUniqueViolation());
+        self::assertFalse(SqlException::fromMysql("Cannot be null", "x", 1048)->isUniqueViolation());
+        self::assertFalse(SqlException::workerUnavailable("gone")->isUniqueViolation());
+    }
+
+    public function testRealUniqueViolationOnSqlite() : void{
+        $db = Database::createDirect(DatabaseConfig::sqlite(":memory:"));
+        try{
+            GeneratorRunner::await($db->raw("CREATE TABLE t (name TEXT UNIQUE, n INTEGER NOT NULL)")->run());
+            GeneratorRunner::await($db->raw("INSERT INTO t (name, n) VALUES ('a', 1)")->run());
+            try{
+                GeneratorRunner::await($db->raw("INSERT INTO t (name, n) VALUES ('a', 1)")->run());
+                self::fail("expected a violation");
+            }catch(SqlException $e){
+                self::assertTrue($e->isUniqueViolation());
+            }
+            try{
+                GeneratorRunner::await($db->raw("INSERT INTO t (name, n) VALUES ('b', NULL)")->run());
+                self::fail("expected a violation");
+            }catch(SqlException $e){
+                self::assertFalse($e->isUniqueViolation());
+            }
+        }finally{
+            $db->close();
+        }
+    }
+
+    public function testEveryFailureIsADatabaseException() : void{
+        $db = Database::createDirect(DatabaseConfig::sqlite(":memory:"));
+        $db->close();
+        try{
+            GeneratorRunner::await($db->raw("SELECT 1")->fetchAll());
+            self::fail("expected a failure");
+        }catch(DatabaseException $e){
+            self::assertInstanceOf(DatabaseClosedException::class, $e);
+        }
+        try{
+            GeneratorRunner::await($db->raw("SELEC 1")->fetchAll());
+        }catch(DatabaseException $e){
+            self::assertInstanceOf(DatabaseClosedException::class, $e);
+        }
     }
 }

@@ -41,6 +41,10 @@ final class IntegerType implements ColumnType{
         };
     }
 
+    public function getPhpType() : string{
+        return "int";
+    }
+
     public function isNullable() : bool{
         return false;
     }

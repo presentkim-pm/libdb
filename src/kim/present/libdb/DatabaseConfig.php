@@ -33,10 +33,16 @@ use InvalidArgumentException;
  */
 final readonly class DatabaseConfig{
     private const string MEMORY_FILE = ":memory:";
+    /** Spellings of the type that libasynql accepts. */
+    private const array TYPE_ALIASES = ["sqlite3" => "sqlite", "sq3" => "sqlite", "mysqli" => "mysql"];
     /** The most worker threads (connections) a config may ask for. */
     public const int MAX_WORKERS = 16;
     /** The default of {@link $queueLimit}. */
     public const int DEFAULT_QUEUE_LIMIT = 10000;
+    /** The default of {@link $connectTimeout}, in seconds. */
+    public const int DEFAULT_CONNECT_TIMEOUT = 5;
+    /** The default of {@link $readTimeout}, in seconds. */
+    public const int DEFAULT_READ_TIMEOUT = 30;
 
     private function __construct(
         public DialectType $type,
@@ -48,7 +54,14 @@ final readonly class DatabaseConfig{
         public string $password,
         public string $schema,
         public int $workers,
-        public int $queueLimit = self::DEFAULT_QUEUE_LIMIT
+        public int $queueLimit = self::DEFAULT_QUEUE_LIMIT,
+        public int $connectTimeout = self::DEFAULT_CONNECT_TIMEOUT,
+        public int $readTimeout = self::DEFAULT_READ_TIMEOUT,
+        public string $socket = "",
+        public ?MysqlSsl $ssl = null,
+        /** @var list<string> */
+        public array $initCommands = [],
+        public bool $debugLog = false
     ){}
 
     /**
@@ -66,27 +79,37 @@ final readonly class DatabaseConfig{
             "password" => $this->password === "" ? "" : "***",
             "schema" => $this->schema,
             "workers" => $this->workers,
-            "queueLimit" => $this->queueLimit
+            "queueLimit" => $this->queueLimit,
+            "connectTimeout" => $this->connectTimeout,
+            "readTimeout" => $this->readTimeout,
+            "socket" => $this->socket,
+            "ssl" => $this->ssl === null ? null : ["ca" => $this->ssl->ca, "cert" => $this->ssl->cert, "verify" => $this->ssl->verify],
+            "initCommands" => $this->initCommands,
+            "debugLog" => $this->debugLog
         ];
     }
 
     /**
      * Creates the config of a SQLite database. SQLite always uses a single worker.
      *
-     * @param string $file    path of the database file, or ":memory:"
-     * @param int    $workers ignored, kept so that both factories share a shape
+     * @param string $file       path of the database file, or ":memory:"
      * @param int    $queueLimit the most queries that may wait for a free connection, see {@link mysql()}
+     * @param bool   $debugLog   whether to log every query with its time, see {@link $debugLog}
      *
      * @throws InvalidArgumentException if the file path is empty or the queue limit is below 1
      */
-    public static function sqlite(string $file, int $workers = 1, int $queueLimit = self::DEFAULT_QUEUE_LIMIT) : self{
+    public static function sqlite(
+        string $file,
+        int $queueLimit = self::DEFAULT_QUEUE_LIMIT,
+        bool $debugLog = false
+    ) : self{
         if($file === ""){
             throw new InvalidArgumentException("sqlite file must not be empty");
         }
         if($queueLimit < 1){
             throw new InvalidArgumentException("queue-limit must be at least 1");
         }
-        return new self(DialectType::SQLITE, $file, "", 0, "", "", "", 1, $queueLimit);
+        return new self(DialectType::SQLITE, $file, "", 0, "", "", "", 1, $queueLimit, debugLog: $debugLog);
     }
 
     /**
@@ -95,6 +118,14 @@ final readonly class DatabaseConfig{
      * @param int $workers    number of connections, 1 to {@link MAX_WORKERS}
      * @param int $queueLimit the most queries that may be waiting for a free connection or an answer at the same time;
      *                        a query beyond it fails with a SqlException instead of growing the queue without bound
+     * @param int         $connectTimeout seconds to wait for the server to accept a connection
+     * @param int         $readTimeout    seconds to wait for the answer to a statement; a statement that takes longer
+     *                                    fails with a lost connection (outcome unknown), so raise it for slow
+     *                                    maintenance queries. 0 waits forever
+     * @param string      $socket         path of a unix socket to connect to instead of host and port, "" for TCP
+     * @param MysqlSsl|null $ssl          TLS settings, null for a plain connection
+     * @param list<string> $initCommands  SQL run on every new connection, such as `SET time_zone = '+00:00'`
+     * @param bool        $debugLog       whether to log every query with its time, see {@link $debugLog}
      *
      * @throws InvalidArgumentException if a value is out of range
      */
@@ -106,7 +137,13 @@ final readonly class DatabaseConfig{
         string $schema,
         int $port = 3306,
         int $workers = 2,
-        int $queueLimit = self::DEFAULT_QUEUE_LIMIT
+        int $queueLimit = self::DEFAULT_QUEUE_LIMIT,
+        int $connectTimeout = self::DEFAULT_CONNECT_TIMEOUT,
+        int $readTimeout = self::DEFAULT_READ_TIMEOUT,
+        string $socket = "",
+        ?MysqlSsl $ssl = null,
+        array $initCommands = [],
+        bool $debugLog = false
     ) : self{
         if($host === ""){
             throw new InvalidArgumentException("mysql host must not be empty");
@@ -123,12 +160,36 @@ final readonly class DatabaseConfig{
         if($queueLimit < 1){
             throw new InvalidArgumentException("queue-limit must be at least 1");
         }
-        return new self(DialectType::MYSQL, "", $host, $port, $username, $password, $schema, $workers, $queueLimit);
+        if($connectTimeout < 1){
+            throw new InvalidArgumentException("connect-timeout must be at least 1 second");
+        }
+        if($readTimeout < 0){
+            throw new InvalidArgumentException("read-timeout must not be negative");
+        }
+        return new self(
+            DialectType::MYSQL,
+            "",
+            $host,
+            $port,
+            $username,
+            $password,
+            $schema,
+            $workers,
+            $queueLimit,
+            $connectTimeout,
+            $readTimeout,
+            $socket,
+            $ssl,
+            array_values($initCommands),
+            $debugLog
+        );
     }
 
     /**
      * Reads a config section shaped like the libasynql one (`type`, `sqlite`, `mysql`, `worker-limit`, and
-     * `queue-limit`).
+     * `queue-limit`). The type may also be spelled `sqlite3`, `sq3` or `mysqli`. The `mysql` section also reads
+     * `socket`, `connect-timeout`, `read-timeout` (seconds), `ssl` (a map of `ca`, `cert`, `key` and `verify`, or
+     * `true`) and `init-commands` (a list of SQL statements); the top level reads `debug-log`.
      *
      * @param mixed  $data       the config section (a missing `database:` key arrives here as null)
      * @param string $dataFolder folder that a relative sqlite file is resolved against; the file must stay inside it
@@ -140,8 +201,9 @@ final readonly class DatabaseConfig{
             throw new InvalidArgumentException("database section is missing or is not a map of settings");
         }
         $typeName = self::readString($data, "type", "type", null);
-        $type = DialectType::tryFrom(strtolower($typeName))
+        $type = DialectType::tryFrom(self::TYPE_ALIASES[strtolower($typeName)] ?? strtolower($typeName))
             ?? throw new InvalidArgumentException("type must be one of sqlite, mysql, got \"$typeName\"");
+        $debugLog = self::readBool($data, "debug-log", "debug-log", false);
 
         if($type === DialectType::SQLITE){
             $section = self::readSection($data, "sqlite", false);
@@ -155,7 +217,7 @@ final readonly class DatabaseConfig{
                 $file = rtrim($dataFolder, "/\\") . DIRECTORY_SEPARATOR . $file;
             }
             $queueLimit = self::readInt($data, "queue-limit", "queue-limit", self::DEFAULT_QUEUE_LIMIT);
-            return self::sqlite($file, queueLimit: $queueLimit);
+            return self::sqlite($file, queueLimit: $queueLimit, debugLog: $debugLog);
         }
 
         $section = self::readSection($data, "mysql", true);
@@ -167,7 +229,13 @@ final readonly class DatabaseConfig{
             schema: self::readString($section, "schema", "mysql.schema", null),
             port: self::readInt($section, "port", "mysql.port", 3306),
             workers: $workers,
-            queueLimit: self::readInt($data, "queue-limit", "queue-limit", self::DEFAULT_QUEUE_LIMIT)
+            queueLimit: self::readInt($data, "queue-limit", "queue-limit", self::DEFAULT_QUEUE_LIMIT),
+            connectTimeout: self::readInt($section, "connect-timeout", "mysql.connect-timeout", self::DEFAULT_CONNECT_TIMEOUT),
+            readTimeout: self::readInt($section, "read-timeout", "mysql.read-timeout", self::DEFAULT_READ_TIMEOUT),
+            socket: self::readString($section, "socket", "mysql.socket", ""),
+            ssl: self::readSsl($section),
+            initCommands: self::readStringList($section, "init-commands", "mysql.init-commands"),
+            debugLog: $debugLog
         );
     }
 
@@ -183,10 +251,21 @@ final readonly class DatabaseConfig{
                 "username" => $this->username,
                 "password" => $this->password,
                 "schema" => $this->schema,
-                "port" => $this->port
+                "port" => $this->port,
+                "socket" => $this->socket,
+                "connect-timeout" => $this->connectTimeout,
+                "read-timeout" => $this->readTimeout,
+                "ssl" => $this->ssl === null ? false : [
+                    "ca" => $this->ssl->ca,
+                    "cert" => $this->ssl->cert,
+                    "key" => $this->ssl->key,
+                    "verify" => $this->ssl->verify
+                ],
+                "init-commands" => $this->initCommands
             ],
             "worker-limit" => $this->workers,
-            "queue-limit" => $this->queueLimit
+            "queue-limit" => $this->queueLimit,
+            "debug-log" => $this->debugLog
         ]);
     }
 
@@ -267,6 +346,58 @@ final readonly class DatabaseConfig{
             throw new InvalidArgumentException("$path must be an integer");
         }
         return $value;
+    }
+
+    /** @param array<mixed> $data */
+    private static function readBool(array $data, string $key, string $path, bool $default) : bool{
+        if(!array_key_exists($key, $data)){
+            return $default;
+        }
+        $value = $data[$key];
+        if(!is_bool($value)){
+            throw new InvalidArgumentException("$path must be true or false");
+        }
+        return $value;
+    }
+
+    /**
+     * @param array<mixed> $data
+     *
+     * @return list<string>
+     */
+    private static function readStringList(array $data, string $key, string $path) : array{
+        $value = $data[$key] ?? [];
+        if(!is_array($value) || !array_is_list($value)){
+            throw new InvalidArgumentException("$path must be a list of SQL statements");
+        }
+        $list = [];
+        foreach($value as $index => $item){
+            if(!is_string($item) || trim($item) === ""){
+                throw new InvalidArgumentException("$path.$index must be a non-empty string");
+            }
+            $list[] = $item;
+        }
+        return $list;
+    }
+
+    /** @param array<mixed> $section */
+    private static function readSsl(array $section) : ?MysqlSsl{
+        $value = $section["ssl"] ?? false;
+        if($value === false){
+            return null;
+        }
+        if($value === true){
+            return new MysqlSsl();
+        }
+        if(!is_array($value)){
+            throw new InvalidArgumentException("mysql.ssl must be true, false or a section with ca, cert, key and verify");
+        }
+        return new MysqlSsl(
+            self::readString($value, "ca", "mysql.ssl.ca", ""),
+            self::readString($value, "cert", "mysql.ssl.cert", ""),
+            self::readString($value, "key", "mysql.ssl.key", ""),
+            self::readBool($value, "verify", "mysql.ssl.verify", true)
+        );
     }
 
     /** @param array<mixed> $section */

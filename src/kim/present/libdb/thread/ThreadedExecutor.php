@@ -30,6 +30,8 @@ use Closure;
 use kim\present\libdb\CompiledQuery;
 use kim\present\libdb\DatabaseConfig;
 use kim\present\libdb\QueryResult;
+use kim\present\libdb\DatabaseClosedException;
+use kim\present\libdb\DatabaseException;
 use kim\present\libdb\SqlException;
 use pmmp\thread\ThreadSafeArray;
 use pocketmine\Server;
@@ -66,9 +68,9 @@ final class ThreadedExecutor implements Executor{
     private readonly RestartBudget $restarts;
     /** @var array<int, int> slot => queries sent to the worker that have not come back yet */
     private array $load = [];
-    /** @var array<int, array{int, string, Closure(QueryResult|list<QueryResult>) : void, Closure(SqlException) : void}> id => slot, sql, callbacks */
+    /** @var array<int, array{int, string, Closure(QueryResult|list<QueryResult>) : void, Closure(DatabaseException) : void}> id => slot, sql, callbacks */
     private array $pending = [];
-    /** @var list<array{CompiledQuery|list<CompiledQuery>, bool, Closure(QueryResult|list<QueryResult>) : void, Closure(SqlException) : void}> work (query or batch, wrap flag) waiting for a free slot */
+    /** @var list<array{CompiledQuery|list<CompiledQuery>, bool, Closure(QueryResult|list<QueryResult>) : void, Closure(DatabaseException) : void}> work (query or batch, wrap flag) waiting for a free slot */
     private array $waiting = [];
     /** @var list<Throwable> errors thrown by callbacks that nobody has seen yet */
     private array $errors = [];
@@ -186,7 +188,7 @@ final class ThreadedExecutor implements Executor{
         $waiting = $this->waiting;
         $this->waiting = [];
         foreach($waiting as [, , , $onError]){
-            $this->invoke($onError, new SqlException("The database is closed", "", null, "closed"));
+            $this->invoke($onError, new DatabaseClosedException());
         }
         foreach($this->workers as $worker){
             $worker->stop();
@@ -370,15 +372,15 @@ final class ThreadedExecutor implements Executor{
     /**
      * @param CompiledQuery|list<CompiledQuery> $work
      * @param Closure(QueryResult|list<QueryResult>) : void $onSuccess
-     * @param Closure(SqlException) : void $onError
+     * @param Closure(DatabaseException) : void $onError
      */
     private function enqueue(CompiledQuery|array $work, bool $wrap, ?int $slot, Closure $onSuccess, Closure $onError) : void{
         $sql = is_array($work) ? ($work[0]->sql ?? "") : $work->sql;
         if($this->closed){
-            $onError(new SqlException("The database is closed", $sql, null, "closed"));
+            $onError(new DatabaseClosedException());
             return;
         }
-        if(count($this->pending) + count($this->waiting) >= $this->config->queueLimit){
+        if(QueuePolicy::rejects($slot, count($this->pending) + count($this->waiting), $this->config->queueLimit)){
             $onError(new SqlException(
                 "Too many queries are waiting for the database (queue-limit is " . $this->config->queueLimit . ")",
                 $sql,
@@ -407,7 +409,7 @@ final class ThreadedExecutor implements Executor{
     /**
      * @param CompiledQuery|list<CompiledQuery> $work
      * @param Closure(QueryResult|list<QueryResult>) : void $onSuccess
-     * @param Closure(SqlException) : void $onError
+     * @param Closure(DatabaseException) : void $onError
      */
     private function dispatch(int $slot, CompiledQuery|array $work, bool $wrap, Closure $onSuccess, Closure $onError) : void{
         $sql = is_array($work) ? ($work[0]->sql ?? "") : $work->sql;
@@ -428,5 +430,13 @@ final class ThreadedExecutor implements Executor{
         $this->pending[$id] = [$slot, $sql, $onSuccess, $onError];
         ++$this->load[$slot];
         $worker->enqueue(is_array($work) ? JobCodec::encodeBatchJob($id, $work, $wrap) : JobCodec::encodeJob($id, $work));
+    }
+
+    public function getWaitingCount() : int{
+        return count($this->waiting);
+    }
+
+    public function getWorkerLoad() : array{
+        return array_values($this->load);
     }
 }

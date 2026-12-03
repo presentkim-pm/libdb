@@ -26,7 +26,9 @@ declare(strict_types=1);
 
 namespace kim\present\libdb\dialect;
 
+use kim\present\libdb\CompiledQuery;
 use kim\present\libdb\DialectType;
+use kim\present\libdb\QueryMode;
 use kim\present\libdb\schema\Column;
 use kim\present\libdb\schema\Table;
 
@@ -75,6 +77,15 @@ final class SqliteDialect extends AbstractDialect{
                 . " " . $this->compileNameList($index->columns);
         }
         return $statements;
+    }
+
+    protected function compileCollation(Column $column, string $sqlType) : string{
+        //the default collation of SQLite is BINARY, which is the case-sensitive behaviour that libdb wants
+        return $column->isCaseInsensitive() && $sqlType === "TEXT" ? " COLLATE NOCASE" : "";
+    }
+
+    public function compileTableColumnsQuery(string $table) : CompiledQuery{
+        return new CompiledQuery("PRAGMA table_info(" . $this->quoteIdentifier($table) . ")", [], QueryMode::SELECT);
     }
 
     public function compileInsertPrefix(bool $orIgnore) : string{

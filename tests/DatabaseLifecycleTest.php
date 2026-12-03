@@ -28,6 +28,7 @@ namespace kim\present\libdb\tests;
 
 use Generator;
 use kim\present\libdb\Database;
+use kim\present\libdb\DatabaseClosedException;
 use kim\present\libdb\DatabaseConfig;
 use kim\present\libdb\SqlException;
 use kim\present\libdb\Transaction;
@@ -114,16 +115,16 @@ final class DatabaseLifecycleTest extends TestCase{
         $this->db->close();
 
         self::assertTrue($waitingTxDone());
-        self::assertInstanceOf(SqlException::class, $waitingTxError());
+        self::assertInstanceOf(DatabaseClosedException::class, $waitingTxError());
         self::assertTrue($queryDone());
         $failure = $queryError();
-        self::assertInstanceOf(SqlException::class, $failure);
+        self::assertInstanceOf(DatabaseClosedException::class, $failure);
         self::assertStringContainsString("closed", $failure->getMessage());
 
         //the transaction that was running finds a closed database and ends with an error, without a fatal
         $gate->resolve();
         self::assertTrue($txDone());
-        self::assertInstanceOf(SqlException::class, $txError());
+        self::assertInstanceOf(DatabaseClosedException::class, $txError());
     }
 
     private function rowCount() : int{

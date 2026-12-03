@@ -26,6 +26,7 @@ declare(strict_types=1);
 
 namespace kim\present\libdb\dialect;
 
+use kim\present\libdb\CompiledQuery;
 use kim\present\libdb\DialectType;
 use kim\present\libdb\schema\Column;
 use kim\present\libdb\schema\Table;
@@ -60,7 +61,7 @@ interface Dialect{
     /**
      * Returns the clause appended to an INSERT to update the existing row when a key already exists.
      *
-     * @param list<Column<mixed>> $keys        the columns that identify the existing row
+     * @param list<Column<covariant mixed>> $keys        the columns that identify the existing row
      * @param string              $assignments the compiled `column = value` list, empty if there is nothing to update
      */
     public function compileUpsertClause(array $keys, string $assignments) : string;
@@ -68,10 +69,24 @@ interface Dialect{
     /**
      * Returns the SQL for the value that an upsert tried to insert into the column.
      *
-     * @param Column<mixed> $column
+     * @param Column<covariant mixed> $column
      */
     public function compileExcluded(Column $column) : string;
 
     /** Returns the clause that locks the selected rows until the end of the transaction, or "" if unsupported. */
     public function compileForUpdate() : string;
+
+    /**
+     * Returns the query that lists the columns of the table as it exists in the database (the current schema on
+     * MySQL), one row per column in table order with the column name under the key `name`. No rows if the table does
+     * not exist.
+     */
+    public function compileTableColumnsQuery(string $table) : CompiledQuery;
+
+    /**
+     * Returns the statement that adds the column to the existing table.
+     *
+     * @param Column<covariant mixed> $column
+     */
+    public function compileAddColumn(Table $table, Column $column) : string;
 }

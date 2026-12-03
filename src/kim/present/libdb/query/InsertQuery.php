@@ -51,9 +51,11 @@ final class InsertQuery{
      * Sets the value of a column. Setting a column again replaces its value.
      *
      * @template T
-     * @param Column<T>         $column
-     * @param T|Expression<T>   $value
+     * @template V of T
+     * @param Column<T>       $column
+     * @param V|Expression<V> $value
      * @return $this
+     * @throws \InvalidArgumentException if the value does not have the PHP type of the column
      */
     public function set(Column $column, mixed $value) : self{
         $this->values[$column->getName()] = $column->wrap($value);
@@ -90,12 +92,24 @@ final class InsertQuery{
     }
 
     /**
-     * Runs the query and returns the id generated for the row, or 0 if the table has no generated id.
+     * Runs the query and returns the number of inserted rows (0 if `orIgnore()` skipped the row).
      *
      * @return Generator<mixed, mixed, mixed, int>
      * @throws SqlException
      */
     public function execute() : Generator{
+        $result = yield from $this->runner->run($this->compile());
+        return $result->affectedRows;
+    }
+
+    /**
+     * Runs the query and returns the id generated for the row, or 0 if the table has no generated id or the row was
+     * skipped by `orIgnore()`.
+     *
+     * @return Generator<mixed, mixed, mixed, int>
+     * @throws SqlException
+     */
+    public function insertId() : Generator{
         $result = yield from $this->runner->run($this->compile());
         return $result->insertId ?? 0;
     }

@@ -113,6 +113,14 @@ final class StepExecutor implements Executor{
     public function poll() : void{
     }
 
+    public function getWaitingCount() : int{
+        return 0;
+    }
+
+    public function getWorkerLoad() : array{
+        return array_values($this->load);
+    }
+
     public function release(int $slot) : void{
         $this->reserved[$slot] = false;
     }

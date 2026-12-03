@@ -20,3 +20,6 @@ parameters:
 	paths:
 		- src
 		- tests
+	# the files that PHPStan must reject: they are analysed by PhpstanTypesTest
+	excludePaths:
+		- tests/phpstan/negative

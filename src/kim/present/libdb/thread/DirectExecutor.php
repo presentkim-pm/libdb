@@ -29,6 +29,8 @@ namespace kim\present\libdb\thread;
 use Closure;
 use kim\present\libdb\CompiledQuery;
 use kim\present\libdb\driver\Driver;
+use kim\present\libdb\DatabaseClosedException;
+use kim\present\libdb\DatabaseException;
 use kim\present\libdb\SqlException;
 
 /**
@@ -37,7 +39,7 @@ use kim\present\libdb\SqlException;
  */
 final class DirectExecutor implements Executor{
     private bool $reserved = false;
-    /** @var list<array{Closure() : void, Closure(SqlException) : void}> queries that arrived while the only slot was reserved: run, fail */
+    /** @var list<array{Closure() : void, Closure(DatabaseException) : void}> queries that arrived while the only slot was reserved: run, fail */
     private array $waiting = [];
     private bool $closed = false;
 
@@ -45,7 +47,7 @@ final class DirectExecutor implements Executor{
 
     public function submit(CompiledQuery $query, ?int $slot, Closure $onSuccess, Closure $onError) : void{
         if($this->closed){
-            $onError(new SqlException("The database is closed", $query->sql, null, "closed"));
+            $onError(new DatabaseClosedException());
             return;
         }
         if($slot === null && $this->reserved){
@@ -63,7 +65,7 @@ final class DirectExecutor implements Executor{
 
     public function submitBatch(array $queries, bool $wrap, ?int $slot, Closure $onSuccess, Closure $onError) : void{
         if($this->closed){
-            $onError(new SqlException("The database is closed", $queries[0]->sql ?? "", null, "closed"));
+            $onError(new DatabaseClosedException());
             return;
         }
         if($slot === null && $this->reserved){
@@ -114,8 +116,16 @@ final class DirectExecutor implements Executor{
         $waiting = $this->waiting;
         $this->waiting = [];
         foreach($waiting as [, $onError]){
-            $onError(new SqlException("The database is closed", "", null, "closed"));
+            $onError(new DatabaseClosedException());
         }
         $this->driver->close();
+    }
+
+    public function getWaitingCount() : int{
+        return count($this->waiting);
+    }
+
+    public function getWorkerLoad() : array{
+        return [0];
     }
 }

@@ -52,12 +52,18 @@ final class EnumType implements ColumnType{
         };
     }
 
+    public function getPhpType() : string{
+        return $this->class;
+    }
+
     public function isNullable() : bool{
         return false;
     }
 
     public function toDatabase(mixed $value) : int|string{
-        return $value->value;
+        return $value instanceof $this->class
+            ? $value->value
+            : throw new \TypeError("Expected " . $this->class . ", got " . get_debug_type($value));
     }
 
     public function fromDatabase(int|float|string|null $value) : \BackedEnum{

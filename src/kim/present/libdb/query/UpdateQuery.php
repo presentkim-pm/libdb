@@ -53,9 +53,11 @@ final class UpdateQuery{
      * Sets a column to a value or to an expression of the row's columns, such as `$coins->plus(10)`.
      *
      * @template T
+     * @template V of T
      * @param Column<T>       $column
-     * @param T|Expression<T> $value
+     * @param V|Expression<V> $value
      * @return $this
+     * @throws \InvalidArgumentException if the value does not have the PHP type of the column
      */
     public function set(Column $column, mixed $value) : self{
         $this->values[$column->getName()] = $column->wrap($value);

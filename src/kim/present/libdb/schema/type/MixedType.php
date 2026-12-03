@@ -38,6 +38,10 @@ final class MixedType implements ColumnType{
         throw new \LogicException("MixedType cannot be used as a column type");
     }
 
+    public function getPhpType() : string{
+        return "mixed";
+    }
+
     public function isNullable() : bool{
         return true;
     }

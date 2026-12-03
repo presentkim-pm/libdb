@@ -31,21 +31,23 @@ use kim\present\libdb\expr\Expression;
 use kim\present\libdb\expr\ParamBag;
 use kim\present\libdb\schema\type\ColumnType;
 use kim\present\libdb\schema\type\NullableType;
+use kim\present\libdb\schema\type\ValueCheck;
 
 /**
  * A column of a table. It is both the schema of the column and an expression that refers to it in queries.
  * Columns are created by the factories of {@link Table}, which also register them.
  *
- * @template-covariant T
+ * @template T
  * @extends Expression<T>
  */
 final class Column extends Expression{
     private bool $primaryKey = false;
     private bool $autoIncrement = false;
     private bool $unique = false;
+    private bool $caseInsensitive = false;
     private bool $hasDefault = false;
     private int|float|string|null $default = null;
-    /** @var Column<mixed>|null */
+    /** @var Column<covariant mixed>|null */
     private ?Column $reference = null;
     private ReferenceOption $onDelete = ReferenceOption::RESTRICT;
 
@@ -85,6 +87,11 @@ final class Column extends Expression{
         return $this->unique;
     }
 
+    /** Whether text comparisons, uniqueness and ordering of this column ignore case. See {@link caseInsensitive()}. */
+    public function isCaseInsensitive() : bool{
+        return $this->caseInsensitive;
+    }
+
     public function hasDefault() : bool{
         return $this->hasDefault;
     }
@@ -94,7 +101,7 @@ final class Column extends Expression{
         return $this->default;
     }
 
-    /** @return Column<mixed>|null the column this one references, if any */
+    /** @return Column<covariant mixed>|null the column this one references, if any */
     public function getReference() : ?Column{
         return $this->reference;
     }
@@ -134,6 +141,20 @@ final class Column extends Expression{
     }
 
     /**
+     * Makes comparisons, uniqueness and ordering of this text column ignore case (SQLite `COLLATE NOCASE`, MySQL
+     * `utf8mb4_unicode_ci`). Without it a text column is case-sensitive on both databases (SQLite's default, and
+     * `utf8mb4_bin` that libdb gives MySQL columns instead of the server's case-insensitive default). Has no effect on
+     * columns that are not text. `LIKE` is a separate matter: SQLite's `LIKE` ignores the case of ASCII letters
+     * whatever the column says, MySQL's follows the collation.
+     *
+     * @return $this
+     */
+    public function caseInsensitive() : static{
+        $this->caseInsensitive = true;
+        return $this;
+    }
+
+    /**
      * Sets the value used when an insert does not give one.
      *
      * @template V of T
@@ -141,7 +162,7 @@ final class Column extends Expression{
      * @return $this
      */
     public function default(mixed $value) : static{
-        $this->default = $this->type->toDatabase($value);
+        $this->default = ValueCheck::toDatabase($this->type, $value, $this->describe());
         $this->hasDefault = true;
         return $this;
     }
@@ -170,6 +191,7 @@ final class Column extends Expression{
         $nullable->primaryKey = $this->primaryKey;
         $nullable->autoIncrement = $this->autoIncrement;
         $nullable->unique = $this->unique;
+        $nullable->caseInsensitive = $this->caseInsensitive;
         $nullable->hasDefault = $this->hasDefault;
         $nullable->default = $this->default;
         $nullable->reference = $this->reference;
@@ -184,5 +206,9 @@ final class Column extends Expression{
 
     public function getValueType() : ColumnType{
         return $this->type;
+    }
+
+    protected function describe() : string{
+        return $this->table->getName() . "." . $this->name;
     }
 }

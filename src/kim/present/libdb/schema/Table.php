@@ -40,7 +40,7 @@ use kim\present\libdb\schema\type\TextType;
  * with the column factories.
  */
 abstract class Table{
-    /** @var array<string, Column<mixed>> columns by name, in declaration order */
+    /** @var array<string, Column<covariant mixed>> columns by name, in declaration order */
     private array $columns = [];
     /** @var list<string>|null primary key columns in key order, if set explicitly */
     private ?array $primaryKeyOrder = null;
@@ -56,7 +56,7 @@ abstract class Table{
     /**
      * Returns the columns in declaration order.
      *
-     * @return list<Column<mixed>>
+     * @return list<Column<covariant mixed>>
      */
     public function getColumns() : array{
         return array_values($this->columns);
@@ -65,7 +65,7 @@ abstract class Table{
     /**
      * Returns the primary key columns in key order.
      *
-     * @return list<Column<mixed>>
+     * @return list<Column<covariant mixed>>
      */
     public function getPrimaryKey() : array{
         if($this->primaryKeyOrder !== null){
@@ -96,8 +96,8 @@ abstract class Table{
      *
      * @internal called by {@link Column::nullable()}
      *
-     * @param Column<mixed> $old
-     * @param Column<mixed> $new
+     * @param Column<covariant mixed> $old
+     * @param Column<covariant mixed> $new
      */
     public function replaceColumn(Column $old, Column $new) : void{
         if(($this->columns[$old->getName()] ?? null) !== $old){
@@ -218,7 +218,7 @@ abstract class Table{
     /**
      * Adds an index over the columns, named `idx_<table>_<columns>`.
      *
-     * @param Column<mixed> ...$columns
+     * @param Column<covariant mixed> ...$columns
      */
     protected function index(Column ...$columns) : void{
         $this->addIndex("idx", $columns, false);
@@ -227,7 +227,7 @@ abstract class Table{
     /**
      * Adds a unique index over the columns, named `uq_<table>_<columns>`.
      *
-     * @param Column<mixed> ...$columns
+     * @param Column<covariant mixed> ...$columns
      */
     protected function uniqueIndex(Column ...$columns) : void{
         $this->addIndex("uq", $columns, true);
@@ -236,7 +236,7 @@ abstract class Table{
     /**
      * Sets a composite primary key over the columns.
      *
-     * @param Column<mixed> ...$columns
+     * @param Column<covariant mixed> ...$columns
      */
     protected function primaryKey(Column ...$columns) : void{
         if($columns === []){
@@ -250,8 +250,8 @@ abstract class Table{
     }
 
     /**
-     * @param Column<mixed> $column
-     * @return Column<mixed>
+     * @param Column<covariant mixed> $column
+     * @return Column<covariant mixed>
      */
     private function requireOwnColumn(Column $column) : Column{
         if($column->getTable() !== $this){
@@ -260,7 +260,7 @@ abstract class Table{
         return $column;
     }
 
-    /** @param array<Column<mixed>> $columns */
+    /** @param array<Column<covariant mixed>> $columns */
     private function addIndex(string $prefix, array $columns, bool $unique) : void{
         if($columns === []){
             throw new \InvalidArgumentException("An index needs at least one column");

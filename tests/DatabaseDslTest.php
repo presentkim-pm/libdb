@@ -59,7 +59,7 @@ final class DatabaseDslTest extends TestCase{
 
     public function testInsertAndTypedSelect() : void{
         $u = $this->users;
-        $id = GeneratorRunner::await($this->db->insert($u)->set($u->name, "alice")->set($u->coins, 10)->execute());
+        $id = GeneratorRunner::await($this->db->insert($u)->set($u->name, "alice")->set($u->coins, 10)->insertId());
         self::assertSame(1, $id);
 
         $row = GeneratorRunner::await($this->db->select($u)->where($u->id->eq($id))->fetchOne());
@@ -143,12 +143,89 @@ final class DatabaseDslTest extends TestCase{
         self::assertSame(10, $this->coinsOf("alice"));
     }
 
+    public function testExecuteReturnsAffectedRowsAndInsertIdReturnsTheId() : void{
+        $u = $this->users;
+        self::assertSame(1, GeneratorRunner::await($this->db->insert($u)->set($u->name, "a")->execute()));
+        self::assertSame(2, GeneratorRunner::await($this->db->insert($u)->set($u->name, "b")->insertId()));
+        self::assertSame(
+            0,
+            GeneratorRunner::await($this->db->insert($u)->set($u->name, "a")->orIgnore()->execute()),
+            "a skipped row is 0 affected rows"
+        );
+        self::assertSame(
+            0,
+            GeneratorRunner::await($this->db->insert($u)->set($u->name, "a")->orIgnore()->insertId())
+        );
+        self::assertSame(
+            1,
+            GeneratorRunner::await($this->db->raw("INSERT INTO users (name) VALUES (?)", ["c"])->execute())
+        );
+        $id = GeneratorRunner::await($this->db->raw("INSERT INTO users (name) VALUES (?)", ["d"])->insertId());
+        self::assertIsInt($id);
+        self::assertSame(
+            "d",
+            GeneratorRunner::await($this->db->select($u, $u->name)->where($u->id->eq($id))->fetchValue())
+        );
+    }
+
+    public function testTextColumnsAreCaseSensitiveUnlessMarked() : void{
+        $table = new class extends \kim\present\libdb\schema\Table{
+            /** @var \kim\present\libdb\schema\Column<string> */
+            public readonly \kim\present\libdb\schema\Column $exact;
+            /** @var \kim\present\libdb\schema\Column<string> */
+            public readonly \kim\present\libdb\schema\Column $loose;
+
+            public function __construct(){
+                parent::__construct("t_collate");
+                $this->exact = $this->varchar("exact", 16)->unique();
+                $this->loose = $this->varchar("loose", 16)->caseInsensitive();
+            }
+        };
+        GeneratorRunner::await($this->db->createMissing($table));
+        GeneratorRunner::await($this->db->insert($table)->set($table->exact, "Alex")->set($table->loose, "Alex")->execute());
+        self::assertFalse(GeneratorRunner::await($this->db->select($table)->where($table->exact->eq("alex"))->exists()));
+        self::assertTrue(GeneratorRunner::await($this->db->select($table)->where($table->exact->eq("Alex"))->exists()));
+        self::assertTrue(GeneratorRunner::await($this->db->select($table)->where($table->loose->eq("aLEX"))->exists()));
+        // "alex" is another value than "Alex" for a unique case-sensitive column
+        self::assertSame(
+            1,
+            GeneratorRunner::await($this->db->insert($table)->set($table->exact, "alex")->set($table->loose, "x")->execute())
+        );
+    }
+
+    public function testRawListParametersRunOnTheDatabase() : void{
+        foreach(["a", "b", "c", "d"] as $name){
+            $this->insertUser($name, 0);
+        }
+        $rows = GeneratorRunner::await(
+            $this->db->raw("SELECT name FROM users WHERE name IN :names ORDER BY name", ["names" => ["a", "c", "zz"]])->fetchAll()
+        );
+        self::assertSame([["name" => "a"], ["name" => "c"]], $rows);
+        self::assertSame(
+            [],
+            GeneratorRunner::await($this->db->raw("SELECT name FROM users WHERE name IN ?", [[]])->fetchAll())
+        );
+    }
+
+    public function testFetchValue() : void{
+        $u = $this->users;
+        $this->insertUser("a", 5);
+        $this->insertUser("b", 7);
+        $sum = $u->coins->sum();
+        self::assertEquals(12, GeneratorRunner::await($this->db->select($u, $sum)->fetchValue()));
+        self::assertSame("a", GeneratorRunner::await($this->db->select($u, $u->name)->orderBy($u->name)->fetchValue()));
+        self::assertNull(GeneratorRunner::await($this->db->select($u, $u->name)->where($u->id->eq(99))->fetchValue()));
+        self::assertEquals(12, GeneratorRunner::await($this->db->raw("SELECT SUM(coins) FROM users")->fetchValue()));
+        self::assertSame(2, GeneratorRunner::await($this->db->raw("SELECT COUNT(*) AS n FROM users")->fetchValue()));
+        self::assertNull(GeneratorRunner::await($this->db->raw("SELECT name FROM users WHERE id = 99")->fetchValue()));
+    }
+
     public function testTransactionCommitsDslWrites() : void{
         $u = $this->users;
         $this->insertUser("alice", 10);
         $newId = GeneratorRunner::await($this->db->transaction(function(Transaction $tx) use ($u) : Generator{
             yield from $tx->update($u)->set($u->coins, $u->coins->minus(4))->where($u->name->eq("alice"))->execute();
-            return yield from $tx->insert($u)->set($u->name, "bob")->set($u->coins, 4)->execute();
+            return yield from $tx->insert($u)->set($u->name, "bob")->set($u->coins, 4)->insertId();
         }));
         self::assertSame(2, $newId);
         self::assertSame(6, $this->coinsOf("alice"));

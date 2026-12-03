@@ -26,7 +26,9 @@ declare(strict_types=1);
 
 namespace kim\present\libdb\dialect;
 
+use kim\present\libdb\CompiledQuery;
 use kim\present\libdb\DialectType;
+use kim\present\libdb\QueryMode;
 use kim\present\libdb\schema\Column;
 use kim\present\libdb\schema\Table;
 
@@ -80,6 +82,24 @@ final class MysqlDialect extends AbstractDialect{
             "CREATE TABLE IF NOT EXISTS " . $this->quoteIdentifier($table->getName())
             . " (" . implode(", ", $definitions) . ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
         ];
+    }
+
+    protected function compileCollation(Column $column, string $sqlType) : string{
+        if(!str_starts_with($sqlType, "VARCHAR") && !str_ends_with($sqlType, "TEXT")){
+            return "";
+        }
+        //the server default (utf8mb4_0900_ai_ci) ignores case and accents: pin the same case-sensitive behaviour
+        //that SQLite has
+        return $column->isCaseInsensitive() ? " COLLATE utf8mb4_unicode_ci" : " COLLATE utf8mb4_bin";
+    }
+
+    public function compileTableColumnsQuery(string $table) : CompiledQuery{
+        return new CompiledQuery(
+            "SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS "
+            . "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
+            [$table],
+            QueryMode::SELECT
+        );
     }
 
     public function compileInsertPrefix(bool $orIgnore) : string{

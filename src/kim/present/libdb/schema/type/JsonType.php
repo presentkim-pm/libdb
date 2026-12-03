@@ -38,12 +38,18 @@ final class JsonType implements ColumnType{
         };
     }
 
+    public function getPhpType() : string{
+        return "array";
+    }
+
     public function isNullable() : bool{
         return false;
     }
 
     public function toDatabase(mixed $value) : string{
-        return json_encode($value, JSON_THROW_ON_ERROR);
+        return is_array($value)
+            ? json_encode($value, JSON_THROW_ON_ERROR)
+            : throw new \TypeError("Expected an array, got " . get_debug_type($value));
     }
 
     public function fromDatabase(int|float|string|null $value) : array{

@@ -88,7 +88,7 @@ final class SqlWorker extends Thread{
             }catch(SqlException $e){
                 $message = JobCodec::encodeFailure(
                     $id,
-                    $e->getMessage(),
+                    $e->getDriverMessage(),
                     $e->getSql() !== "" ? $e->getSql() : $sql,
                     $e->getErrorCode(),
                     $e->isTransient(),

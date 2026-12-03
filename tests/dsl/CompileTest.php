@@ -72,16 +72,76 @@ final class CompileTest extends TestCase{
     public function testCreateTableMysql() : void{
         $dialect = new MysqlDialect();
         self::assertSame([
-            'CREATE TABLE IF NOT EXISTS `users` (`id` INT NOT NULL AUTO_INCREMENT, `name` VARCHAR(32) NOT NULL UNIQUE, '
-            . '`coins` INT NOT NULL DEFAULT 0, `nick` VARCHAR(32), `active` TINYINT(1) NOT NULL DEFAULT 1, '
-            . '`rank` VARCHAR(64) NOT NULL DEFAULT \'member\', `data` JSON, PRIMARY KEY (`id`), '
+            'CREATE TABLE IF NOT EXISTS `users` (`id` INT NOT NULL AUTO_INCREMENT, `name` VARCHAR(32) COLLATE utf8mb4_bin NOT NULL UNIQUE, '
+            . '`coins` INT NOT NULL DEFAULT 0, `nick` VARCHAR(32) COLLATE utf8mb4_bin, `active` TINYINT(1) NOT NULL DEFAULT 1, '
+            . '`rank` VARCHAR(64) COLLATE utf8mb4_bin NOT NULL DEFAULT \'member\', `data` JSON, PRIMARY KEY (`id`), '
             . 'INDEX `idx_users_coins` (`coins`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
         ], $dialect->compileCreateTable($this->users));
         self::assertSame([
             'CREATE TABLE IF NOT EXISTS `posts` (`id` BIGINT NOT NULL AUTO_INCREMENT, `user_id` INT NOT NULL, '
-            . '`title` VARCHAR(100) NOT NULL, PRIMARY KEY (`id`), UNIQUE INDEX `uq_posts_user_id_title` (`user_id`, `title`), '
+            . '`title` VARCHAR(100) COLLATE utf8mb4_bin NOT NULL, PRIMARY KEY (`id`), UNIQUE INDEX `uq_posts_user_id_title` (`user_id`, `title`), '
             . 'FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
         ], $dialect->compileCreateTable($this->posts));
+    }
+
+    /** Calls a method the way a script or a config-driven caller would, so that PHPStan cannot check the arguments. */
+    private static function dynamic(object $object, string $method, mixed ...$arguments) : mixed{
+        $callable = [$object, $method];
+        return is_callable($callable) ? $callable(...$arguments) : throw new \LogicException($method . " is not callable");
+    }
+
+    public function testAValueOfTheWrongTypeNamesTheColumn() : void{
+        $u = $this->users;
+        $db = $this->sqlite();
+        $cases = [
+            [fn() => self::dynamic($db->update($u), "set", $u->coins, "abc"), "users.coins expects int, string given"],
+            [fn() => self::dynamic($db->insert($u), "set", $u->name, 5), "users.name expects string, int given"],
+            [fn() => self::dynamic($db->upsert($u, $u->name), "update", $u->coins, 1.5), "users.coins expects int, float given"],
+            [fn() => self::dynamic($db->insert($u), "set", $u->active, 1), "users.active expects bool, int given"],
+            [fn() => self::dynamic($db->insert($u), "set", $u->data, "x"), "users.data expects array|null, string given"],
+            [fn() => self::dynamic($db->insert($u), "set", $u->rank, "admin"), "users.rank expects " . Rank::class . ", string given"],
+            [fn() => self::dynamic($u->coins, "gt", "abc"), "users.coins expects int, string given"],
+            [fn() => self::dynamic($u->coins, "inList", [1, "2"]), "users.coins expects int, string given"],
+            [fn() => self::dynamic($u->coins, "between", 1, "9"), "users.coins expects int, string given"],
+            [fn() => self::dynamic($u->coins, "plus", "9"), "users.coins expects int, string given"],
+            [fn() => self::dynamic($u->coins, "default", "9"), "users.coins expects int, string given"],
+        ];
+        foreach($cases as [$action, $message]){
+            try{
+                $action();
+                self::fail("expected a rejection: " . $message);
+            }catch(\InvalidArgumentException $e){
+                self::assertSame($message, $e->getMessage());
+            }
+        }
+        // the right types still work, also NULL for a nullable column
+        $db->insert($u)->set($u->nick, null)->set($u->data, ["a" => 1])->set($u->active, false)->compile();
+        $db->update($u)->set($u->coins, $u->coins->plus(1))->all()->compile();
+    }
+
+    public function testCaseInsensitiveColumnsAndTheCaseSensitiveDefault() : void{
+        $table = new class extends \kim\present\libdb\schema\Table{
+            public function __construct(){
+                parent::__construct("t");
+                $this->varchar("exact", 16);
+                $this->varchar("loose", 16)->caseInsensitive();
+                $this->varchar("loose_null", 16)->caseInsensitive()->nullable();
+                $this->text("note")->caseInsensitive();
+                $this->integer("n")->caseInsensitive();
+                $this->blob("raw");
+            }
+        };
+        self::assertSame([
+            'CREATE TABLE IF NOT EXISTS "t" ("exact" TEXT NOT NULL, "loose" TEXT COLLATE NOCASE NOT NULL, '
+            . '"loose_null" TEXT COLLATE NOCASE, "note" TEXT COLLATE NOCASE NOT NULL, "n" INTEGER NOT NULL, '
+            . '"raw" BLOB NOT NULL)'
+        ], (new SqliteDialect())->compileCreateTable($table));
+        self::assertSame([
+            'CREATE TABLE IF NOT EXISTS `t` (`exact` VARCHAR(16) COLLATE utf8mb4_bin NOT NULL, '
+            . '`loose` VARCHAR(16) COLLATE utf8mb4_unicode_ci NOT NULL, `loose_null` VARCHAR(16) COLLATE utf8mb4_unicode_ci, '
+            . '`note` TEXT COLLATE utf8mb4_unicode_ci NOT NULL, `n` INT NOT NULL, `raw` LONGBLOB NOT NULL) '
+            . 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+        ], (new MysqlDialect())->compileCreateTable($table));
     }
 
     public function testMysqlRejectsDefaultOnTextColumn() : void{

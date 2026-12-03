@@ -51,6 +51,10 @@ final class NullableType implements ColumnType{
         return $this->inner->getSqlType($dialect);
     }
 
+    public function getPhpType() : string{
+        return $this->inner->getPhpType() . "|null";
+    }
+
     public function isNullable() : bool{
         return true;
     }

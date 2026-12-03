@@ -33,10 +33,17 @@ use kim\present\libdb\SqlException;
  * it. A transaction cannot survive a lost connection: the server rolled it back. The next statements must not run on
  * the new connection as if nothing had happened, because they would be committed one by one outside of any
  * transaction. So the transaction is poisoned: every statement fails until it is ended with ROLLBACK (or a new BEGIN).
+ * A deadlock (MySQL 1213) is the same: InnoDB rolls back the whole transaction, not just the failing statement.
  */
 final class TransactionTracker{
+    /** MySQL error number of a deadlock, which rolls back the whole transaction. */
+    private const int DEADLOCK = 1213;
+
     private bool $open = false;
     private bool $lost = false;
+    /** @var int the error code of the failure that poisoned the transaction */
+    private int $lostCode = 2006;
+    private string $lostReason = "the connection to the database was lost: the server rolled it back";
 
     /** Whether a transaction is open on the connection. */
     public function isOpen() : bool{
@@ -70,11 +77,12 @@ final class TransactionTracker{
             return false;
         }
         throw new SqlException(
-            "The transaction was aborted because the connection to the database was lost: the server rolled it back, "
+            "The transaction was aborted because " . $this->lostReason . ", "
             . (self::isCommit($head) ? "so it cannot be committed" : "so this statement was not run"),
             $sql,
             null,
-            2006
+            $this->lostCode,
+            $this->lostCode === self::DEADLOCK
         );
     }
 
@@ -87,9 +95,28 @@ final class TransactionTracker{
         $wasOpen = $this->open;
         if($wasOpen){
             $this->lost = true;
+            $this->lostCode = 2006;
+            $this->lostReason = "the connection to the database was lost: the server rolled it back";
         }
         $this->open = false;
         return $wasOpen;
+    }
+
+    /**
+     * Notes that a statement failed with the error number. A deadlock rolls back the whole transaction on the server,
+     * so the transaction is poisoned like one that lost its connection.
+     *
+     * @return bool whether a transaction was open, and is now poisoned
+     */
+    public function statementFailed(int $code) : bool{
+        if($code !== self::DEADLOCK || !$this->open){
+            return false;
+        }
+        $this->open = false;
+        $this->lost = true;
+        $this->lostCode = $code;
+        $this->lostReason = "the server rolled it back after a deadlock";
+        return true;
     }
 
     /** Notes that a statement succeeded. */

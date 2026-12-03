@@ -38,12 +38,16 @@ final class BoolType implements ColumnType{
         };
     }
 
+    public function getPhpType() : string{
+        return "bool";
+    }
+
     public function isNullable() : bool{
         return false;
     }
 
     public function toDatabase(mixed $value) : int{
-        return $value ? 1 : 0;
+        return is_bool($value) ? ($value ? 1 : 0) : throw new \TypeError("Expected a bool, got " . get_debug_type($value));
     }
 
     public function fromDatabase(int|float|string|null $value) : bool{

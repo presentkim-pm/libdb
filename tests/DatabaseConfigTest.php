@@ -29,6 +29,7 @@ namespace kim\present\libdb\tests;
 use InvalidArgumentException;
 use kim\present\libdb\DatabaseConfig;
 use kim\present\libdb\DialectType;
+use kim\present\libdb\MysqlSsl;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -57,6 +58,50 @@ final class DatabaseConfigTest extends TestCase{
         self::assertSame("1234", $config->password);
         self::assertSame(3307, $config->port);
         self::assertSame(4, $config->workers);
+    }
+
+    public function testTypeAliasesOfLibasynql() : void{
+        foreach(["sqlite3", "sq3", "SQLite"] as $alias){
+            self::assertSame(DialectType::SQLITE, DatabaseConfig::fromArray(["type" => $alias], "/data")->type, $alias);
+        }
+        $mysql = ["schema" => "s"];
+        self::assertSame(DialectType::MYSQL, DatabaseConfig::fromArray(["type" => "mysqli", "mysql" => $mysql], "/data")->type);
+    }
+
+    public function testMysqlNetworkOptionsHaveSafeDefaults() : void{
+        $config = DatabaseConfig::fromArray(["type" => "mysql", "mysql" => ["schema" => "s"]], "/data");
+        self::assertSame(5, $config->connectTimeout);
+        self::assertSame(30, $config->readTimeout);
+        self::assertSame("", $config->socket);
+        self::assertNull($config->ssl);
+        self::assertSame([], $config->initCommands);
+        self::assertFalse($config->debugLog);
+    }
+
+    public function testMysqlNetworkOptionsAreRead() : void{
+        $config = DatabaseConfig::fromArray([
+            "type" => "mysql",
+            "debug-log" => true,
+            "mysql" => [
+                "schema" => "s",
+                "socket" => "/run/mysqld/mysqld.sock",
+                "connect-timeout" => 2,
+                "read-timeout" => 0,
+                "ssl" => ["ca" => "/etc/ca.pem", "cert" => "/etc/c.pem", "key" => "/etc/k.pem", "verify" => false],
+                "init-commands" => ["SET time_zone = '+00:00'", "SET NAMES utf8mb4"]
+            ]
+        ], "/data");
+        self::assertSame(2, $config->connectTimeout);
+        self::assertSame(0, $config->readTimeout);
+        self::assertSame("/run/mysqld/mysqld.sock", $config->socket);
+        self::assertEquals(new MysqlSsl("/etc/ca.pem", "/etc/c.pem", "/etc/k.pem", false), $config->ssl);
+        self::assertSame(["SET time_zone = '+00:00'", "SET NAMES utf8mb4"], $config->initCommands);
+        self::assertTrue($config->debugLog);
+        self::assertEquals($config, DatabaseConfig::fromSerialized($config->toSerialized()));
+
+        $plain = DatabaseConfig::fromArray(["type" => "mysql", "mysql" => ["schema" => "s", "ssl" => true]], "/data");
+        self::assertEquals(new MysqlSsl(), $plain->ssl);
+        self::assertEquals($plain, DatabaseConfig::fromSerialized($plain->toSerialized()));
     }
 
     public function testPasswordIsHiddenFromDebugOutput() : void{
@@ -117,6 +162,14 @@ final class DatabaseConfigTest extends TestCase{
         yield "missing schema" => [["type" => "mysql", "mysql" => []], "mysql.schema is required"];
         yield "bad port" => [["type" => "mysql", "mysql" => ["schema" => "s", "port" => "x"]], "mysql.port must be an integer"];
         yield "bad workers" => [["type" => "mysql", "mysql" => ["schema" => "s"], "worker-limit" => "2"], "worker-limit must be an integer"];
+        yield "bad connect timeout" => [["type" => "mysql", "mysql" => ["schema" => "s", "connect-timeout" => 0]], "connect-timeout"];
+        yield "bad read timeout" => [["type" => "mysql", "mysql" => ["schema" => "s", "read-timeout" => -1]], "read-timeout"];
+        yield "bad read timeout type" => [["type" => "mysql", "mysql" => ["schema" => "s", "read-timeout" => "5"]], "mysql.read-timeout must be an integer"];
+        yield "bad ssl" => [["type" => "mysql", "mysql" => ["schema" => "s", "ssl" => "yes"]], "mysql.ssl must be"];
+        yield "bad ssl verify" => [["type" => "mysql", "mysql" => ["schema" => "s", "ssl" => ["verify" => "no"]]], "mysql.ssl.verify must be true or false"];
+        yield "bad init commands" => [["type" => "mysql", "mysql" => ["schema" => "s", "init-commands" => "SET x"]], "mysql.init-commands must be a list"];
+        yield "empty init command" => [["type" => "mysql", "mysql" => ["schema" => "s", "init-commands" => [""]]], "mysql.init-commands.0"];
+        yield "bad debug log" => [["type" => "sqlite", "debug-log" => "yes"], "debug-log must be true or false"];
         yield "zero workers" => [["type" => "mysql", "mysql" => ["schema" => "s"], "worker-limit" => 0], "worker count"];
     }
 }

@@ -46,6 +46,10 @@ final class TextType implements ColumnType{
         };
     }
 
+    public function getPhpType() : string{
+        return "string";
+    }
+
     public function isNullable() : bool{
         return false;
     }

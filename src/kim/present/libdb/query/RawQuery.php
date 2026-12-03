@@ -36,6 +36,11 @@ use kim\present\libdb\QueryRunner;
 /**
  * A hand-written SQL statement. Parameters are either named (`:name`) or positional (`?`), never both.
  * Named parameters are rewritten to `?` when the query is created, so the same name may appear several times.
+ *
+ * A list as the value of a parameter expands to a parenthesized list of placeholders, so write `WHERE id IN :ids`
+ * (without parentheses) and pass `["ids" => [1, 2, 3]]`: it is sent as `WHERE id IN (?, ?, ?)`. An empty list becomes
+ * `(NULL)`, so `IN :ids` matches nothing, and `NOT IN :ids` matches nothing either (NOT IN NULL is never true): check
+ * for an empty list first when that matters. SQLite allows 32766 values in one statement, MySQL 65535 placeholders.
  */
 final class RawQuery{
     private readonly string $sql;
@@ -43,16 +48,33 @@ final class RawQuery{
     private readonly array $params;
 
     /**
-     * @param array<int|string, int|float|string|bool|null> $params a list for `?` placeholders, a map for `:name`
+     * @param array<int|string, int|float|string|bool|null|list<int|float|string|bool|null>> $arguments a list for `?` placeholders, a map for
+     *                                                                                          `:name`
+     * @param bool $ignoreUnused whether entries of a `:name` map that the SQL does not use are skipped, which is what
+     *                           the named queries need, as one set of variables serves every statement of a query
      *
      * @throws InvalidArgumentException if placeholders and parameters do not match, or both styles are mixed
      */
-    public function __construct(private readonly QueryRunner $runner, string $sql, array $params = []){
+    public function __construct(
+        private readonly QueryRunner $runner,
+        private readonly string $source,
+        private readonly array $arguments = [],
+        private readonly bool $ignoreUnused = false
+    ){
         [$this->sql, $this->params] = self::bind(
-            $sql,
-            $params,
-            $runner->getDialect()->getType() === DialectType::MYSQL
+            $source,
+            $arguments,
+            $runner->getDialect()->getType() === DialectType::MYSQL,
+            $ignoreUnused
         );
+    }
+
+    /**
+     * Returns the same query bound to another runner, such as the {@link \kim\present\libdb\Transaction} of a
+     * transaction body: `$tx->named(...)` does not exist, but `$db->named(...)->using($tx)` does the same.
+     */
+    public function using(QueryRunner $runner) : self{
+        return new self($runner, $this->source, $this->arguments, $this->ignoreUnused);
     }
 
     /**
@@ -60,7 +82,7 @@ final class RawQuery{
      *
      * @param string|array<string, string>                  $sql    one SQL for every dialect, or a map keyed by
      *                                                              dialect name (`sqlite`, `mysql`)
-     * @param array<int|string, int|float|string|bool|null> $params
+     * @param array<int|string, int|float|string|bool|null|list<int|float|string|bool|null>> $params
      *
      * @throws InvalidArgumentException if the map has no entry for the dialect of the runner
      */
@@ -122,12 +144,25 @@ final class RawQuery{
     }
 
     /**
+     * Runs the query and returns the first column of the first row, or null if there is no row (or the value is NULL).
+     * Handy for `SELECT COUNT(*) ...` and `SELECT MAX(x) ...`.
+     *
+     * @return Generator<mixed, mixed, mixed, int|float|string|null>
+     * @throws \kim\present\libdb\SqlException
+     */
+    public function fetchValue() : Generator{
+        $result = yield from $this->runner->run(new CompiledQuery($this->sql, $this->params, QueryMode::SELECT));
+        $row = $result->rows[0] ?? null;
+        return $row === null ? null : (array_values($row)[0] ?? null);
+    }
+
+    /**
      * Runs an INSERT statement and returns the generated id (0 if no row was inserted).
      *
      * @return Generator<mixed, mixed, mixed, int>
      * @throws \kim\present\libdb\SqlException
      */
-    public function insert() : Generator{
+    public function insertId() : Generator{
         $result = yield from $this->runner->run(new CompiledQuery($this->sql, $this->params, QueryMode::INSERT));
         return $result->insertId ?? 0;
     }
@@ -143,13 +178,15 @@ final class RawQuery{
     }
 
     /**
-     * @param array<int|string, int|float|string|bool|null> $params
+     * @param array<int|string, int|float|string|bool|null|list<int|float|string|bool|null>> $params
      *
      * @return array{string, list<int|float|string|null>}
      */
-    private static function bind(string $sql, array $params, bool $mysql) : array{
+    private static function bind(string $sql, array $params, bool $mysql, bool $ignoreUnused = false) : array{
         $length = strlen($sql);
-        $out = "";
+        /** @var list<string|null> $segments SQL text, and null where a placeholder was */
+        $segments = [];
+        $text = "";
         /** @var list<string> $names named placeholders in order of appearance */
         $names = [];
         $positional = 0;
@@ -159,29 +196,36 @@ final class RawQuery{
             $next = $sql[$i + 1] ?? "";
             $end = SqlScanner::skipLiteral($sql, $i, $mysql);
             if($end !== null){
-                $out .= substr($sql, $i, $end - $i);
+                $text .= substr($sql, $i, $end - $i);
                 $i = $end;
             }elseif($char === ":" && $next === ":"){
-                $out .= "::";
+                $text .= "::";
                 $i += 2;
             }elseif($char === ":" && preg_match('/\G[A-Za-z0-9_]+/', $sql, $match, 0, $i + 1) === 1){
                 $names[] = $match[0];
-                $out .= "?";
+                $segments[] = $text;
+                $segments[] = null;
+                $text = "";
                 $i += 1 + strlen($match[0]);
+            }elseif($char === "?"){
+                ++$positional;
+                $segments[] = $text;
+                $segments[] = null;
+                $text = "";
+                ++$i;
             }else{
-                if($char === "?"){
-                    ++$positional;
-                }
-                $out .= $char;
+                $text .= $char;
                 ++$i;
             }
         }
+        $segments[] = $text;
 
         if(count($names) > 0 && $positional > 0){
             throw new InvalidArgumentException("Named (:name) and positional (?) parameters cannot be mixed");
         }
 
-        $bound = [];
+        /** @var list<int|float|string|bool|null|list<int|float|string|bool|null>> $ordered one value per placeholder */
+        $ordered = [];
         if(count($names) > 0){
             if(array_is_list($params) && count($params) > 0){
                 throw new InvalidArgumentException(
@@ -190,13 +234,14 @@ final class RawQuery{
                 );
             }
             foreach($names as $name){
-                $value = array_key_exists($name, $params) ? $params[$name] : (
+                $ordered[] = array_key_exists($name, $params) ? $params[$name] : (
                     array_key_exists(":$name", $params) ? $params[":$name"] : throw new InvalidArgumentException(
                         "Missing value for parameter :$name"
                     )
                 );
-                $bound[] = self::toScalar($value);
             }
+        }elseif($ignoreUnused && $positional === 0){
+            $ordered = [];
         }else{
             if(!array_is_list($params)){
                 throw new InvalidArgumentException(
@@ -212,8 +257,32 @@ final class RawQuery{
                     "Expected a list of $positional values for the ? placeholders, got " . count($params)
                 );
             }
-            foreach($params as $value){
+            $ordered = $params;
+        }
+
+        $out = "";
+        $bound = [];
+        $slot = 0;
+        foreach($segments as $segment){
+            if($segment !== null){
+                $out .= $segment;
+                continue;
+            }
+            $value = $ordered[$slot++];
+            if(!is_array($value)){
+                $out .= "?";
                 $bound[] = self::toScalar($value);
+                continue;
+            }
+            //a list expands to a parenthesized list of placeholders, like libasynql's `list:` variables: `x IN :ids`
+            //becomes `x IN (?, ?, ?)`. An empty list becomes `(NULL)`, which matches nothing
+            if($value === []){
+                $out .= "(NULL)";
+                continue;
+            }
+            $out .= "(" . implode(", ", array_fill(0, count($value), "?")) . ")";
+            foreach($value as $item){
+                $bound[] = self::toScalar($item);
             }
         }
         return [$out, $bound];

@@ -51,7 +51,8 @@ final class JobCodecTest extends TestCase{
         [$id, $error] = JobCodec::decodeResult(JobCodec::encodeFailure(5, "boom", "SELECT 1"));
         self::assertSame(5, $id);
         self::assertInstanceOf(SqlException::class, $error);
-        self::assertSame("boom", $error->getMessage());
+        self::assertSame("boom", $error->getDriverMessage());
+        self::assertSame("boom [SQL: SELECT 1]", $error->getMessage());
         self::assertSame("SELECT 1", $error->getSql());
     }
 
@@ -59,7 +60,7 @@ final class JobCodecTest extends TestCase{
         $failure = SqlException::fromMysql("lost", "COMMIT", 2013, null, true);
         [, $error] = JobCodec::decodeResult(JobCodec::encodeFailure(
             1,
-            $failure->getMessage(),
+            $failure->getDriverMessage(),
             $failure->getSql(),
             $failure->getErrorCode(),
             $failure->isTransient(),

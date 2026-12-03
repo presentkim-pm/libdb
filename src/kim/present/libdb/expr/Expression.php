@@ -64,7 +64,17 @@ abstract class Expression{
      * @return Expression<mixed>
      */
     public function wrap(mixed $value) : Expression{
-        return $value instanceof Expression ? $value : new Literal($value, $this->getValueType());
+        if($value instanceof Expression){
+            return $value;
+        }
+        $type = $this->getValueType();
+        $literal = new Literal($value, $type);
+        return $type === null ? $literal : $literal->prepare($this->describe());
+    }
+
+    /** Returns what error messages call this expression when a value of the wrong type is given for it. */
+    protected function describe() : string{
+        return "This expression";
     }
 
     /**

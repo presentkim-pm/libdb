@@ -41,6 +41,10 @@ final class FloatType implements ColumnType{
         };
     }
 
+    public function getPhpType() : string{
+        return "float";
+    }
+
     public function isNullable() : bool{
         return false;
     }

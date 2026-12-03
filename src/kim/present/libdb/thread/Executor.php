@@ -29,6 +29,7 @@ namespace kim\present\libdb\thread;
 use Closure;
 use kim\present\libdb\CompiledQuery;
 use kim\present\libdb\QueryResult;
+use kim\present\libdb\DatabaseException;
 use kim\present\libdb\SqlException;
 
 /**
@@ -41,7 +42,7 @@ interface Executor{
      * all of them are reserved. A reserved slot only runs the queries submitted for it, in submission order.
      *
      * @param Closure(QueryResult) : void $onSuccess
-     * @param Closure(SqlException) : void $onError
+     * @param Closure(DatabaseException) : void $onError
      */
     public function submit(CompiledQuery $query, ?int $slot, Closure $onSuccess, Closure $onError) : void;
 
@@ -52,7 +53,7 @@ interface Executor{
      *
      * @param list<CompiledQuery> $queries
      * @param Closure(list<QueryResult>) : void $onSuccess the results, in the order of the queries
-     * @param Closure(SqlException) : void $onError
+     * @param Closure(DatabaseException) : void $onError
      */
     public function submitBatch(array $queries, bool $wrap, ?int $slot, Closure $onSuccess, Closure $onError) : void;
 
@@ -76,7 +77,17 @@ interface Executor{
 
     /**
      * Stops the workers and closes the connections after the pending queries finished. Queries that are still waiting
-     * for a slot fail with a SqlException. Safe to call twice.
+     * for a slot fail with a DatabaseClosedException. Safe to call twice.
      */
     public function close() : void;
+
+    /** Returns how many queries wait in the server for a free connection. */
+    public function getWaitingCount() : int;
+
+    /**
+     * Returns the queries in flight (sent to the worker, no answer yet) of each worker, in slot order.
+     *
+     * @return list<int>
+     */
+    public function getWorkerLoad() : array;
 }

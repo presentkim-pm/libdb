@@ -47,13 +47,18 @@ abstract class AbstractDialect implements Dialect{
         return "'" . str_replace("'", "''", $value) . "'";
     }
 
+    public function compileAddColumn(Table $table, Column $column) : string{
+        return "ALTER TABLE " . $this->quoteIdentifier($table->getName()) . " ADD COLUMN " . $this->compileColumnBase($column);
+    }
+
     /**
      * Returns `NAME TYPE [NOT NULL] [DEFAULT x]`, the part of a column definition that does not depend on keys.
      *
-     * @param Column<mixed> $column
+     * @param Column<covariant mixed> $column
      */
     protected function compileColumnBase(Column $column) : string{
-        $sql = $this->quoteIdentifier($column->getName()) . " " . $column->getType()->getSqlType($this);
+        $sqlType = $column->getType()->getSqlType($this);
+        $sql = $this->quoteIdentifier($column->getName()) . " " . $sqlType . $this->compileCollation($column, $sqlType);
         if(!$column->getType()->isNullable()){
             $sql .= " NOT NULL";
         }
@@ -62,6 +67,13 @@ abstract class AbstractDialect implements Dialect{
         }
         return $sql;
     }
+
+    /**
+     * Returns the ` COLLATE x` clause of a text column, or "" if the column is not text or keeps the default.
+     *
+     * @param Column<covariant mixed> $column
+     */
+    abstract protected function compileCollation(Column $column, string $sqlType) : string;
 
     /**
      * Returns `("a", "b")`.

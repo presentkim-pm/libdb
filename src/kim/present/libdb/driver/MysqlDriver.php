@@ -39,7 +39,12 @@ use mysqli_stmt;
 /** Driver for MySQL and MariaDB servers, built on mysqli prepared statements. */
 final class MysqlDriver implements Driver{
     /** Error numbers of a connection that the server dropped: "server has gone away" and "lost connection". */
-    private const array CONNECTION_LOST = [2006, 2013];
+    private const array CONNECTION_LOST = [2006, 2013, 4031];
+    /**
+     * Error numbers that say the statement never reached the server, so it is safe to run it again on a new
+     * connection: "server has gone away", and "disconnected because of inactivity" (MySQL 8 `interactive_timeout`).
+     */
+    private const array NEVER_SENT = [2006, 4031];
 
     private ?mysqli $mysqli = null;
     /** The transaction of the connection, tracked from the statements that were run. */
@@ -75,6 +80,8 @@ final class MysqlDriver implements Driver{
             }catch(mysqli_sql_exception $e){
                 $code = (int) $e->getCode();
                 if(!in_array($code, self::CONNECTION_LOST, true)){
+                    //a deadlock rolled back the whole transaction, not just this statement
+                    $this->transaction->statementFailed($code);
                     throw SqlException::fromMysql($e->getMessage(), $query->sql, $code, $e);
                 }
                 //the server dropped us, so whatever transaction was open is gone and the next statement reconnects.
@@ -87,7 +94,7 @@ final class MysqlDriver implements Driver{
                 //2006 means the statement never reached the server, so running it again on a new connection is safe.
                 //2013 means the connection broke while the server was working on it: the statement may have been
                 //applied (a lost COMMIT may even have committed), so it is reported instead of being run again
-                if($code === 2006 && !$wasInTransaction && !$retried){
+                if(in_array($code, self::NEVER_SENT, true) && !$wasInTransaction && !$retried){
                     $retried = true;
                     continue;
                 }
@@ -135,14 +142,37 @@ final class MysqlDriver implements Driver{
      */
     private function connect() : void{
         try{
-            $mysqli = new mysqli(
-                $this->config->host,
+            $mysqli = new mysqli();
+            $mysqli->options(MYSQLI_OPT_CONNECT_TIMEOUT, $this->config->connectTimeout);
+            $mysqli->options(MYSQLI_OPT_READ_TIMEOUT, $this->config->readTimeout);
+            $flags = 0;
+            $ssl = $this->config->ssl;
+            if($ssl !== null){
+                $mysqli->ssl_set(
+                    $ssl->key === "" ? null : $ssl->key,
+                    $ssl->cert === "" ? null : $ssl->cert,
+                    $ssl->ca === "" ? null : $ssl->ca,
+                    null,
+                    null
+                );
+                $flags = MYSQLI_CLIENT_SSL | ($ssl->verify
+                    ? MYSQLI_CLIENT_SSL_VERIFY_SERVER_CERT
+                    : MYSQLI_CLIENT_SSL_DONT_VERIFY_SERVER_CERT);
+            }
+            $socket = $this->config->socket;
+            $mysqli->real_connect(
+                $socket === "" ? $this->config->host : "localhost",
                 $this->config->username,
                 $this->config->password,
                 $this->config->schema,
-                $this->config->port
+                $this->config->port,
+                $socket === "" ? null : $socket,
+                $flags
             );
             $mysqli->set_charset("utf8mb4");
+            foreach($this->config->initCommands as $command){
+                $mysqli->query($command);
+            }
         }catch(\Throwable $e){
             //the exception is not chained: its stack trace holds the connection arguments, including the password
             throw SqlException::fromMysql("Failed to connect to MySQL: " . $e->getMessage(), "", (int) $e->getCode());
