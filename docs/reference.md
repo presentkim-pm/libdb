@@ -94,7 +94,7 @@ thread: callbacks and generators run there, and entities and repositories must n
 The query builders `select()`, `insert()`, `upsert()`, `batchInsert()`, `update()` and `delete()` and the schema
 method `createMissing()` come from `QueryBuilderTrait`; the same methods exist on `Transaction`.
 
-#### `static create(PluginBase $plugin, mixed $config): self`
+#### `static create(PluginBase $plugin, mixed $config): Database`
 
 Opens a database on worker threads. Call it from `onEnable()`. The tables are not created yet: create the
 tables of your entities with `$db->entities(Player::class)->createTable()` (finders and writes of that entity
@@ -110,7 +110,7 @@ Throws:
 
 - `InvalidArgumentException`: if the config section is invalid
 
-#### `static createDirect(DatabaseConfig $config): self`
+#### `static createDirect(DatabaseConfig $config): Database`
 
 Opens a database that runs every query synchronously in the current thread. For tests and tools. Unlike
 `create()` it does not resolve a relative SQLite path against a data folder, has no end-of-tick flush (call
@@ -368,7 +368,7 @@ The public properties are: `type`, `file` (SQLite), `host`, `port`, `username`, 
 - `readonly array $initCommands`: MySQL: SQL run on every new connection.
 - `readonly bool $debugLog`: Whether every query is logged with its time.
 
-#### `static sqlite(string $file, int $queueLimit = self::DEFAULT_QUEUE_LIMIT, bool $debugLog = false): self`
+#### `static sqlite(string $file, int $queueLimit = self::DEFAULT_QUEUE_LIMIT, bool $debugLog = false): DatabaseConfig`
 
 Creates the config of a SQLite database. SQLite always uses a single worker.
 
@@ -382,7 +382,7 @@ Throws:
 
 - `InvalidArgumentException`: if the file path is empty or the queue limit is below 1
 
-#### `static mysql(string $host, string $username, string $password, string $schema, int $port = 3306, int $workers = 2, int $queueLimit = self::DEFAULT_QUEUE_LIMIT, int $connectTimeout = self::DEFAULT_CONNECT_TIMEOUT, int $readTimeout = self::DEFAULT_READ_TIMEOUT, string $socket = "", ?MysqlSsl $ssl = null, array $initCommands = [], bool $debugLog = false): self`
+#### `static mysql(string $host, string $username, string $password, string $schema, int $port = 3306, int $workers = 2, int $queueLimit = self::DEFAULT_QUEUE_LIMIT, int $connectTimeout = self::DEFAULT_CONNECT_TIMEOUT, int $readTimeout = self::DEFAULT_READ_TIMEOUT, string $socket = "", ?MysqlSsl $ssl = null, array $initCommands = [], bool $debugLog = false): DatabaseConfig`
 
 Creates the config of a MySQL database. `worker-limit` of the config section is the `$workers` argument: each
 worker is one connection, so keep the sum over all servers below the `max_connections` of the MySQL server.
@@ -402,7 +402,7 @@ Throws:
 
 - `InvalidArgumentException`: if a value is out of range
 
-#### `static fromArray(mixed $data, string $dataFolder): self`
+#### `static fromArray(mixed $data, string $dataFolder): DatabaseConfig`
 
 Reads a config section shaped like the libasynql one (`type`, `sqlite`, `mysql`, `worker-limit` and
 `queue-limit`), plus the keys of libdb listed below. The type may also be spelled `sqlite3`, `sq3` or `mysqli`.
@@ -589,11 +589,11 @@ Whether the statement may have been applied although it reported a failure. Do n
 Whether the statement violated a UNIQUE constraint or a primary key (SQLite 2067 and 1555, or 19 with a unique
 or primary key message; MySQL 1062 "duplicate entry"). Use it to tell "name already taken" from real failures.
 
-#### `static fromSqlite(string $message, string $sql, int $code, ?Throwable $previous = null): self`
+#### `static fromSqlite(string $message, string $sql, int $code, ?Throwable $previous = null): SqlException`
 
 Builds the exception of a failed SQLite statement from its result code.
 
-#### `static fromMysql(string $message, string $sql, int $code, ?Throwable $previous = null, bool $outcomeUnknown = false): self`
+#### `static fromMysql(string $message, string $sql, int $code, ?Throwable $previous = null, bool $outcomeUnknown = false): SqlException`
 
 Builds the exception of a failed MySQL statement from its error number.
 
@@ -601,7 +601,7 @@ Parameters:
 
 - `bool $outcomeUnknown`: the statement may have reached the server before the connection failed
 
-#### `static workerUnavailable(string $message, string $sql = ""): self`
+#### `static workerUnavailable(string $message, string $sql = ""): SqlException`
 
 Builds the exception of a worker that is gone or cannot take the job. Nothing was run, so it is transient.
 
@@ -754,7 +754,7 @@ changes you made before it runs, and it returns the objects that are already loa
 
 The query is lazy, like every query of the DSL: nothing runs until you `yield from` one of its terminals.
 
-#### `orderBy(Expression|OrderBy ...$terms): self`
+#### `orderBy(Expression|OrderBy ...$terms): EntityQuery`
 
 Sorts the entities. Expressions without a direction sort ascending.
 
@@ -764,7 +764,7 @@ Parameters:
 
 Returns `$this`
 
-#### `limit(int $limit): self`
+#### `limit(int $limit): EntityQuery`
 
 Returns at most this many entities.
 
@@ -774,7 +774,7 @@ Throws:
 
 - `InvalidArgumentException`: if the limit is negative
 
-#### `offset(int $offset): self`
+#### `offset(int $offset): EntityQuery`
 
 Skips this many entities.
 
@@ -1816,7 +1816,7 @@ Parameters:
 Builds and runs INSERTs of many rows, several rows per statement.
 Create it with `$db->batchInsert($table, $items, $mapper)`.
 
-#### `orIgnore(): self`
+#### `orIgnore(): BatchInsertQuery`
 
 Skips the rows that violate a unique constraint instead of failing.
 
@@ -1850,7 +1850,7 @@ Throws:
 
 Builds and runs a DELETE. Create it with `$db->delete($table)`.
 
-#### `all(): self`
+#### `all(): DeleteQuery`
 
 Allows the query to delete every row of the table when it has no condition.
 
@@ -1882,7 +1882,7 @@ Throws:
 
 Builds and runs an INSERT of one row. Create it with `$db->insert($table)`.
 
-#### `set(Column $column, mixed $value): self`
+#### `set(Column $column, mixed $value): InsertQuery`
 
 Sets the value of a column. Setting a column again replaces its value.
 
@@ -1897,7 +1897,7 @@ Throws:
 
 - `\InvalidArgumentException`: if the value does not have the PHP type of the column
 
-#### `orIgnore(): self`
+#### `orIgnore(): InsertQuery`
 
 Skips the row instead of failing when it violates a unique constraint (`INSERT OR IGNORE` on SQLite, `INSERT
 IGNORE` on MySQL). On MySQL `INSERT IGNORE` also turns other errors, such as a value that is too long, into
@@ -1939,7 +1939,7 @@ Throws:
 The values of one row of a `BatchInsertQuery`: the mapper closure receives one and sets the columns with
 `set()`. Every row of a batch must set the same columns.
 
-#### `set(Column $column, mixed $value): self`
+#### `set(Column $column, mixed $value): InsertRow`
 
 Sets the value of a column. The value is converted and checked right away, so a wrong value fails in the mapper
 with the row's item still at hand. Setting a column again replaces its value.
@@ -2044,7 +2044,7 @@ A list as the value of a parameter expands to a parenthesized list of placeholde
 `(NULL)`, so `IN :ids` matches nothing, and `NOT IN :ids` matches nothing either (NOT IN NULL is never true): check
 for an empty list first when that matters. SQLite allows 32766 values in one statement, MySQL 65535 placeholders.
 
-#### `using(QueryRunner $runner): self`
+#### `using(QueryRunner $runner): RawQuery`
 
 Returns the same query bound to another runner, such as the `Transaction` of a
 transaction body: `$tx->named(...)` does not exist, but `$db->named(...)->using($tx)` does the same.
@@ -2170,7 +2170,7 @@ query, so calls chain, and nothing is sent until you run it with `fetchAll()`, `
 
 Every value in a condition is a bound parameter. A condition on a column without an index scans the whole table.
 
-#### `innerJoin(Table $table, Expression $on): self`
+#### `innerJoin(Table $table, Expression $on): SelectQuery`
 
 Adds an INNER JOIN: only the rows that have a match in the joined table are kept. Joins are added in the order
 of the calls.
@@ -2181,7 +2181,7 @@ Parameters:
 
 Returns `$this`
 
-#### `leftJoin(Table $table, Expression $on): self`
+#### `leftJoin(Table $table, Expression $on): SelectQuery`
 
 Adds a LEFT JOIN: rows of the main table without a match are kept. Columns of the joined table are NULL on rows
 without a match, so read them as nullable.
@@ -2192,7 +2192,7 @@ Parameters:
 
 Returns `$this`
 
-#### `groupBy(Expression ...$expressions): self`
+#### `groupBy(Expression ...$expressions): SelectQuery`
 
 Groups the rows by the expressions, for aggregates such as `$col->sum()`. Calling it again adds expressions.
 
@@ -2202,7 +2202,7 @@ Parameters:
 
 Returns `$this`
 
-#### `having(Expression $condition): self`
+#### `having(Expression $condition): SelectQuery`
 
 Only keeps the groups for which the condition is true. Calling it again adds a condition that must hold too.
 
@@ -2212,7 +2212,7 @@ Parameters:
 
 Returns `$this`
 
-#### `orderBy(Expression|OrderBy ...$terms): self`
+#### `orderBy(Expression|OrderBy ...$terms): SelectQuery`
 
 Sorts the rows by the terms, in the order given. Expressions without a direction sort ascending. Calling it again
 adds terms after the earlier ones. Without an index on the sort column the database sorts the whole result.
@@ -2223,7 +2223,7 @@ Parameters:
 
 Returns `$this`
 
-#### `limit(int $limit, int $offset = 0): self`
+#### `limit(int $limit, int $offset = 0): SelectQuery`
 
 Returns at most $limit rows, after skipping $offset rows. A large offset still reads the skipped rows; without an
 ORDER BY the database may return rows in any order.
@@ -2234,13 +2234,13 @@ Throws:
 
 - `\InvalidArgumentException`: if the limit or the offset is negative
 
-#### `distinct(): self`
+#### `distinct(): SelectQuery`
 
 Removes duplicate rows from the result (`SELECT DISTINCT`): rows whose selected values are all equal.
 
 Returns `$this`
 
-#### `forUpdate(): self`
+#### `forUpdate(): SelectQuery`
 
 Locks the selected rows until the end of the transaction (`FOR UPDATE`), so that a read-modify-write inside
 `$db->transaction()` cannot be interleaved with another writer. Does nothing on SQLite, where the transaction
@@ -2324,7 +2324,7 @@ Throws:
 
 Builds and runs an UPDATE. Create it with `$db->update($table)`.
 
-#### `set(Column $column, mixed $value): self`
+#### `set(Column $column, mixed $value): UpdateQuery`
 
 Sets a column to a value or to an expression of the row's columns, such as `$coins->plus(10)`.
 
@@ -2339,7 +2339,7 @@ Throws:
 
 - `\InvalidArgumentException`: if the value does not have the PHP type of the column
 
-#### `all(): self`
+#### `all(): UpdateQuery`
 
 Allows the query to update every row of the table when it has no condition.
 
@@ -2372,7 +2372,7 @@ Throws:
 Builds and runs an INSERT that updates the existing row instead when the key already exists.
 Create it with `$db->upsert($table, ...$keyColumns)`. The key columns must be covered by a primary key or unique index.
 
-#### `set(Column $column, mixed $value): self`
+#### `set(Column $column, mixed $value): UpsertQuery`
 
 Sets the value of a column of the inserted row. On conflict, every column that is not a key is updated to this value
 unless `update()` gives it another expression.
@@ -2388,7 +2388,7 @@ Throws:
 
 - `\InvalidArgumentException`: if the value does not have the PHP type of the column
 
-#### `update(Column $column, mixed $value): self`
+#### `update(Column $column, mixed $value): UpsertQuery`
 
 Overrides what a column is updated to when the key already exists, for example `$column->plus(1)` or
 `Op::excluded($column)->plus($column)`.

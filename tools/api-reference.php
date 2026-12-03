@@ -156,8 +156,12 @@ final class ReferenceBuilder{
         return str_replace("|", "\\|", $this->clean($text));
     }
 
+    /** Short name of the class being written, which "self" in a type stands for. */
+    private string $selfName = "";
+
     /** @param ReflectionClass<object> $class */
     private function classSection(ReflectionClass $class) : string{
+        $this->selfName = $class->getShortName();
         $doc = self::parseDoc($class->getDocComment());
         $kind = match(true){
             $class->isEnum() => "enum",
@@ -342,6 +346,8 @@ final class ReferenceBuilder{
             return "";
         }
         $text = $this->shorten((string) $type);
+        // PHP 8.5 reflection resolves "self" to the class name, older versions do not: always print the class name
+        $text = (string) preg_replace('~(?<![A-Za-z0-9_\\\\])self(?![A-Za-z0-9_])~', $this->selfName, $text);
         if($type instanceof ReflectionUnionType){
             // Reflection orders the members of a union by its own rules: sort them, with null last
             $members = explode("|", $text);
