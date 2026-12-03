@@ -117,8 +117,11 @@ final class Database implements QueryRunner{
     }
 
     /**
-     * Opens a database on worker threads. Call it from `onEnable()`. The tables are not created yet: call
-     * `createMissing()` or `$db->entities(...)->createTable()` and wait for it before you use them.
+     * Opens a database on worker threads. Call it from `onEnable()`. The tables are not created yet: create the
+     * tables of your entities with `$db->entities(Player::class)->createTable()` (finders and writes of that entity
+     * class wait for it, so you do not need to wait yourself), and the tables of your own `Table` classes with
+     * `$db->createMissing(...)`, which you must wait for before you use them. The connection is opened by the worker
+     * threads, so a wrong host or password is reported by the first query, not by this method.
      *
      * @param mixed $config a {@link DatabaseConfig}, or the config section of the plugin as read from its config
      *                      (the sqlite file is resolved against the plugin data folder); anything else, such as a

@@ -28,8 +28,13 @@ namespace kim\present\libdb\entity\attribute;
 
 use Attribute;
 
-/** Adds an index on the column. Properties with the same group make one composite index, in declaration order. */
+/**
+ * Adds an index on the column. Without a group the property gets an index of its own. Properties with the same group
+ * name make one composite index over all of them, in declaration order, so `#[Index("a")]` on two properties is one
+ * index over both. The attribute can be repeated to put a property in several groups.
+ */
 #[Attribute(Attribute::TARGET_PROPERTY|Attribute::IS_REPEATABLE)]
 final class Index{
+    /** @param string|null $group name that ties the properties of one composite index together, null for a single-column index */
     public function __construct(public readonly ?string $group = null){}
 }

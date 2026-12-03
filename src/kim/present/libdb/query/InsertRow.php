@@ -29,7 +29,10 @@ namespace kim\present\libdb\query;
 use kim\present\libdb\schema\Column;
 use kim\present\libdb\schema\type\ValueCheck;
 
-/** The values of one row of a {@link BatchInsertQuery}. */
+/**
+ * The values of one row of a {@link BatchInsertQuery}: the mapper closure receives one and sets the columns with
+ * {@link set()}. Every row of a batch must set the same columns.
+ */
 final class InsertRow{
     /** @var array<string, Column<covariant mixed>> */
     private array $columns = [];
@@ -37,7 +40,8 @@ final class InsertRow{
     private array $values = [];
 
     /**
-     * Sets the value of a column.
+     * Sets the value of a column. The value is converted and checked right away, so a wrong value fails in the mapper
+     * with the row's item still at hand. Setting a column again replaces its value.
      *
      * @template T
      * @template V of T

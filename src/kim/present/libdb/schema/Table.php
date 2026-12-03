@@ -37,7 +37,23 @@ use kim\present\libdb\schema\type\TextType;
 
 /**
  * Base class of table definitions. Subclasses declare their columns as properties and create them in the constructor
- * with the column factories.
+ * with the column factories (`integer()`, `varchar()`, `json()`, ...); every factory registers the column, and
+ * returns it so that it can be refined (`->primaryKey()`, `->unique()`, `->nullable()`). Indexes and a composite
+ * primary key are declared in the constructor too.
+ *
+ * ```php
+ * final class Users extends Table{
+ *     public Column $id;
+ *     public Column $name;
+ *     public function __construct(){
+ *         parent::__construct("users");
+ *         $this->id = $this->integer("id")->primaryKey()->autoIncrement();
+ *         $this->name = $this->varchar("name", 32)->unique();
+ *     }
+ * }
+ * ```
+ *
+ * The factories throw a `LogicException` for a name that is used twice in one table.
  */
 abstract class Table{
     /** @var array<string, Column<covariant mixed>> columns by name, in declaration order */
@@ -47,7 +63,10 @@ abstract class Table{
     /** @var list<Index> */
     private array $indexes = [];
 
-    /** @param string $name the name of the table in the database */
+    /**
+     * @param string $name the name of the table in the database. It is quoted when it is used, so it may be a reserved
+     *                     word
+     */
     public function __construct(private readonly string $name){}
 
     /** Returns the name of the table in the database. */
@@ -108,6 +127,8 @@ abstract class Table{
      *
      * @param Column<covariant mixed> $old
      * @param Column<covariant mixed> $new
+     *
+     * @throws \LogicException if the old column is not registered in this table
      */
     public function replaceColumn(Column $old, Column $new) : void{
         if(($this->columns[$old->getName()] ?? null) !== $old){
@@ -137,6 +158,7 @@ abstract class Table{
      * Creates an INTEGER column (INT on MySQL).
      *
      * @return Column<int>
+     * @throws \LogicException if the table already has a column with this name
      */
     protected function integer(string $name) : Column{
         return $this->column($name, new IntegerType());
@@ -146,6 +168,7 @@ abstract class Table{
      * Creates a 64-bit integer column (INTEGER on SQLite, BIGINT on MySQL).
      *
      * @return Column<int>
+     * @throws \LogicException if the table already has a column with this name
      */
     protected function long(string $name) : Column{
         return $this->column($name, new IntegerType(true));
@@ -155,6 +178,7 @@ abstract class Table{
      * Creates a single precision floating point column (REAL on SQLite, FLOAT on MySQL).
      *
      * @return Column<float>
+     * @throws \LogicException if the table already has a column with this name
      */
     protected function float(string $name) : Column{
         return $this->column($name, new FloatType());
@@ -164,6 +188,7 @@ abstract class Table{
      * Creates a double precision floating point column (REAL on SQLite, DOUBLE on MySQL).
      *
      * @return Column<float>
+     * @throws \LogicException if the table already has a column with this name
      */
     protected function double(string $name) : Column{
         return $this->column($name, new FloatType(true));
@@ -173,15 +198,19 @@ abstract class Table{
      * Creates a boolean column (INTEGER on SQLite, TINYINT(1) on MySQL).
      *
      * @return Column<bool>
+     * @throws \LogicException if the table already has a column with this name
      */
     protected function bool(string $name) : Column{
         return $this->column($name, new BoolType());
     }
 
     /**
-     * Creates a string column with a maximum length (VARCHAR).
+     * Creates a string column with a maximum length (VARCHAR). The length is enforced by MySQL; SQLite does not
+     * enforce it.
      *
      * @return Column<string>
+     * @throws \LogicException if the table already has a column with this name
+     * @throws \InvalidArgumentException if the length is not positive
      */
     protected function varchar(string $name, int $length) : Column{
         return $this->column($name, new StringType($length));
@@ -191,6 +220,7 @@ abstract class Table{
      * Creates a long text column (TEXT).
      *
      * @return Column<string>
+     * @throws \LogicException if the table already has a column with this name
      */
     protected function text(string $name) : Column{
         return $this->column($name, new TextType());
@@ -200,6 +230,7 @@ abstract class Table{
      * Creates a binary column (BLOB on SQLite, LONGBLOB on MySQL).
      *
      * @return Column<string>
+     * @throws \LogicException if the table already has a column with this name
      */
     protected function blob(string $name) : Column{
         return $this->column($name, new TextType(true));
@@ -209,6 +240,7 @@ abstract class Table{
      * Creates a column that stores an array as JSON (TEXT on SQLite, JSON on MySQL).
      *
      * @return Column<array<mixed>>
+     * @throws \LogicException if the table already has a column with this name
      */
     protected function json(string $name) : Column{
         return $this->column($name, new JsonType());
@@ -220,6 +252,7 @@ abstract class Table{
      * @template E of \BackedEnum
      * @param class-string<E> $class
      * @return Column<E>
+     * @throws \LogicException if the table already has a column with this name
      */
     protected function enum(string $name, string $class) : Column{
         return $this->column($name, new EnumType($class));

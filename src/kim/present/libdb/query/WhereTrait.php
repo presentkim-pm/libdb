@@ -43,7 +43,8 @@ trait WhereTrait{
     /**
      * Only keeps the rows for which the condition is true. Calling it again adds a condition that must hold too.
      *
-     * @param Expression<bool> $condition
+     * @param Expression<bool> $condition built with the columns of the table, such as `$users->coins->gt(100)`; combine
+     *                                    several with {@link \kim\present\libdb\expr\Op::and()} and `Op::or()`
      * @return $this
      */
     public function where(Expression $condition) : static{

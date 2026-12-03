@@ -29,10 +29,13 @@ namespace kim\present\libdb\entity\attribute;
 use Attribute;
 
 /**
- * Adds a unique index on the column. Properties with the same group make one composite unique index, in declaration
- * order.
+ * Adds a unique index on the column. Without a group the property is unique on its own (like `#[Unique]`). Properties
+ * with the same group name make one composite unique index: only the combination of their values must be unique, so
+ * `#[UniqueIndex("home")]` on `owner` and `name` allows each owner to have one home of each name. The attribute can be
+ * repeated to put a property in several groups.
  */
 #[Attribute(Attribute::TARGET_PROPERTY|Attribute::IS_REPEATABLE)]
 final class UniqueIndex{
+    /** @param string|null $group name that ties the properties of one composite index together, null for a single-column index */
     public function __construct(public readonly ?string $group = null){}
 }

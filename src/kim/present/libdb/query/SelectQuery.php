@@ -39,7 +39,13 @@ use kim\present\libdb\schema\Table;
 use kim\present\libdb\schema\type\IntegerType;
 use kim\present\libdb\SqlException;
 
-/** Builds and runs a SELECT. Create it with `$db->select($table, ...$columns)`. */
+/**
+ * Builds and runs a SELECT. Create it with `$db->select($table, ...$columns)`; every builder method returns the same
+ * query, so calls chain, and nothing is sent until you run it with `fetchAll()`, `fetchOne()`, `fetchValue()`,
+ * `count()` or `exists()`. Rows come back as {@link ResultRow}s, read with the expressions you selected.
+ *
+ * Every value in a condition is a bound parameter. A condition on a column without an index scans the whole table.
+ */
 final class SelectQuery{
     use WhereTrait;
 
@@ -72,9 +78,10 @@ final class SelectQuery{
     }
 
     /**
-     * Adds an INNER JOIN.
+     * Adds an INNER JOIN: only the rows that have a match in the joined table are kept. Joins are added in the order
+     * of the calls.
      *
-     * @param Expression<bool> $on
+     * @param Expression<bool> $on the join condition, such as `$orders->userId->eq($users->id)`
      * @return $this
      */
     public function innerJoin(Table $table, Expression $on) : self{
@@ -83,9 +90,10 @@ final class SelectQuery{
     }
 
     /**
-     * Adds a LEFT JOIN. Columns of the joined table are NULL on rows without a match, so read them as nullable.
+     * Adds a LEFT JOIN: rows of the main table without a match are kept. Columns of the joined table are NULL on rows
+     * without a match, so read them as nullable.
      *
-     * @param Expression<bool> $on
+     * @param Expression<bool> $on the join condition, such as `$orders->userId->eq($users->id)`
      * @return $this
      */
     public function leftJoin(Table $table, Expression $on) : self{
@@ -94,7 +102,7 @@ final class SelectQuery{
     }
 
     /**
-     * Groups the rows by the expressions.
+     * Groups the rows by the expressions, for aggregates such as `$col->sum()`. Calling it again adds expressions.
      *
      * @param Expression<mixed> ...$expressions
      * @return $this
@@ -116,7 +124,8 @@ final class SelectQuery{
     }
 
     /**
-     * Sorts the rows. Expressions without a direction sort ascending.
+     * Sorts the rows by the terms, in the order given. Expressions without a direction sort ascending. Calling it again
+     * adds terms after the earlier ones. Without an index on the sort column the database sorts the whole result.
      *
      * @param Expression<mixed>|OrderBy ...$terms
      * @return $this
@@ -129,9 +138,11 @@ final class SelectQuery{
     }
 
     /**
-     * Returns at most $limit rows, after skipping $offset rows.
+     * Returns at most $limit rows, after skipping $offset rows. A large offset still reads the skipped rows; without an
+     * ORDER BY the database may return rows in any order.
      *
      * @return $this
+     * @throws \InvalidArgumentException if the limit or the offset is negative
      */
     public function limit(int $limit, int $offset = 0) : self{
         if($limit < 0 || $offset < 0){
@@ -143,7 +154,7 @@ final class SelectQuery{
     }
 
     /**
-     * Removes duplicate rows.
+     * Removes duplicate rows from the result (`SELECT DISTINCT`): rows whose selected values are all equal.
      *
      * @return $this
      */
@@ -164,7 +175,11 @@ final class SelectQuery{
         return $this;
     }
 
-    /** Compiles the query without running it. */
+    /**
+     * Compiles the query without running it, to see its SQL and parameters.
+     *
+     * @throws \InvalidArgumentException if a value in a condition does not fit
+     */
     public function compile() : CompiledQuery{
         return $this->compileSelect($this->limit, false);
     }

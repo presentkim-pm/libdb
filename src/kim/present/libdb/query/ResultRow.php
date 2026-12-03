@@ -29,7 +29,11 @@ namespace kim\present\libdb\query;
 use kim\present\libdb\expr\Expression;
 use kim\present\libdb\schema\Column;
 
-/** One row returned by a {@link SelectQuery}, read by passing the expressions that were selected. */
+/**
+ * One row returned by a {@link SelectQuery}, read by passing the expressions that were selected:
+ * `$row->get($users->name)`. The value comes back converted to the PHP type of the expression (a bool column gives a
+ * bool, an enum column the enum case, a JSON column an array), so the types PHPStan sees are the types you get.
+ */
 final class ResultRow{
     /**
      * @internal created by the query
@@ -43,13 +47,18 @@ final class ResultRow{
     ){}
 
     /**
-     * Returns the value of an expression that was selected, converted to its PHP type.
-     * A column is found by identity first, then by table and column name.
+     * Returns the value of an expression that was selected, converted to its PHP type: NULL stays null for a nullable
+     * column. A column is found by identity first, then by table and column name, so a column object of another
+     * instance of the same table definition works too.
      *
      * @template T
      * @param Expression<T> $expression
      * @return T
-     * @throws \InvalidArgumentException if the expression was not selected or has no result type
+     * @throws \InvalidArgumentException if the expression was not selected by the query (selected expressions are
+     *                                  matched by object, or by table and column name for a column), or has no result
+     *                                  type
+     * @throws \UnexpectedValueException if the value the database returned cannot be converted to the type (a text that
+     *                                  is not valid JSON in a JSON column, an unknown enum value)
      */
     public function get(Expression $expression) : mixed{
         $alias = $this->findAlias($expression)
@@ -60,8 +69,9 @@ final class ResultRow{
     }
 
     /**
-     * Returns the values of the selected columns keyed by column name, as returned by the database.
-     * Selected expressions that are not columns are left out.
+     * Returns the values of the selected columns keyed by column name, as returned by the database (not converted: a
+     * bool is 0 or 1, an enum its backing value). Selected expressions that are not columns are left out, and when two
+     * selected columns have the same name the later one wins.
      *
      * @return array<string, int|float|string|null>
      */

@@ -111,7 +111,11 @@ final class Column extends Expression{
         return $this->default;
     }
 
-    /** @return Column<covariant mixed>|null the column this one references, if any */
+    /**
+     * Returns the column that this column references with a foreign key, see {@link references()}.
+     *
+     * @return Column<covariant mixed>|null null if the column has no foreign key
+     */
     public function getReference() : ?Column{
         return $this->reference;
     }
@@ -133,7 +137,8 @@ final class Column extends Expression{
     }
 
     /**
-     * Makes the database assign increasing values to this column when none is given. The column must be the primary key.
+     * Makes the database assign increasing values to this column when none is given. The column must be the primary key
+     * and an integer; the check happens when the table is created, not here.
      *
      * @return $this
      */
@@ -167,11 +172,14 @@ final class Column extends Expression{
     }
 
     /**
-     * Sets the value used when an insert does not give one.
+     * Sets the value used when an insert does not give one. The value is converted the way the column stores values
+     * (an enum case becomes its backing value, an array becomes JSON), and it is part of the CREATE TABLE statement, so
+     * it also applies to rows that exist before a column is added with `addMissingColumns()`.
      *
      * @template V of T
      * @param V $value
      * @return $this
+     * @throws \InvalidArgumentException if the value does not have the PHP type of the column
      */
     public function default(mixed $value) : static{
         $this->default = ValueCheck::toDatabase($this->type, $value, $this->describe());

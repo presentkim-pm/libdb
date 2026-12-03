@@ -64,7 +64,9 @@ final class InsertQuery{
     }
 
     /**
-     * Skips the row instead of failing when it violates a unique constraint.
+     * Skips the row instead of failing when it violates a unique constraint (`INSERT OR IGNORE` on SQLite, `INSERT
+     * IGNORE` on MySQL). On MySQL `INSERT IGNORE` also turns other errors, such as a value that is too long, into
+     * warnings.
      *
      * @return $this
      */
@@ -73,7 +75,9 @@ final class InsertQuery{
         return $this;
     }
 
-    /** Compiles the query without running it. */
+    /**
+     * Compiles the query without running it. With no value set it inserts a row of defaults.
+     */
     public function compile() : CompiledQuery{
         $dialect = $this->runner->getDialect();
         $params = new ParamBag();

@@ -118,27 +118,47 @@ final class EntityFlushException extends DatabaseException{
         return self::entities($this->missing);
     }
 
-    /** @return list<string> descriptions such as `User{name="Steve"}` */
+    /**
+     * Describes the entities whose INSERT the database rejected (they are dropped), such as `User{name="Steve"}`.
+     *
+     * @return list<string>
+     */
     public function describeDropped() : array{
         return self::descriptions($this->dropped);
     }
 
-    /** @return list<string> */
+    /**
+     * Describes the entities whose UPDATE the database rejected: they show the last saved values again, such as `User{name="Steve"}`.
+     *
+     * @return list<string>
+     */
     public function describeReverted() : array{
         return self::descriptions($this->reverted);
     }
 
-    /** @return list<string> */
+    /**
+     * Describes the entities that failed because of a temporary error and are queued again, such as `User{name="Steve"}`.
+     *
+     * @return list<string>
+     */
     public function describeQueued() : array{
         return self::descriptions($this->queued);
     }
 
-    /** @return list<string> */
+    /**
+     * Describes the entities whose row was changed by someone else (a `#[Version]` mismatch), such as `User{name="Steve"}`.
+     *
+     * @return list<string>
+     */
     public function describeStale() : array{
         return self::descriptions($this->stale);
     }
 
-    /** @return list<string> */
+    /**
+     * Describes the entities whose row does not exist any more: they are detached, such as `User{name="Steve"}`.
+     *
+     * @return list<string>
+     */
     public function describeMissing() : array{
         return self::descriptions($this->missing);
     }

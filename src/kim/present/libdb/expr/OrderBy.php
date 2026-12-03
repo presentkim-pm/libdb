@@ -26,9 +26,15 @@ declare(strict_types=1);
 
 namespace kim\present\libdb\expr;
 
-/** An expression with a sort direction, used by ORDER BY. */
+/**
+ * An expression with a sort direction, used by ORDER BY. Build it with `$column->asc()` or `$column->desc()` and pass
+ * it to `orderBy()` of a query. It only holds the two values, nothing is compiled or validated here.
+ */
 final readonly class OrderBy{
-    /** @param Expression<mixed> $expression */
+    /**
+     * @param Expression<mixed> $expression the value to sort by: a column, an aggregate, any expression
+     * @param bool              $descending true for DESC, false for ASC
+     */
     public function __construct(
         public Expression $expression,
         public bool $descending = false

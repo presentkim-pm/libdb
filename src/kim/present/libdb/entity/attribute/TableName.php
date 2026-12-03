@@ -31,5 +31,6 @@ use Attribute;
 /** Names the table of an entity class. Without it the table is named after the class in snake case. */
 #[Attribute(Attribute::TARGET_CLASS)]
 final class TableName{
+    /** @param string $name the table name in the database */
     public function __construct(public readonly string $name){}
 }

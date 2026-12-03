@@ -31,5 +31,6 @@ use Attribute;
 /** Stores a string property as VARCHAR with a maximum length (the default is 255). */
 #[Attribute(Attribute::TARGET_PROPERTY)]
 final class Varchar{
+    /** @param int $length the most characters the column holds (MySQL enforces it, SQLite does not) */
     public function __construct(public readonly int $length){}
 }

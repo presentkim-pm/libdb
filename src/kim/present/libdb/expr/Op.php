@@ -31,12 +31,17 @@ use kim\present\libdb\schema\type\BoolType;
 use kim\present\libdb\schema\type\IntegerType;
 use kim\present\libdb\schema\type\MixedType;
 
-/** Static helpers that build expressions which do not belong to a single operand. */
+/**
+ * Static helpers that build expressions which do not belong to a single operand: `Op::and()`, `Op::or()`, `Op::not()`,
+ * a hand-written fragment ({@link raw()}), `COUNT(*)` and the value of an upsert. Everything else is a method of
+ * {@link Expression} or of a column.
+ */
 final class Op{
     private function __construct(){}
 
     /**
-     * Returns true when every condition is true. Without conditions it is always true.
+     * Returns true when every condition is true, compiled as `(a AND b AND ...)`. Without conditions it is always true,
+     * which makes it a neutral start when conditions are added one by one; one condition is returned as it is.
      *
      * @param Expression<bool> ...$conditions
      * @return Expression<bool>
@@ -46,7 +51,8 @@ final class Op{
     }
 
     /**
-     * Returns true when any condition is true. Without conditions it is always false.
+     * Returns true when any condition is true, compiled as `(a OR b OR ...)`. Without conditions it is always false;
+     * one condition is returned as it is.
      *
      * @param Expression<bool> ...$conditions
      * @return Expression<bool>
@@ -66,7 +72,8 @@ final class Op{
     }
 
     /**
-     * Binds a PHP value as a query parameter.
+     * Binds a PHP value as a query parameter. The value is not converted with a column type: use the expression of a
+     * column (`$col->eq($value)`) when it must be converted, or this for a value that is already a scalar.
      *
      * @template T
      * @param T $value
@@ -83,6 +90,7 @@ final class Op{
      *
      * @param list<int|float|string|bool|null> $params
      * @return Expression<mixed>
+     * @throws \InvalidArgumentException if the number of placeholders differs from the number of $params
      */
     public static function raw(string $sql, array $params = []) : Expression{
         return new RawExpression($sql, $params, new MixedType());

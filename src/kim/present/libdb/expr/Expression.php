@@ -35,7 +35,10 @@ use kim\present\libdb\schema\type\NullableType;
 
 /**
  * A piece of SQL that evaluates to a value of type T: a column, a bound value, a comparison, an aggregate...
- * Expressions are immutable; every method that combines expressions returns a new one.
+ * Expressions are immutable; every method that combines expressions returns a new one. Values you pass to the
+ * comparison and arithmetic methods are never put into the SQL text: they are bound parameters, converted with the
+ * type of the expression they are compared with, and a value of the wrong PHP type throws an `InvalidArgumentException`
+ * right where you give it.
  *
  * @template-covariant T
  */
@@ -62,6 +65,7 @@ abstract class Expression{
      * @template V of T
      * @param V|Expression<V> $value
      * @return Expression<mixed>
+     * @throws \InvalidArgumentException if the value does not have the PHP type of this expression
      */
     public function wrap(mixed $value) : Expression{
         if($value instanceof Expression){
@@ -72,17 +76,23 @@ abstract class Expression{
         return $type === null ? $literal : $literal->prepare($this->describe());
     }
 
-    /** Returns what error messages call this expression when a value of the wrong type is given for it. */
+    /**
+     * Returns what error messages call this expression when a value of the wrong type is given for it, such as
+     * `users.coins`.
+     */
     protected function describe() : string{
         return "This expression";
     }
 
     /**
-     * Returns `this = other`.
+     * Returns `this = other`. A plain value is bound as a parameter, an expression (another column, `Op::raw()`) is
+     * compiled in place. Comparing with NULL never matches in SQL: use {@link isNull()} for that.
      *
      * @template V of T
      * @param V|Expression<V> $other
      * @return Expression<bool>
+     * @throws \InvalidArgumentException if the value does not have the PHP type of this expression (checked when
+     *                                  it is given, not when the query runs)
      */
     public function eq(mixed $other) : Expression{
         return $this->compare("=", $other);
@@ -94,6 +104,8 @@ abstract class Expression{
      * @template V of T
      * @param V|Expression<V> $other
      * @return Expression<bool>
+     * @throws \InvalidArgumentException if the value does not have the PHP type of this expression (checked when
+     *                                  it is given, not when the query runs)
      */
     public function neq(mixed $other) : Expression{
         return $this->compare("<>", $other);
@@ -105,6 +117,8 @@ abstract class Expression{
      * @template V of T
      * @param V|Expression<V> $other
      * @return Expression<bool>
+     * @throws \InvalidArgumentException if the value does not have the PHP type of this expression (checked when
+     *                                  it is given, not when the query runs)
      */
     public function lt(mixed $other) : Expression{
         return $this->compare("<", $other);
@@ -116,6 +130,8 @@ abstract class Expression{
      * @template V of T
      * @param V|Expression<V> $other
      * @return Expression<bool>
+     * @throws \InvalidArgumentException if the value does not have the PHP type of this expression (checked when
+     *                                  it is given, not when the query runs)
      */
     public function lte(mixed $other) : Expression{
         return $this->compare("<=", $other);
@@ -127,6 +143,8 @@ abstract class Expression{
      * @template V of T
      * @param V|Expression<V> $other
      * @return Expression<bool>
+     * @throws \InvalidArgumentException if the value does not have the PHP type of this expression (checked when
+     *                                  it is given, not when the query runs)
      */
     public function gt(mixed $other) : Expression{
         return $this->compare(">", $other);
@@ -138,6 +156,8 @@ abstract class Expression{
      * @template V of T
      * @param V|Expression<V> $other
      * @return Expression<bool>
+     * @throws \InvalidArgumentException if the value does not have the PHP type of this expression (checked when
+     *                                  it is given, not when the query runs)
      */
     public function gte(mixed $other) : Expression{
         return $this->compare(">=", $other);
@@ -150,6 +170,8 @@ abstract class Expression{
      * @param V|Expression<V> $low
      * @param V|Expression<V> $high
      * @return Expression<bool>
+     * @throws \InvalidArgumentException if a value does not have the PHP type of this expression (checked when it
+     *                                  is given, not when the query runs)
      */
     public function between(mixed $low, mixed $high) : Expression{
         return new BetweenExpression($this, $this->wrap($low), $this->wrap($high));
@@ -162,6 +184,8 @@ abstract class Expression{
      * @template V of T
      * @param list<V> $values
      * @return Expression<bool>
+     * @throws \InvalidArgumentException if a value does not have the PHP type of this expression (checked when it
+     *                                  is given, not when the query runs)
      */
     public function inList(array $values) : Expression{
         return new InListExpression($this, array_map($this->wrap(...), $values), false);
@@ -173,6 +197,8 @@ abstract class Expression{
      * @template V of T
      * @param list<V> $values
      * @return Expression<bool>
+     * @throws \InvalidArgumentException if a value does not have the PHP type of this expression (checked when it
+     *                                  is given, not when the query runs)
      */
     public function notInList(array $values) : Expression{
         return new InListExpression($this, array_map($this->wrap(...), $values), true);
@@ -222,6 +248,8 @@ abstract class Expression{
      * @template V of T
      * @param V|Expression<V> $other
      * @return Expression<T>
+     * @throws \InvalidArgumentException if the value does not have the PHP type of this expression (checked when
+     *                                  it is given, not when the query runs)
      */
     public function plus(mixed $other) : Expression{
         return new BinaryExpression("+", $this, $this->wrap($other), $this->getValueType());
@@ -233,6 +261,8 @@ abstract class Expression{
      * @template V of T
      * @param V|Expression<V> $other
      * @return Expression<T>
+     * @throws \InvalidArgumentException if the value does not have the PHP type of this expression (checked when
+     *                                  it is given, not when the query runs)
      */
     public function minus(mixed $other) : Expression{
         return new BinaryExpression("-", $this, $this->wrap($other), $this->getValueType());
@@ -244,6 +274,8 @@ abstract class Expression{
      * @template V of T
      * @param V|Expression<V> $other
      * @return Expression<T>
+     * @throws \InvalidArgumentException if the value does not have the PHP type of this expression (checked when
+     *                                  it is given, not when the query runs)
      */
     public function times(mixed $other) : Expression{
         return new BinaryExpression("*", $this, $this->wrap($other), $this->getValueType());
@@ -255,6 +287,8 @@ abstract class Expression{
      * @template V of T
      * @param V|Expression<V> $other
      * @return Expression<T>
+     * @throws \InvalidArgumentException if the value does not have the PHP type of this expression (checked when
+     *                                  it is given, not when the query runs)
      */
     public function div(mixed $other) : Expression{
         return new BinaryExpression("/", $this, $this->wrap($other), $this->getValueType());
@@ -314,12 +348,18 @@ abstract class Expression{
         return new FunctionExpression("MAX", $this, false, $this->nullableValueType());
     }
 
-    /** Returns an ascending ORDER BY term for this expression. */
+    /**
+     * Returns an ascending ORDER BY term for this expression, for `orderBy()` of a query. NULLs sort first on SQLite
+     * and MySQL.
+     */
     public function asc() : OrderBy{
         return new OrderBy($this, false);
     }
 
-    /** Returns a descending ORDER BY term for this expression. */
+    /**
+     * Returns a descending ORDER BY term for this expression, for `orderBy()` of a query. NULLs sort last on SQLite
+     * and MySQL.
+     */
     public function desc() : OrderBy{
         return new OrderBy($this, true);
     }

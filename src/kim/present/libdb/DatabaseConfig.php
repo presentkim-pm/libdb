@@ -50,22 +50,40 @@ final readonly class DatabaseConfig{
     public const int DEFAULT_READ_TIMEOUT = 30;
 
     private function __construct(
+        /** Which database it is: SQLite or MySQL. */
         public DialectType $type,
+        /** SQLite: path of the database file, or ":memory:". Empty for MySQL. */
         public string $file,
+        /** MySQL: host name or address of the server. Empty for SQLite. */
         public string $host,
+        /** MySQL: port of the server. 0 for SQLite. */
         public int $port,
+        /** MySQL: user name. */
         public string $username,
+        /** MySQL: password. Hidden from `var_dump()`. */
         #[\SensitiveParameter]
         public string $password,
+        /** MySQL: name of the database (schema). */
         public string $schema,
+        /** Number of connections, each served by one worker thread: 1 for SQLite, 1 to 16 for MySQL. */
         public int $workers,
+        /** The most queries that may wait for a free connection or an answer at once; more fail with a SqlException. */
         public int $queueLimit = self::DEFAULT_QUEUE_LIMIT,
+        /** MySQL: seconds to wait for the server to accept a connection. */
         public int $connectTimeout = self::DEFAULT_CONNECT_TIMEOUT,
+        /** MySQL: seconds to wait for the answer to a statement, 0 for no limit. */
         public int $readTimeout = self::DEFAULT_READ_TIMEOUT,
+        /** MySQL: path of a unix socket used instead of host and port, "" for TCP. */
         public string $socket = "",
+        /** MySQL: TLS settings, null for a plain connection. */
         public ?MysqlSsl $ssl = null,
-        /** @var list<string> */
+        /**
+         * MySQL: SQL run on every new connection.
+         *
+         * @var list<string>
+         */
         public array $initCommands = [],
+        /** Whether every query is logged with its time. */
         public bool $debugLog = false
     ){}
 
@@ -193,14 +211,32 @@ final readonly class DatabaseConfig{
     }
 
     /**
-     * Reads a config section shaped like the libasynql one (`type`, `sqlite`, `mysql`, `worker-limit`, and
-     * `queue-limit`). The type may also be spelled `sqlite3`, `sq3` or `mysqli`. The `mysql` section also reads
-     * `socket`, `connect-timeout`, `read-timeout` (seconds), `ssl` (a map of `ca`, `cert`, `key` and `verify`, or
-     * `true`) and `init-commands` (a list of SQL statements); the top level reads `debug-log`.
+     * Reads a config section shaped like the libasynql one (`type`, `sqlite`, `mysql`, `worker-limit` and
+     * `queue-limit`), plus the keys of libdb listed below. The type may also be spelled `sqlite3`, `sq3` or `mysqli`.
+     * The sqlite section only reads `file`, and keys of the section that does not match `type` are ignored. A key of
+     * the wrong type, or a required key that is missing, is rejected with its path in the message.
+     *
+     * @configkey type | string | required | `sqlite` or `mysql` (spellings `sqlite3`, `sq3`, `mysqli` are accepted)
+     * @configkey debug-log | bool | `false` | log every query with its time, see {@link $debugLog}
+     * @configkey queue-limit | int | `10000` | most queries that may wait for a free connection; beyond it a query fails with a SqlException
+     * @configkey worker-limit | int | `2` | MySQL only: connections (worker threads), 1 to 16. SQLite always uses one
+     * @configkey sqlite.file | string | `"data.sqlite"` | database file; a relative path is resolved against the plugin data folder and must stay inside it, `:memory:` is allowed
+     * @configkey mysql.host | string | `"127.0.0.1"` | server host name or address
+     * @configkey mysql.port | int | `3306` | server port, 1 to 65535
+     * @configkey mysql.username | string | `"root"` | user name
+     * @configkey mysql.password | string | `""` | password; put a numeric password in quotes
+     * @configkey mysql.schema | string | required | database (schema) name, which must exist
+     * @configkey mysql.socket | string | `""` | path of a unix socket to use instead of host and port
+     * @configkey mysql.connect-timeout | int | `5` | seconds to wait for the server to accept a connection, at least 1
+     * @configkey mysql.read-timeout | int | `30` | seconds to wait for the answer to a statement; 0 waits forever
+     * @configkey mysql.ssl | bool or map | `false` | `true` for TLS with the system defaults, or a map of the keys below
+     * @configkey mysql.ssl.ca | string | `""` | path of the certificate authority file
+     * @configkey mysql.ssl.cert | string | `""` | path of the client certificate
+     * @configkey mysql.ssl.key | string | `""` | path of the client key
+     * @configkey mysql.ssl.verify | bool | `true` | verify the server certificate
+     * @configkey mysql.init-commands | list of string | `[]` | SQL run on every new connection, such as `SET time_zone = '+00:00'`
      *
      * @param mixed  $data       the config section (a missing `database:` key arrives here as null)
-     * The sqlite section only reads `file`, and keys of the section that does not match `type` are ignored.
-     *
      * @param string $dataFolder folder that a relative sqlite file is resolved against; the file must stay inside it
      *
      * @throws InvalidArgumentException if a key is missing or has a wrong type, naming the key path

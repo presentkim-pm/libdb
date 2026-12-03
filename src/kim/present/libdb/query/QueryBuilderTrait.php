@@ -39,7 +39,8 @@ use kim\present\libdb\SchemaMismatchException;
 use kim\present\libdb\SqlException;
 
 /**
- * The query builder entry points, for classes that run queries: the database and its transactions.
+ * The query builder entry points, for classes that run queries: the database and its transactions. Each method only
+ * creates a builder; nothing is sent until you run the builder (`fetchAll()`, `execute()`, ...).
  *
  * @phpstan-require-implements QueryRunner
  */
@@ -53,7 +54,9 @@ trait QueryBuilderTrait{
         return new SelectQuery($this, $from, array_values($columns));
     }
 
-    /** Starts an INSERT of one row into the table. */
+    /**
+     * Starts an INSERT of one row into the table: set the columns with `set()`, then `execute()` or `insertId()`.
+     */
     public function insert(Table $table) : InsertQuery{
         return new InsertQuery($this, $table);
     }
@@ -61,7 +64,10 @@ trait QueryBuilderTrait{
     /**
      * Starts an INSERT that updates the existing row when the key already exists.
      *
-     * @param Column<covariant mixed> ...$conflictKeys the columns that identify an existing row
+     * @param Column<covariant mixed> ...$conflictKeys the columns that identify an existing row: they must be covered by
+     *                                                 the primary key or a unique index
+     *
+     * @throws \InvalidArgumentException if no key column is given
      */
     public function upsert(Table $table, Column ...$conflictKeys) : UpsertQuery{
         return new UpsertQuery($this, $table, array_values($conflictKeys));
@@ -79,12 +85,18 @@ trait QueryBuilderTrait{
         return new BatchInsertQuery($this, $table, $items, $mapper);
     }
 
-    /** Starts an UPDATE of the table. */
+    /**
+     * Starts an UPDATE of the table. It refuses to run without a `where()` (or an explicit `all()`), so that a
+     * forgotten condition does not rewrite the table.
+     */
     public function update(Table $table) : UpdateQuery{
         return new UpdateQuery($this, $table);
     }
 
-    /** Starts a DELETE from the table. */
+    /**
+     * Starts a DELETE from the table. It refuses to run without a `where()` (or an explicit `all()`), so that a
+     * forgotten condition does not empty the table.
+     */
     public function delete(Table $table) : DeleteQuery{
         return new DeleteQuery($this, $table);
     }

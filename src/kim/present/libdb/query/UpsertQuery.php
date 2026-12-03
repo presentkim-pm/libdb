@@ -97,7 +97,12 @@ final class UpsertQuery{
         return $this;
     }
 
-    /** Compiles the query without running it. */
+    /**
+     * Compiles the query without running it: `INSERT ... ON CONFLICT (...) DO UPDATE` on SQLite, `INSERT ... ON
+     * DUPLICATE KEY UPDATE` on MySQL.
+     *
+     * @throws \LogicException if no value was set
+     */
     public function compile() : CompiledQuery{
         if($this->values === []){
             throw new \LogicException("An upsert needs at least one value");

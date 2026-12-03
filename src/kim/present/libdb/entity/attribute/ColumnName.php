@@ -31,5 +31,6 @@ use Attribute;
 /** Stores the property in a column with another name than the property. */
 #[Attribute(Attribute::TARGET_PROPERTY)]
 final class ColumnName{
+    /** @param string $name the column name in the database */
     public function __construct(public readonly string $name){}
 }
