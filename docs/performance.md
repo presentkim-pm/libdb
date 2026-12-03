@@ -79,12 +79,12 @@ the `LIBDB_MYSQL_*` variables set) on your own hardware before you decide anythi
 ## On a real server (threaded)
 
 Measured on a real Axolotl-PM 5.51.3 server with `pmmpthread` by `tests/server/run.sh` (the CI job "Real server
-(PocketMine)"): `Database::create()` with worker threads, the plugin in `tests/server/plugin`, an otherwise idle server
+(PocketMine, PHP 8.4)"; the versions of all inputs are pinned, see [Compatibility](compatibility.md#exact-versions-that-ci-runs)), opcache on and JIT off: `Database::create()` with worker threads, the plugin in `tests/server/plugin`, an otherwise idle server
 (no players), the shaded build. Round trip: 200 awaited `SELECT value FROM counter WHERE id = 1` one after the other, from
 the call to the result in the server thread (the first 20 are left out as warm-up). Flush: 1000 entities of
 `final class Counter` (`id`, `value`).
 
-These numbers come from the CI job "Real server (PocketMine)" (step "Run the server with the shaded plugin", markdown
+These numbers come from the CI job "Real server (PocketMine, PHP 8.4)" (step "Run the server with the shaded plugin", markdown
 table in its log): GitHub-hosted runner, PHP 8.4.16 ZTS (the PocketMine PM5 binary) with `pmmpthread`, MySQL 8.4 as a
 Docker service on the same runner. Runner machines differ from run to run, so read them as orders of magnitude.
 
@@ -102,14 +102,78 @@ What this says:
 - **The hand-over is cheap when the server is idle.** An awaited query costs the statement plus a few hundredths of a
   millisecond for the trip to the worker thread and back: the worker wakes the server's sleeper, and the server runs your `yield from`
   immediately. This is the best case. On a busy server the answer waits for the tick that is running, up to one tick
-  (about 50 ms), as explained [above](#what-the-table-does-not-include-the-latency-of-a-real-server); this run does not
-  measure that.
+  (about 50 ms), as explained [above](#what-the-table-does-not-include-the-latency-of-a-real-server); the
+  [next section](#on-a-busy-server) measures that.
 - **A flush of 1000 changed entities is about 17 ms (SQLite) to 32 ms (MySQL) from the call to the answer.** The SQLite
   numbers of the table above (about 6 ms) are the same work without the thread: the thread adds serialising the batch
   and the hand-over. Either way it runs on a worker thread, not in your tick.
 - **The end-of-tick flush sends the changes within one tick.** The last row is dominated by the tick: it includes the wait
   for the next tick (the delayed task of the test) and one more `SELECT` after the flush ran; it says that the changes were
   in the database one or two ticks after they were made, which is what [Entities](entities.md#when-is-sql-sent) promises.
+
+### On a busy server
+
+The same plugin (`tests/server/plugin`) repeats the measurement while a repeating task **busy-waits 40 ms in every tick**,
+like a server whose tick is mostly taken by other plugins or by a world that is busy (the tick still ends at about 50 ms,
+so the server runs near 20 TPS but has only 10 ms of idle time). Two things are measured:
+
+- **Awaited `SELECT` from inside the busy tick.** The task sends one `SELECT` at the start of the tick (the worst place:
+  the answer is ready after the statement time, and has to wait for the tick to end), and the time from the call to the
+  `yield from` that continues is taken. 75 samples.
+- **End-of-tick flush.** 1000 entities are changed, nothing else is done, and a `SELECT` each tick asks when all of them
+  are in the database.
+
+Run with opcache on (the PocketMine PM5 binary ships it; `tests/server/run.sh` keeps it enabled, JIT off as the binary
+sets it) and recorded in the header line of the result: `opcache on, JIT off`. `LIBDB_JIT=tracing tests/server/run.sh`
+runs the same with the JIT on.
+
+**Local, replace with CI.** These numbers are from a 4-core Intel Xeon 2.30 GHz VM, not from the CI runner: pinned
+Axolotl-PM 5.51.3, PHP 8.4.16 ZTS (`php-build-524`), opcache on, JIT off, the shaded plugin, and **MariaDB 10.11.14 on the
+same host standing in for MySQL 8.4** (CI uses the `mysql:8.4` service). Mean tick length with the load: 50.4 ms.
+
+| Measurement (busy server, local, replace with CI) | SQLite (1 worker) | MariaDB 10.11 stand-in (3 workers) |
+|---|---|---|
+| Awaited `SELECT` sent in a busy tick, median | 40.4 ms | 40.4 ms |
+| Awaited `SELECT` sent in a busy tick, 95th percentile | 58.2 ms | 40.6 ms |
+| Awaited `SELECT` sent in a busy tick, slowest of 75 | 62.6 ms | 48.8 ms |
+| 1000 changed entities, left to the end-of-tick flush: until a raw `SELECT` sees all of them | 61.6 ms, 1 tick | 98.2 ms, 2 ticks |
+| *(idle server, same local run, for comparison)* awaited `SELECT`, median | 0.08 ms | 0.19 ms |
+
+What this says:
+
+- **On a busy tick the wait is the rest of the tick, not libdb.** The `SELECT` itself takes 0.1 to 0.2 ms; the answer
+  arrives when the running tick ends, so an awaited query that is sent early in a tick that keeps the server busy for
+  40 ms costs about 40 ms. That is the "at most one tick" of the section above, now measured, and it is the same on SQLite
+  and MySQL. A query sent at the *end* of a busy tick (from code that runs after the slow part) is back as fast as on an
+  idle server. The consequence for your code: do not count on a `yield from` returning before the end of the current tick,
+  and start independent queries together so that their waits overlap.
+- **The end-of-tick flush is not slowed by the load.** The changes are sent at the end of the tick that changed them
+  and are in the database one or two ticks later, the same as on the idle server; the slow tick only moves those ticks.
+
+### Network latency to MySQL
+
+The CI numbers come from a MySQL on the same host (a round trip of well under a millisecond). libdb does not hide the
+network: every statement is one round trip from the worker thread to MySQL. The server thread never waits for it, but
+each **awaited** result does. With `rtt` as the network round trip between the server and MySQL:
+
+```
+awaited query        ~ statement time + rtt                    (+ the hand-over: <= 1 tick on a busy server)
+a batch of n statements (one flush, one transaction)
+                     ~ n * (statement time + rtt) + 2 * rtt    (BEGIN and COMMIT)
+```
+
+What counts as a statement in a flush: an `UPDATE` batch of changed entities is one statement per group of up to 200
+entities that changed the same columns, so 1000 changed entities are about 5 statements. **On MySQL each new entity with
+a generated id is its own INSERT** (see above), so 1000 `persist()` calls are 1000 statements. Take the 217 us of the
+table above (a same-host round trip is inside it): on a LAN with `rtt` = 0.5 ms the 1000 inserts take about
+1000 * (0.2 + 0.5) = 0.7 s, and with `rtt` = 20 ms about 20 s. They run on a worker thread, not in your tick, but the
+data is that much later in the database, and a transaction (or `close()` on shutdown) holds a worker for that long. Cures
+that work at any `rtt`: `batchInsert()` (500 rows per statement), entities with a given id (the multi-row INSERT of the
+flush applies when libdb does not have to read back generated ids), and fewer awaited queries in a row. Also keep MySQL
+in the same data centre as the server: 20 ms per awaited `findById` is visible to a player.
+
+Nothing here was measured over a real network. To see your own value, run `ping` to the database host and use the
+formulas, or use `onSlowQuery()` ([Observability](observability.md#slow-queries)), which times a query from sending until its answer was read.
 
 ## What the numbers say
 

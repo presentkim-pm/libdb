@@ -97,6 +97,44 @@ hold is a plain object that is no longer stored. Its changes go nowhere.
   (`ADD COLUMN` only when the column is missing). More in [Schema](schema.md#migrations).
 - `createTable()` uses `CREATE TABLE IF NOT EXISTS`, so starting two servers together is harmless.
 
+## What the tests prove, and what they do not
+
+The guarantees above are not only text. [`tests/MultiServerTest.php`](https://github.com/presentkim-pm/libdb/blob/main/tests/MultiServerTest.php)
+opens **two independent `Database` instances** on one MySQL schema (two `Database::createDirect()` calls with the same
+config) and lets them stand in for two servers. Each has its own connection, its own identity map and its own flush queue,
+exactly like two servers. The class is in the `mysql` group, so it runs in every "MySQL" job of the
+[CI workflow](https://github.com/presentkim-pm/libdb/blob/main/.github/workflows/ci.yml) (MySQL 8.0, 8.4 and 9.7, and 8.4
+with PHP 8.5), and is skipped on SQLite.
+
+| Claim on this page | Test in `MultiServerTest` | What it checks |
+|--------------------|--------------------------|----------------|
+| A stale `#[Version]` write is rejected and reported | `testAStaleVersionedWriteOfServerBIsRejectedAndBIsReloaded`, `testTheStaleWriteOfServerBIsReportedByTheSaveToo` | server A writes first; B's flush (and B's `save()`) throws `StaleEntityException`, B's entity is reloaded with A's values, and writing again after the reload succeeds with the next version |
+| `#[Counter]` deltas add up | `testCounterDeltasOfBothServersAddUp` | both load the row, both change the counter before either flushes (5 and 7 give 12), then 20 interleaved rounds; the database holds the sum, and `findById(fresh: true)` shows it |
+| `invalidate()`, `invalidateAll()`, `refresh()`, `findById(fresh: true)` see the other server's write | `testInvalidateAndFreshReadsSeeTheOtherServersWrite` | a plain finder on B answers with the old value (the cache is stale, by design), and each of the four tools reads A's committed value |
+| `findOrCreate` races on a unique index, and the recovery above works | `testFindOrCreateRacingOnAUniqueIndexOneServerLosesAndRecovers` | both find nothing and queue the same `#[Unique]` name; A's INSERT wins, B's `save()` throws `EntityFlushException` with `isUniqueViolation()`, B's entity is no longer managed, and `findOneBy()` returns A's row |
+| A transaction finder sees the other server's committed row | `testATransactionFinderSeesTheOtherServersCommittedRow` | B's entity finder in `transaction()` (which reads with `FOR UPDATE`) returns A's committed value and a row that only A inserted, and so does `select()->forUpdate()` |
+
+**What this proves:** the SQL that libdb sends (`WHERE version = ?`, `coins = coins + ?`, the unique index, the re-read of a
+transaction finder) behaves as described against a real MySQL when two clients with separate caches use it, and the flush
+code reacts correctly to what MySQL answers.
+
+**What this does not prove:**
+
+- **Two connections in one PHP process are not two PocketMine processes.** There are no two server threads, two ticks or two
+  end-of-tick flushes that really run at the same time. The tests run the two instances one step after the other in a
+  fixed order (A flushes, then B flushes), so they show the outcome of every ordering that they list, not that
+  no other interleaving is possible. Where two statements truly overlap, MySQL decides, and that is the part the
+  [unique index and `#[Version]`](#two-servers-change-the-same-row) rely on: the database serialises them.
+- **Row locks that block.** `FOR UPDATE` is checked for what it reads, not for making the second server *wait* (one
+  process cannot wait for itself).
+- **`migrate()` started on two servers at once** is not tested. The text above about it is derived from the code, and
+  the advice (start one server first) stands.
+- The real-server job (`tests/server/run.sh`) starts **one** PocketMine process on the database, not two. There is no
+  CI job with two server processes yet.
+
+If your plugin depends on a guarantee that is only argued on this page, test it with two servers (or two test
+instances like these) before you rely on it.
+
 ## Next
 
 - Optimistic locks and exceptions: [Errors](errors.md)

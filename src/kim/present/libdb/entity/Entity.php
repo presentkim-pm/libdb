@@ -37,6 +37,19 @@ use LogicException;
  * flush. Property names are the only API of an entity, so give your own methods any name you like. libdb keeps its
  * bookkeeping outside of the object and adds no public method but the property magic and {@link __clone()}.
  *
+ * The magic methods are how that works, and you never call them yourself (so the API reference does not list them
+ * one by one; they are tagged `@internal`). Once an entity is managed, libdb removes the persisted properties from the
+ * object, so PHP routes every access through them:
+ * - `__get()` is `$entity->name`: it returns the stored value (arrays by reference, so `$entity->tags[] = "x"` works);
+ * - `__set()` is `$entity->name = $value`: it checks the type, notes the change for the next flush and throws a
+ *   `LogicException` for the id, for a property that is not persisted, and for a detached entity;
+ * - `__isset()` is `isset($entity->name)`: true for a persisted property of a managed entity whose value is not null,
+ *   like `isset()` on a plain property;
+ * - `__unset()` is `unset($entity->name)`: always a `LogicException`, a persisted property cannot be removed;
+ * - `__clone()` (a public, final method) throws a `LogicException` for a managed entity: two objects cannot share a row.
+ *   Create a new entity and persist it instead.
+ * A property that is `#[Transient]` is an ordinary PHP property and never goes through these methods.
+ *
  * The constructor of your class does not run when an entity is loaded from the database. Put the setup of
  * transient fields into {@link onLoad()} instead.
  */
@@ -47,7 +60,9 @@ abstract class Entity{
     /**
      * Returns a persisted property. Arrays are returned by reference, so that `$entity->tags[] = "x"` changes the
      * stored array. Every other value is returned as a copy: a reference taken to it does not reach the entity.
+     * PHP calls this for `$entity->name`; you do not call it yourself, see the class description.
      *
+     * @internal
      * @throws LogicException if the property is not a persisted property of this entity
      */
     public function &__get(string $name) : mixed{
@@ -58,6 +73,10 @@ abstract class Entity{
     }
 
     /**
+     * Assigns a persisted property and notes the change for the next flush. PHP calls this for
+     * `$entity->name = $value`; you do not call it yourself, see the class description.
+     *
+     * @internal
      * @throws LogicException if the property is not persisted, is the id, or the entity is detached
      * @throws \InvalidArgumentException if the value does not fit the property type
      */
@@ -68,12 +87,22 @@ abstract class Entity{
         $state->write($this, $name, $value);
     }
 
-    /** Returns whether the property is a persisted property of a managed entity. */
+    /**
+     * Returns whether the property is a persisted property of a managed entity. PHP calls this for
+     * `isset($entity->name)`; you do not call it yourself, see the class description.
+     *
+     * @internal
+     */
     public function __isset(string $name) : bool{
         return EntityLink::state($this)?->has($name) ?? false;
     }
 
-    /** @throws LogicException always: persisted properties cannot be removed */
+    /**
+     * PHP calls this for `unset($entity->name)`; you do not call it yourself, see the class description.
+     *
+     * @internal
+     * @throws LogicException always: persisted properties cannot be removed
+     */
     public function __unset(string $name) : void{
         throw new LogicException("Property " . static::class . "::$" . $name . " cannot be unset");
     }

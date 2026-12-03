@@ -4,9 +4,9 @@ api: 5.0.0
 main: coinshomes\Main
 commands:
   coins:
-    description: Show your coins (the add form is a demo, remove it before you publish)
+    description: Show your coins
     permission: coinshomes.use
-    usage: /coins [add <amount>]
+    usage: /coins
   sethome:
     description: Save your position as a home
     permission: coinshomes.use
@@ -15,10 +15,6 @@ commands:
     description: Teleport to a home
     permission: coinshomes.use
     usage: /home [name]
-  homes:
-    description: List your homes
-    permission: coinshomes.use
-    usage: /homes
   delhome:
     description: Delete a home
     permission: coinshomes.use

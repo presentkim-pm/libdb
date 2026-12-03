@@ -23,7 +23,7 @@ These are covered by the policy. Everything else may change in any release.
 | Package | Public classes |
 |---------|----------------|
 | `kim\present\libdb` | `Async`; `Database` (its methods that are not tagged `@internal`); `DatabaseConfig`; `DatabaseStats`; `DialectType` (an enum: a new case is not a breaking change, see below); `MysqlSsl`; `QueryRunner` (the interface that Database and Transaction implement, so that you can accept either one, for example in `RawQuery::using()`; do not implement it yourself, its methods are `@internal` and libdb may add to them); `Transaction`; `SqlException` (its getters and `is...()` methods; its constructor and the `fromSqlite()`, `fromMysql()` and `workerUnavailable()` factories are `@internal`: only libdb's drivers create it); the other exceptions `DatabaseException`, `DatabaseClosedException` and `SchemaMismatchException` |
-| `kim\present\libdb\entity` | `Entity`, `EntityRepository`, `EntityQuery`; the exceptions `EntityFlushException`, `EntityRowMissingException` and `StaleEntityException` |
+| `kim\present\libdb\entity` | `Entity` (the property magic `__get()`, `__set()`, `__isset()` and `__unset()` is `@internal` and explained in the class description; `__clone()` throws for a managed entity), `EntityRepository`, `EntityQuery`; the exceptions `EntityFlushException`, `EntityRowMissingException` and `StaleEntityException` |
 | `kim\present\libdb\entity\attribute` | `AutoIncrement`, `Blob`, `CaseInsensitive`, `ColumnName`, `Counter`, `Id`, `Index`, `Json`, `Long`, `TableName`, `Text`, `Transient`, `Unique`, `UniqueIndex`, `Varchar`, `Version` |
 | `kim\present\libdb\schema` | `Column`, `ReferenceOption`, `SchemaInspector`, `Table` |
 | `kim\present\libdb\query` | `BatchInsertQuery`, `DeleteQuery`, `InsertQuery`, `InsertRow`, `QueryBuilderTrait`, `RawQuery`, `ResultRow`, `SelectQuery`, `UpdateQuery`, `UpsertQuery` |
@@ -122,7 +122,67 @@ A feature that is going away is first marked `@deprecated` in its docblock (with
 "Deprecated" in the Changelog. It keeps working for **at least one minor version** before it is removed, and the removal
 is listed as breaking. While pre-1.0 a security or data-loss fix may shorten this, and then the Changelog says why.
 
+## Upgrading libdb
+
+libdb is a library inside your plugin, so "upgrading libdb" means: change the constraint in your `composer.json`, run
+`composer update presentkim/libdb`, rebuild the phar and replace the plugin on the server. The steps, in order:
+
+1. **Read the Changelog from your version to the new one.** Search it for `Breaking:` (an incompatible change of the PHP API,
+   a data format, a default or a minimum version, listed under "Changed"), for `Deprecated` (something that still works but
+   will go) and for `Data loss:` (a fix that matters to you even if you do not upgrade for anything else). An entry
+   that says nothing about your code needs no action.
+2. **A patch version** (`0.1.2` to `0.1.3`, what a `~0.1.0` constraint gives you): only bug fixes, no format and no default
+   changes. Update, rebuild, deploy.
+3. **A minor version** (`0.1.x` to `0.2.0`, pre-1.0; a major one from 1.0 on): change the constraint
+   (`~0.1.0` to `~0.2.0`), read every `Breaking:` entry between the versions, change your code for the ones that touch what
+   you call, and fix what `@deprecated` warnings in your IDE or PHPStan point at. Test with a **copy** of the real data
+   (a SQLite file is a copy of the file, for MySQL a restored dump) before the production server runs it.
+4. **Back up first** if an entry names a data format ([What libdb writes](#what-libdb-writes-into-your-database)): a
+   `mysqldump` of the schema, or for SQLite a backup made as described in [Operating on MySQL and SQLite](mysql.md#sqlite-what-survives-what).
+5. **Check [Compatibility](compatibility.md)** for the PHP, server and database versions that the new release needs: raising
+   one is a `Breaking:` entry too.
+
+Your tables are created from **your** entity classes, so a new libdb version does not change them by itself: libdb does not
+alter an existing table on its own (`createTable()` creates a missing one and only checks the columns; `addMissingColumns()`
+and your migration steps change a table when *you* call them, see [Schema](schema.md)).
+What can differ between libdb versions is how the same tables are read and written, which is why the formats in
+[What libdb writes](#what-libdb-writes-into-your-database) are part of the contract.
+
+### Servers with different libdb versions on one database
+
+Rolling an upgrade over several servers that share one MySQL database (see [Several servers](multi-server.md)) means that for
+a while two versions of libdb write the same tables.
+
+- **Within a minor version (patch releases), this is safe.** The formats in
+  [What libdb writes](#what-libdb-writes-into-your-database) do not change in a patch release: the type mapping, the index
+  names, the collation of new tables, and the `libdb_migrations` table (`name`, `version`, `applied_at`) stay as they are, so
+  a server on `0.1.4` reads and writes what one on `0.1.3` wrote, and the other way round.
+- **Across minor versions, only if no `Breaking:` entry between them touches a persisted format.** If one does, stop
+  every server, upgrade all of them, then start them. If none does, a rolling upgrade works, but the behaviour of the
+  *code* still differs between the versions that run side by side (a fixed bug, a new default), so keep the time of mixed
+  versions short.
+- **`libdb_migrations` is compatible in both directions** as long as the contract above holds: a migration step is recorded
+  by name and version, and any libdb version reads the rows of any other, so two servers that run `migrate()` with the same
+  steps agree on what is applied. The race of two servers that start a *new* step at the same moment is described in
+  [Several servers](multi-server.md#schema-changes-and-migrate); upgrading libdb does not add to it.
+- **A change of your own entity classes is a different upgrade.** If the new plugin version adds a column, the old one
+  still running on the other server sees a table that has a column it does not know, and its `createTable()` reports it
+  as an extra column (`SchemaMismatchException`) at start-up. That is about your plugin, not libdb: stop every old server
+  first, or add the column with a [migration](schema.md#migrations) before the new plugin starts.
+
+### Rolling back
+
+- **The code:** put the previous plugin phar back (or `composer require presentkim/libdb:<old version>` and rebuild). The
+  data needs no step back within a minor version, because the formats did not change.
+- **Across a minor version,** a rollback is safe only if the data that the newer libdb wrote can be read by the older one:
+  read the `Breaking:` entries of that upgrade the other way round, and restore the backup of step 4 if one of them
+  changed a format. Changes that **your** migration steps made (a new column, a dropped table) are not undone by
+  downgrading the library.
+- Whatever you do, stop the servers that you roll back first, and do not mix a restored backup with servers that still run:
+  the rows that they wrote after the backup are lost with it.
+
 ## Next
 
+- Upgrading, and mixed versions on one database: [Upgrading libdb](#upgrading-libdb) (above)
 - Which PHP, server and database versions are tested: [Compatibility](compatibility.md)
 - What changed: [Changelog](../CHANGELOG.md)

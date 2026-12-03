@@ -95,6 +95,7 @@ final class DocsExamplesTest extends TestCase{
     }
 
     public function testAHomeIsOneRowPerOwnerAndName() : void{
+        // also what the /homes snippet of docs/getting-started.md does (findBy with orderBy)
         $repo = $this->db->entities(Home::class);
         $base = GeneratorRunner::await($repo->findOrCreate(["owner" => "u-1", "name" => "base"]));
         $mine = GeneratorRunner::await($repo->findOrCreate(["owner" => "u-1", "name" => "mine"]));

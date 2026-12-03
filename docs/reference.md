@@ -2,12 +2,24 @@
 
 # API reference
 
-Every public class, method, property, constant, attribute and config key of libdb, with its signature, summary and exceptions. It is generated from the source, so it is the exact public surface; the other pages explain how to use it. Anything not listed here is internal and may change in any release (see the stability policy in the README).
+Every public class, method, property, constant, attribute and config key of libdb, with its signature, summary and exceptions. It is generated from the source, so it is the exact public surface; the other pages explain how to use it. Anything not listed here is internal and may change in any release (see the stability policy in the README). All documentation pages: [index](README.md).
+
+## Contents
+
+- [How to use this page](#how-to-use-this-page)
+- [Config keys](#config-keys)
+- [Classes at a glance](#classes-at-a-glance) (one line each)
+- `kim\present\libdb`: [Async](#async), [Database](#database), [DatabaseClosedException](#databaseclosedexception), [DatabaseConfig](#databaseconfig), [DatabaseException](#databaseexception), [DatabaseStats](#databasestats), [DialectType](#dialecttype), [MysqlSsl](#mysqlssl), [QueryRunner](#queryrunner), [SchemaMismatchException](#schemamismatchexception), [SqlException](#sqlexception), [Transaction](#transaction)
+- `kim\present\libdb\entity`: [Entity](#entity), [EntityFlushException](#entityflushexception), [EntityQuery](#entityquery), [EntityRepository](#entityrepository), [EntityRowMissingException](#entityrowmissingexception), [StaleEntityException](#staleentityexception)
+- `kim\present\libdb\entity\attribute`: [AutoIncrement](#autoincrement), [Blob](#blob), [CaseInsensitive](#caseinsensitive), [ColumnName](#columnname), [Counter](#counter), [Id](#id), [Index](#index), [Json](#json), [Long](#long), [TableName](#tablename), [Text](#text), [Transient](#transient), [Unique](#unique), [UniqueIndex](#uniqueindex), [Varchar](#varchar), [Version](#version)
+- `kim\present\libdb\expr`: [Expression](#expression), [Op](#op), [OrderBy](#orderby)
+- `kim\present\libdb\query`: [BatchInsertQuery](#batchinsertquery), [DeleteQuery](#deletequery), [InsertQuery](#insertquery), [InsertRow](#insertrow), [QueryBuilderTrait](#querybuildertrait), [RawQuery](#rawquery), [ResultRow](#resultrow), [SelectQuery](#selectquery), [UpdateQuery](#updatequery), [UpsertQuery](#upsertquery)
+- `kim\present\libdb\schema`: [Column](#column), [ReferenceOption](#referenceoption), [SchemaInspector](#schemainspector), [Table](#table)
 
 ## How to use this page
 
 - **Start with three classes:** [Database](#database) (open it, run queries, transactions), [EntityRepository](#entityrepository) (find, save and remove entities) and [Entity](#entity) (the base class of your rows). The [Getting started](getting-started.md) page shows them in a complete plugin.
-- **Find a class** in the list under *Contents*, or in the table *Classes at a glance* (one line each). Search the page (Ctrl+F) for a method name: every method is a heading of the form `#### name(parameters): type`.
+- **Find a class** in the list under *Contents* above, or in the table *Classes at a glance* (one line each). Search the page (Ctrl+F) for a method name: every method is a heading of the form `#### name(parameters): type`.
 - **The query DSL** (`select`, `insert`, `update`, `delete`, `upsert`, `batchInsert`, `createMissing`, `raw`, ...) is listed under [Database](#database) and under [Transaction](#transaction): both share the methods of one trait, and each class shows them in full.
 - **`Throws:`** lists what the call throws, and `Generator<...>` return types are what `yield from` gives you (see [await-generator in 2 minutes](getting-started.md#await-generator-in-2-minutes)).
 - Everything here is public API. What is not listed is internal, see [Stability](stability.md).
@@ -37,16 +49,6 @@ The `database:` section of a plugin config, read by `DatabaseConfig::fromArray()
 | `mysql.ssl.key` | string | `""` | path of the client key |
 | `mysql.ssl.verify` | bool | `true` | verify the server certificate |
 | `mysql.init-commands` | list of string | `[]` | SQL run on every new connection, such as `SET time_zone = '+00:00'` |
-
-## Contents
-
-- [Config keys](#config-keys)
-- `kim\present\libdb`: [Async](#async), [Database](#database), [DatabaseClosedException](#databaseclosedexception), [DatabaseConfig](#databaseconfig), [DatabaseException](#databaseexception), [DatabaseStats](#databasestats), [DialectType](#dialecttype), [MysqlSsl](#mysqlssl), [QueryRunner](#queryrunner), [SchemaMismatchException](#schemamismatchexception), [SqlException](#sqlexception), [Transaction](#transaction)
-- `kim\present\libdb\entity`: [Entity](#entity), [EntityFlushException](#entityflushexception), [EntityQuery](#entityquery), [EntityRepository](#entityrepository), [EntityRowMissingException](#entityrowmissingexception), [StaleEntityException](#staleentityexception)
-- `kim\present\libdb\entity\attribute`: [AutoIncrement](#autoincrement), [Blob](#blob), [CaseInsensitive](#caseinsensitive), [ColumnName](#columnname), [Counter](#counter), [Id](#id), [Index](#index), [Json](#json), [Long](#long), [TableName](#tablename), [Text](#text), [Transient](#transient), [Unique](#unique), [UniqueIndex](#uniqueindex), [Varchar](#varchar), [Version](#version)
-- `kim\present\libdb\expr`: [Expression](#expression), [Op](#op), [OrderBy](#orderby)
-- `kim\present\libdb\query`: [BatchInsertQuery](#batchinsertquery), [DeleteQuery](#deletequery), [InsertQuery](#insertquery), [InsertRow](#insertrow), [QueryBuilderTrait](#querybuildertrait), [RawQuery](#rawquery), [ResultRow](#resultrow), [SelectQuery](#selectquery), [UpdateQuery](#updatequery), [UpsertQuery](#upsertquery)
-- `kim\present\libdb\schema`: [Column](#column), [ReferenceOption](#referenceoption), [SchemaInspector](#schemainspector), [Table](#table)
 
 ## Classes at a glance
 
@@ -828,6 +830,19 @@ properties: reading them and assigning to them works as before, but every change
 flush. Property names are the only API of an entity, so give your own methods any name you like. libdb keeps its
 bookkeeping outside of the object and adds no public method but the property magic and `__clone()`.
 
+The magic methods are how that works, and you never call them yourself (so the API reference does not list them
+one by one; they are tagged `@internal`). Once an entity is managed, libdb removes the persisted properties from the
+object, so PHP routes every access through them:
+- `__get()` is `$entity->name`: it returns the stored value (arrays by reference, so `$entity->tags[] = "x"` works);
+- `__set()` is `$entity->name = $value`: it checks the type, notes the change for the next flush and throws a
+  `LogicException` for the id, for a property that is not persisted, and for a detached entity;
+- `__isset()` is `isset($entity->name)`: true for a persisted property of a managed entity whose value is not null,
+  like `isset()` on a plain property;
+- `__unset()` is `unset($entity->name)`: always a `LogicException`, a persisted property cannot be removed;
+- `__clone()` (a public, final method) throws a `LogicException` for a managed entity: two objects cannot share a row.
+  Create a new entity and persist it instead.
+A property that is `#[Transient]` is an ordinary PHP property and never goes through these methods.
+
 The constructor of your class does not run when an entity is loaded from the database. Put the setup of
 transient fields into `onLoad()` instead.
 
@@ -1034,6 +1049,19 @@ Throws:
 
 - `SqlException`: if an ALTER TABLE fails
 - `SchemaMismatchException`: if a column cannot be added, or the table does not exist
+- `DatabaseClosedException`: if the database is closed
+
+#### `schemaDifferences(): Generator`
+
+Compares the type and the nullability of the columns of the table with the entity, without throwing and without
+changing anything. `createTable()` compares names only, so a property whose type or nullability changed
+passes it; this finds that kind of drift. See `SchemaInspector::differences()` for what is compared.
+
+Returns `Generator<mixed, mixed, mixed, list<array{column: string, aspect: 'type'|'nullable', expected: string, actual: string}>>`: empty if the table matches or does not exist
+
+Throws:
+
+- `SqlException`: if the query fails
 - `DatabaseClosedException`: if the database is closed
 
 #### `findById(int|string $id, bool $fresh = false): Generator`
@@ -2710,6 +2738,24 @@ Column names are compared case-insensitively, as MySQL does.
 Returns the names of the columns that the table has in the database, in table order. Empty if it does not exist.
 
 Returns `Generator<mixed, mixed, mixed, list<string>>`
+
+Throws:
+
+- `SqlException`: if the database rejects the query
+- `DatabaseClosedException`: if the database is closed
+
+#### `static differences(QueryRunner $runner, Table $table): Generator`
+
+Compares the type and the nullability of the columns that exist in the database and in the definition. It does not
+throw and changes nothing: the start-up check of `create()` and `check()` still compares names only,
+so that a table that worked before keeps working. Call this to find out about drift that the check cannot see.
+
+Types are compared by their base name (`VARCHAR(32)` against `VARCHAR`, so a different length is not reported)
+and `INT` against `BIGINT` is. Primary key columns are not compared for nullability. A table that does not exist,
+and columns that only one side has, give nothing here (see `check()`). On MariaDB a `JSON` column is
+`LONGTEXT` and counts as equal.
+
+Returns `Generator<mixed, mixed, mixed, list<array{column: string, aspect: 'type'|'nullable', expected: string, actual: string}>>`: the column name as defined in code, what differs, and what the code and the database have (a base type name in upper case such as `VARCHAR`, or `NULL` / `NOT NULL`)
 
 Throws:
 

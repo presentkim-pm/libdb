@@ -17,7 +17,7 @@
   <p align="center">
     Async SQL for PocketMine-MP 5: write the class of a row and libdb does the rest, with a typed query DSL and raw SQL for special cases, on SQLite and MySQL
 
-[Packagist][packagist-url] · [Documentation](docs/getting-started.md) · [Changelog](CHANGELOG.md) · [Report a bug][issues-url] · [Request a feature][issues-url]
+[Packagist][packagist-url] · [Documentation](docs/README.md) · [Getting started](docs/getting-started.md) · [Changelog](CHANGELOG.md) · [Report a bug][issues-url] · [Request a feature][issues-url]
 
   </p>
 </div>
@@ -64,9 +64,9 @@ back as [await-generator][await-generator-url] generators, so the server thread 
 | Requirement | Version |
 |-------------|---------|
 | PHP | **8.4 or newer**, with `sqlite3` and/or `mysqli` for the database you use |
-| Server | [axolotl-pm/PocketMine-MP][axolotl-url] 5.51 or newer (**tested**), with `pmmpthread`. Stock `pocketmine/pocketmine-mp` 5.x is **not tested**: `composer.json` allows it (`^5.0`), but no CI job runs on it, and it may ship an older PHP than 8.4. Test on your server first, see [Compatibility](docs/compatibility.md) |
+| Server | [axolotl-pm/PocketMine-MP][axolotl-url] 5.51 or newer, with `pmmpthread` (CI runs a real 5.51.3 server and the unit tests on 5.51.2). Stock `pocketmine/pocketmine-mp` 5.x is **not tested**: `composer.json` allows it (`^5.0`), but no CI job runs on it, and it may ship an older PHP than 8.4. Test on your server first, see [Compatibility](docs/compatibility.md) |
 | Library | [`sof3/await-generator`](https://packagist.org/packages/sof3/await-generator) 3.6.1 or newer (Composer installs it) |
-| Database | SQLite 3.24 or newer, or MySQL 8.0 or newer (CI runs 8.0, 8.4 and 9.7). MariaDB is expected to work, not tested. See [Compatibility](docs/compatibility.md) |
+| Database | SQLite 3.24 or newer, or MySQL 8.0 or newer (CI runs 8.0, 8.4 and 9.7). MariaDB is expected to work but is not in CI. See [Compatibility](docs/compatibility.md) |
 
 > [!IMPORTANT]
 > libdb needs PHP 8.4, so **your server must run PHP 8.4**. Many hosts still ship PHP 8.2 or 8.3 with PocketMine-MP 5.
@@ -103,15 +103,18 @@ own (for example with [humbug/php-scoper](https://github.com/humbug/php-scoper))
 versions do not clash. Do not shade `pocketmine\*`, `pmmp\thread\*` or the PHP extensions. Entities are classes of your
 plugin, so they are shaded with it. The concrete steps are in
 [Getting started, section 6](docs/getting-started.md#6-run-it-on-a-server): a `build.php` that makes the phar, a
-php-scoper config and the commands, and how to install the DevTools plugin if you want to load a plugin folder.
+php-scoper config and the commands. (If your development machine has PHP below 8.4 and the server has 8.4, add
+`--ignore-platform-req=php` to `composer`, see [Step 0](docs/getting-started.md#step-0-require-libdb-before-and-after-the-first-release).)
 
 -----
 
 ## 🚀 Quick start
 
 A plugin that gives every joining player 10 coins and remembers them (a demo: a real plugin would give coins for something
-the player did). Its complete source is in
-[`tests/docs/quickstart`](https://github.com/presentkim-pm/libdb/tree/main/tests/docs/quickstart) on GitHub, where PHPStan analyses it on every build; every file is shown below as it is.
+the player did). Every file is shown below whole, so you can copy them: you do not need to open the repository.
+(Build steps: after `composer require`, pack the folder into a phar as in
+[Getting started, section 6](docs/getting-started.md#6-run-it-on-a-server). In a hurry? Its
+[fast path](docs/getting-started.md#fast-path-from-nothing-to-a-running-plugin) is a checklist of eight steps.)
 
 `plugin.yml`:
 
@@ -183,6 +186,8 @@ final class Main extends PluginBase implements Listener{
     private Database $db;
 
     protected function onEnable() : void{
+        // PocketMine does not load the vendor/ folder of a plugin: this line makes libdb and await-generator visible
+        require_once $this->getFile() . "vendor/autoload.php";
         $this->saveDefaultConfig();
         $this->db = Database::create($this, $this->getConfig()->get("database"));
         Await::f2c(function() : Generator{
@@ -212,6 +217,10 @@ final class Main extends PluginBase implements Listener{
 }
 ```
 
+The `require_once` line in `onEnable()` is needed in **every** build: PocketMine does not load the `vendor/` folder of a
+plugin, so without it the server stops at the first use of libdb with `Class "kim\present\libdb\Database" not found`.
+Keep it in the shaded release build too.
+
 `yield from` and `Await::f2c()` come from await-generator: a function that waits for the database is a generator, and
 [the primer](docs/getting-started.md#await-generator-in-2-minutes) explains them in two minutes. Join, then restart the
 server: the coins are still there, in `plugin_data/Quickstart/data.sqlite`.
@@ -223,6 +232,9 @@ no message. A player who joins while `createTable()` is still running is safe: l
 -----
 
 ## 📚 Documentation
+
+New here? Read [Getting started](docs/getting-started.md). The [documentation index](docs/README.md) says which page is
+for whom (new plugin, moving from libasynql, running a server) and in which order to read them.
 
 | Page | What is in it |
 |------|---------------|
@@ -241,6 +253,7 @@ no message. A player who joins while `createTable()` is still running is safe: l
 | [Performance](docs/performance.md) | Measured numbers, sizing the pool, batches, memory |
 | [API reference](docs/reference.md) | Every public class, method and attribute with its `@throws`, generated from the docblocks |
 | [Stability](docs/stability.md) | What is public API, the data formats libdb writes, deprecation |
+| [Upgrading libdb](docs/stability.md#upgrading-libdb) | Upgrading between minors, reading the Changelog, mixed versions on one database, rollback |
 | [Compatibility](docs/compatibility.md) | Supported PHP, SQLite, MySQL and MariaDB versions, what CI tests |
 | [Glossary](docs/glossary.md) | Tick, flush, batch, managed, detached, identity map, WAL, ... |
 
@@ -269,6 +282,8 @@ full call mapping, what is different, and a checklist.
 -----
 
 ## 🧪 Development
+
+For contributors only: you do not need any of this to use libdb.
 
 ```sh
 composer install --ignore-platform-req='ext-*'

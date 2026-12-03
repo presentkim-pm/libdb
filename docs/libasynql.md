@@ -28,8 +28,8 @@ The quickest way over is to keep your SQL: load your query files with `loadQueri
 
 ## A worked example: homes, before and after
 
-A plugin with `/sethome` and `/home` on libasynql. The files below are the whole "after": they live in
-[`tests/docs/migrated`](https://github.com/presentkim-pm/libdb/tree/main/tests/docs/migrated) on GitHub and are analysed and run by the tests, so the code is known to work.
+A plugin with `/sethome` and `/home` on libasynql. The files below are the whole "after", shown as they are, and the tests of the repository analyse and run them, so the
+code is known to work (contributors: they are in `tests/docs/migrated`).
 
 **Before** (libasynql, callbacks). The `config.yml` has the `database:` section, and the SQL file is the one below.
 

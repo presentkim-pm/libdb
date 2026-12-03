@@ -15,6 +15,8 @@ final class Main extends PluginBase implements Listener{
     private Database $db;
 
     protected function onEnable() : void{
+        // PocketMine does not load the vendor/ folder of a plugin: this line makes libdb and await-generator visible
+        require_once $this->getFile() . "vendor/autoload.php";
         $this->saveDefaultConfig();
         $this->db = Database::create($this, $this->getConfig()->get("database"));
         Await::f2c(function() : Generator{

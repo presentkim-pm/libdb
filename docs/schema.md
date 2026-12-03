@@ -32,6 +32,37 @@ Changes of that kind need a migration (below).
 
 The names are read from `PRAGMA table_info` on SQLite and `information_schema.COLUMNS` of the current schema on MySQL.
 
+### Finding drift of types and nullability: `differences()`
+
+Because the check above is names-only, a changed type or nullability is silent. To **detect** it without changing what
+the check throws, ask for the differences yourself. It never throws for a difference and never changes the table, so
+you can run it at start-up and log the result:
+
+```php
+foreach(yield from $db->entities(User::class)->schemaDifferences() as $d){
+    $this->getLogger()->warning("Table drift: " . $d["column"] . " " . $d["aspect"] . ": code says " . $d["expected"] . ", database has " . $d["actual"]);
+}
+// for a Table object of the DSL:
+$differences = yield from \kim\present\libdb\schema\SchemaInspector::differences($db, $users);
+```
+
+It returns a list (empty when everything matches or the table does not exist) of
+`array{column: string, aspect: "type"|"nullable", expected: string, actual: string}`:
+
+| `aspect` | `expected` / `actual` | Compared how |
+|----------|-----------------------|--------------|
+| `type` | the base type name in upper case: `INT`, `BIGINT`, `VARCHAR`, `TEXT`, `JSON`, `TINYINT`, `DOUBLE`... on MySQL; `INTEGER`, `TEXT`, `REAL`, `BLOB` on SQLite | By the **base name**: `VARCHAR(32)` and `VARCHAR(64)` are the same, `INT` and `BIGINT` are not. Read from `information_schema.COLUMNS.DATA_TYPE` (MySQL) and `PRAGMA table_info` (SQLite) |
+| `nullable` | `NULL` or `NOT NULL` | `IS_NULLABLE` (MySQL) and `notnull` (SQLite). Primary key columns are skipped (SQLite does not report them as `NOT NULL`) |
+
+What it still does **not** see: the length of a `VARCHAR`, default values, unique or primary keys, foreign keys,
+collation and indexes (see below), and columns that exist on one side only (those are the job of the name check). On
+MariaDB a `JSON` column is `LONGTEXT`, which counts as equal. SQLite types are free text, so a table created by hand
+with other type names (`INT` instead of `INTEGER`) is reported too.
+
+The method is a separate call on purpose: making `createTable()` throw for a type difference would stop plugins whose
+tables worked until now. A report is a warning; fix it with a [migration](#migrations).
+Tests: `SchemaInspectorTest` (SQLite, and the `mysql` job on every MySQL).
+
 ### Indexes on an existing table
 
 - **SQLite:** the index statements are `CREATE INDEX IF NOT EXISTS`, and they run every time. An `#[Index]` that you add
@@ -72,7 +103,7 @@ Dropping or renaming a column needs a migration step (recipes below). Until you 
 ## Changes that the check cannot see
 
 `SchemaMismatchException` is about **names only**. Everything else you change in a class is invisible to it: the type of
-a property, whether it may be `null`, its default, `#[Unique]`, collation and indexes. The start-up check passes, and
+a property and whether it may be `null` (both visible to [`differences()`](#finding-drift-of-types-and-nullability-differences), which only reports), its default, `#[Unique]`, collation and indexes. The start-up check passes, and
 the difference shows up later, as a failed query or as a constraint that is not there. Each of these needs a
 [migration](#migrations) step. Run `migrate()` **before** `createTable()`, so that the check verifies the final layout.
 

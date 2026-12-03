@@ -61,19 +61,21 @@ final class ReferenceBuilder{
         $out .= "# API reference\n\n";
         $out .= "Every public class, method, property, constant, attribute and config key of libdb, with its signature, summary and exceptions. "
             . "It is generated from the source, so it is the exact public surface; the other pages explain how to use it. "
-            . "Anything not listed here is internal and may change in any release (see the stability policy in the README).\n\n";
+            . "Anything not listed here is internal and may change in any release (see the stability policy in the README). "
+            . "All documentation pages: [index](README.md).\n\n";
 
         $this->classes = $classes;
-        $out .= $this->howToUse();
-        $out .= $this->configSection();
 
         $byNamespace = [];
         foreach($classes as $class){
             $byNamespace[$class->getNamespaceName()][] = $class;
         }
         ksort($byNamespace);
+        // the table of contents comes first, so that a reader who lands on the page sees where everything is
         $out .= "## Contents\n\n";
+        $out .= "- [How to use this page](#how-to-use-this-page)\n";
         $out .= "- [Config keys](#config-keys)\n";
+        $out .= "- [Classes at a glance](#classes-at-a-glance) (one line each)\n";
         foreach($byNamespace as $namespace => $list){
             $out .= "- `" . $namespace . "`: " . implode(", ", array_map(
                 fn(ReflectionClass $c) : string => "[" . $c->getShortName() . "](#" . $this->anchor($c->getName()) . ")",
@@ -81,6 +83,8 @@ final class ReferenceBuilder{
             )) . "\n";
         }
         $out .= "\n";
+        $out .= $this->howToUse();
+        $out .= $this->configSection();
         $out .= $this->classIndex($byNamespace);
         foreach($byNamespace as $namespace => $list){
             $out .= "## Namespace `" . $namespace . "`\n\n";
@@ -100,7 +104,7 @@ final class ReferenceBuilder{
         $out .= "- **Start with three classes:** [Database](#database) (open it, run queries, transactions), "
             . "[EntityRepository](#entityrepository) (find, save and remove entities) and [Entity](#entity) (the base class of your rows). "
             . "The [Getting started](getting-started.md) page shows them in a complete plugin.\n";
-        $out .= "- **Find a class** in the list under *Contents*, or in the table *Classes at a glance* (one line each). "
+        $out .= "- **Find a class** in the list under *Contents* above, or in the table *Classes at a glance* (one line each). "
             . "Search the page (Ctrl+F) for a method name: every method is a heading of the form `#### name(parameters): type`.\n";
         $out .= "- **The query DSL** (`select`, `insert`, `update`, `delete`, `upsert`, `batchInsert`, `createMissing`, `raw`, ...) "
             . "is listed under [Database](#database) and under [Transaction](#transaction): both share the methods of one trait, "

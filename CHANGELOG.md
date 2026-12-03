@@ -66,8 +66,22 @@ Queries and schema
   `migrate()` runs numbered migration steps once.
 - Text columns are case-sensitive on both databases (MySQL `utf8mb4_bin`). `Column::caseInsensitive()` and
   `#[CaseInsensitive]` change that per column.
+- `SchemaInspector::differences()` and `EntityRepository::schemaDifferences()` report differences in column type and
+  nullability between the database and the definition (MySQL `information_schema`, SQLite `PRAGMA table_info`). They only
+  report: `createTable()` still compares names only and never throws for them
+  ([Schema](docs/schema.md#finding-drift-of-types-and-nullability-differences)).
 
 Documentation
+- Multi-server guarantees are backed by `tests/MultiServerTest.php` (two `Database` instances on one MySQL in the
+  `mysql` CI group: `#[Version]`, `#[Counter]`, `invalidate`/`fresh`, `findOrCreate` with a unique index, transaction
+  finders), and [Several servers](docs/multi-server.md#what-the-tests-prove-and-what-they-do-not) says what that does and
+  does not prove.
+- CI inputs are pinned (PocketMine PHP binary `php-build-524`, Axolotl-PM 5.51.3, php-scoper 0.18.20) and a weekly
+  "Latest inputs" job (not blocking) runs the floating versions; the real-server job also runs PHP 8.5, and the MySQL job
+  PHP 8.5 on MySQL 8.4. [Compatibility](docs/compatibility.md#exact-versions-that-ci-runs) names the exact versions, says
+  that stock PocketMine-MP is allowed by `composer.json` but untested, and limits "Tested" to what CI runs.
+- [Performance](docs/performance.md#on-a-busy-server): the real-server run now also measures a server with a 40 ms busy
+  task in every tick, with opcache on, and a note on the cost of network latency to MySQL.
 - Install instructions for before the first tag (`dev-main` from Packagist) and after it (`~0.1.0`), how to get
   PHP 8.4 for PocketMine-MP and what a plugin prints on an older PHP, a `build.php` that makes a plugin phar, php-scoper
   settings for a shaded release, and how to install the DevTools plugin
@@ -88,6 +102,16 @@ Documentation
   one table of [error codes](docs/errors.md#error-codes-at-a-glance), the recipe for an outcome-unknown write, the
   [worst-case shutdown time](docs/errors.md#how-long-can-shutdown-take) and a worked libasynql
   [before/after plugin](docs/libasynql.md#a-worked-example-homes-before-and-after).
+- A [documentation index](docs/README.md) (which page for whom, in which order), a fast-path checklist and a table of
+  contents in [Getting started](docs/getting-started.md), a table of contents at the top of the API reference, and
+  [Upgrading libdb](docs/stability.md#upgrading-libdb): reading the `Breaking:` entries, mixed versions on one database
+  and rollback.
+- [Where errors show up](docs/errors.md#where-a-bad-config-or-connection-shows-up): a bad config is thrown by
+  `Database::create()`, a wrong password or an unreachable MySQL host by the first query, and what `onDisable` does with
+  the exceptions of `close()`. The composer flag for a development PHP below 8.4 (`--ignore-platform-req=php`).
+- The example plugin of Getting started has no demo code (`/coins add` and `/homes` are gone, `/homes` is a short snippet),
+  and the README quick start loads `vendor/autoload.php` like every build must. The property magic of `Entity` is
+  explained in its class description.
 
 Running and operating
 - SQLite and MySQL on worker threads, with an await-generator API. `Database::async($generator)->then($ok, $err)` for

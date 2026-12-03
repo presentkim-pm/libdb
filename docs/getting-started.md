@@ -5,20 +5,51 @@ will load data on join, save it on quit, handle errors and close the database on
 `await-generator`, which libdb uses for every query.
 
 This page uses one example plugin, "CoinsHomes", everywhere in the docs. Every file is shown whole on this page, so you
-do not need the repository. (The same files are in
-[`tests/docs/coinshomes`](https://github.com/presentkim-pm/libdb/tree/main/tests/docs/coinshomes) on GitHub, where
-PHPStan analyses them and the tests run them on every build, so the code compiles as shown.)
-If you want something smaller first, try the [quick start in the README](../README.md#-quick-start): one entity and one listener.
-Words that you may not know (*tick*, *flush*, *batch*, *managed*, *identity map*) are explained in the
-[Glossary](glossary.md).
+do not need the repository: copy the files from here. If you want something smaller first, try the
+[quick start in the README](../README.md#-quick-start): one entity and one listener. Words that you may not know (*tick*,
+*flush*, *batch*, *managed*, *identity map*) are explained in the [Glossary](glossary.md). All pages are listed in the
+[documentation index](README.md).
 
-**What to keep and what is only here to show something.** The plugin to keep is: the coins of a player (loaded on join,
-saved on quit) and the commands `/coins` (show), `/sethome`, `/home` and `/delhome`. Two things are extras:
+## Contents
 
-- **`/coins add <amount>` is a demo.** It lets any player give himself coins, so that you can watch a change being saved.
-  Delete it before you publish (the file marks the place with `DEMO ONLY, REMOVE BEFORE YOU PUBLISH`).
-- **`/homes` (list your homes) is an extra command** that shows how to read many rows with `findBy()`. Keep it if you want
-  it, or remove the command, its `case`, `listHomes()` and its entry in `plugin.yml`.
+- [Fast path: from nothing to a running plugin](#fast-path-from-nothing-to-a-running-plugin)
+- [Before you start](#before-you-start) and [Getting PHP 8.4](#getting-php-84)
+- [await-generator in 2 minutes](#await-generator-in-2-minutes)
+- [1. The files](#1-the-files), [2. The entities](#2-the-entities), [3. Main.php: the whole file](#3-mainphp-the-whole-file)
+- [4. What the parts do](#4-what-the-parts-do), including [where errors show up](#where-errors-show-up)
+- [5. Three common mistakes](#5-three-common-mistakes)
+- [6. Run it on a server](#6-run-it-on-a-server): [Step 0: require libdb](#step-0-require-libdb-before-and-after-the-first-release),
+  [A. A quick test phar](#a-a-quick-test-on-your-own-server-no-shading), [Try it](#try-it),
+  then the optional parts: [B. A release (shaded phar)](#b-a-release-shaded-phar) and
+  [DevTools](#optional-load-a-plugin-folder-with-the-devtools-plugin)
+- [What to remember](#what-to-remember), [Next](#next) and [For contributors](#for-contributors)
+
+## Fast path: from nothing to a running plugin
+
+If you only want to see CoinsHomes run, do these eight steps. Every step says where the details are; read them only when
+a step does not work.
+
+1. **Get PHP 8.4 for the server.** Run the PHP that starts your server with `-v`; it must print 8.4 or newer
+   ([Getting PHP 8.4](#getting-php-84)). Your development machine needs PHP and
+   [Composer](https://getcomposer.org/) too, but its PHP version does not matter much (see step 3).
+2. **Create the plugin folder `CoinsHomes/`** and put in it the files of [section 1](#1-the-files),
+   [section 2](#2-the-entities) and [section 3](#3-mainphp-the-whole-file) (`plugin.yml`, `resources/config.yml` and the
+   three PHP files in `src/coinshomes/`), and the `composer.json` of [Step 0](#step-0-require-libdb-before-and-after-the-first-release).
+3. **Install the libraries:** in the folder `CoinsHomes/` run `composer install --no-dev`. If it says that libdb
+   `requires php ^8.4`, your *development* PHP is older than the server's: add `--ignore-platform-req=php`
+   ([Step 0](#step-0-require-libdb-before-and-after-the-first-release)).
+4. **Save `build.php`** from [A. A quick test](#a-a-quick-test-on-your-own-server-no-shading) next to the folder
+   `CoinsHomes/` (not inside it).
+5. **Build the phar:** `php -d phar.readonly=0 build.php CoinsHomes CoinsHomes.phar`. It prints a line ending in
+   `included: yes`.
+6. **Drop `CoinsHomes.phar` into the `plugins/` folder** of the server and start the server.
+7. **Check the log** for `Enabling CoinsHomes`, and no `ERROR` or `Class ... not found` after it ([Try it](#try-it)).
+8. **Play:** join, run `/sethome base` and `/home base`, stop the server (`stop`) and start it again: the home is still
+   there. `/coins` shows `Coins: 0`: this plugin has no way to earn coins, your own game logic does that
+   ([Changing the coins](#snippets-that-are-not-in-the-plugin)).
+
+The plugin that you build is the one to keep: its code has no demo parts to remove. The shading for a release (B) and the
+DevTools plugin are explained **after** you have it running.
 
 ## Before you start
 
@@ -128,9 +159,9 @@ api: 5.0.0
 main: coinshomes\Main
 commands:
   coins:
-    description: Show your coins (the add form is a demo, remove it before you publish)
+    description: Show your coins
     permission: coinshomes.use
-    usage: /coins [add <amount>]
+    usage: /coins
   sethome:
     description: Save your position as a home
     permission: coinshomes.use
@@ -139,10 +170,6 @@ commands:
     description: Teleport to a home
     permission: coinshomes.use
     usage: /home [name]
-  homes:
-    description: List your homes
-    permission: coinshomes.use
-    usage: /homes
   delhome:
     description: Delete a home
     permission: coinshomes.use
@@ -254,15 +281,10 @@ its namespace.
 
 ## 3. Main.php: the whole file
 
-> [!WARNING]
-> **Remove the `/coins add` branch before you publish this plugin.** It is a demo: it lets any player give himself coins.
-> The comment `DEMO ONLY, REMOVE BEFORE YOU PUBLISH` in the file marks the `if` to delete, and `plugin.yml` shows the
-> `add` form in the usage line of `/coins`. `/homes` is an optional extra (see the top of the page). Everything else on
-> this page is meant to be kept.
-
-This is the complete `src/coinshomes/Main.php`, with every `use` line, ready to copy. The parts are explained below it.
-The namespaces to remember: the database, the config and `DatabaseException` are in `kim\present\libdb`, entities and
-`EntityFlushException` in `kim\present\libdb\entity`.
+Nothing in this file is a demo: it is the plugin to keep, and a release needs no cleaning up. This is the complete
+`src/coinshomes/Main.php`, with every `use` line, ready to copy. The parts are explained below it.
+The namespaces to remember: the database, the config and `DatabaseException` are in `kim\present\libdb`, entities in
+`kim\present\libdb\entity`.
 
 ```php
 <?php
@@ -276,7 +298,6 @@ use InvalidArgumentException;
 use kim\present\libdb\Database;
 use kim\present\libdb\DatabaseClosedException;
 use kim\present\libdb\DatabaseException;
-use kim\present\libdb\entity\EntityFlushException;
 use LogicException;
 use pocketmine\command\Command;
 use pocketmine\command\CommandSender;
@@ -330,7 +351,8 @@ final class Main extends PluginBase implements Listener{
         try{
             // writes the unsaved changes of the players who are still online too, then blocks until they are written
             $this->db->close();
-        }catch(EntityFlushException $e){
+        }catch(DatabaseException $e){
+            // an EntityFlushException names the entities that were not saved; the database is closed anyway
             $this->getLogger()->error("Not everything was saved: " . $e->getMessage());
         }
     }
@@ -398,12 +420,6 @@ final class Main extends PluginBase implements Listener{
                     $sender->sendMessage("Your data is still loading, try again in a moment");
                     return true;
                 }
-                // DEMO ONLY, REMOVE BEFORE YOU PUBLISH: this branch lets any player give himself coins. Delete the whole
-                // "if" below (and the "add" part of the command in plugin.yml); a real plugin changes coins from its
-                // own game logic
-                if(($args[0] ?? "") === "add" && isset($args[1]) && ctype_digit($args[1])){
-                    $data->coins += (int) $args[1]; // written at the end of the tick
-                }
                 $sender->sendMessage("Coins: " . $data->coins);
                 return true;
             case "sethome":
@@ -411,9 +427,6 @@ final class Main extends PluginBase implements Listener{
                 return true;
             case "home":
                 $this->goHome($sender, $args[0] ?? "home");
-                return true;
-            case "homes":
-                $this->listHomes($sender);
                 return true;
             case "delhome":
                 $this->deleteHome($sender, $args[0] ?? "home");
@@ -480,21 +493,6 @@ final class Main extends PluginBase implements Listener{
             $player->sendMessage($deleted > 0 ? "Home " . $name . " deleted" : "No home called " . $name);
         });
     }
-
-    private function listHomes(Player $player) : void{
-        $uuid = $player->getUniqueId()->toString();
-        Await::f2c(function() use ($player, $uuid) : Generator{
-            try{
-                $homes = yield from $this->db->entities(Home::class)->findBy(["owner" => $uuid], orderBy: ["name" => "ASC"]);
-            }catch(DatabaseException $e){
-                $this->getLogger()->error($e->getMessage());
-                $player->sendMessage("Could not read your homes");
-                return;
-            }
-            $names = array_map(static fn(Home $home) : string => $home->name, $homes);
-            $player->sendMessage($names === [] ? "You have no homes" : "Homes: " . implode(", ", $names));
-        });
-    }
 }
 ```
 
@@ -506,11 +504,13 @@ final class Main extends PluginBase implements Listener{
   or wrong key throws `InvalidArgumentException` with the name of the key, so catch it, log it and disable the plugin.
   The message is plain: for example `database section is missing or is not a map of settings` when you passed the whole
   config, or `mysql.password is a number, put it in quotes so that YAML keeps it as written (password: "1234")`.
+  `create()` checks only the *shape* of the config. It does not connect, so a wrong host or password is **not** reported
+  here: see [Where errors show up](#where-errors-show-up).
 - `createTable()` is asynchronous. It creates the table if it does not exist and checks an existing one
   ([Schema](schema.md)). You start it in `onEnable` and **do not have to wait for it**: finders and writes of that
   entity class wait for its `createTable()` on their own, so a player who joins while the table is still being created
   just waits a few milliseconds. The `try` / `catch` around it is only there to find out that it failed (a wrong
-  password, a table that does not match the class), and then the plugin disables itself.
+  password, a host that cannot be reached, a table that does not match the class), and then the plugin disables itself.
 - In `onDisable`, `$this->db` is not set when the config was rejected, so check it first.
 - `config.yml` has keys that you do not need to touch. `worker-limit` (MySQL connections), `queue-limit` and `debug-log`
   are tuning knobs with good defaults, and this tutorial leaves them out; [Configuration](configuration.md) says when to
@@ -520,9 +520,41 @@ final class Main extends PluginBase implements Listener{
   online**, waits for running queries and closes the connections. So the shutdown needs no extra save loop; the quit
   handler below is only about freeing memory and about not losing data while the server keeps running.
   **`close()` blocks the server thread** until that is done, with no time limit of its own (the MySQL `read-timeout`
-  and `connect-timeout` bound each statement, see [the worst case](errors.md#how-long-can-shutdown-take)). It throws
-  `EntityFlushException` when something could not be saved, and the database is closed anyway. Log it and carry on, as
-  the example does. Use `DatabaseException` if you want one `catch` for everything, see [Errors](errors.md).
+  and `connect-timeout` bound each statement, see [the worst case](errors.md#how-long-can-shutdown-take)). What `onDisable`
+  should do about its exceptions is in [Where errors show up](#where-errors-show-up).
+
+### Where errors show up
+
+| What is wrong | Where you see it | What the log shows |
+|---------------|------------------|--------------------|
+| The config section is not valid: a missing `schema`, an empty host, a port out of range, a numeric password written bare, the whole config passed instead of `database:` | at once, as an `InvalidArgumentException` from `Database::create()` | your own `catch` line: `Bad database config: mysql.password is a number, ...` |
+| A key that libdb does not know (a typo such as `usernme`) | `create()` works and logs a warning | `libdb: unknown key "mysql.usernme" in the database config is ignored, check the spelling` |
+| **Wrong password**, unknown schema, an account without the right to connect from this host | **not** in `create()`. The worker thread connects when it gets its first query, so the first query fails: here the `createTable()` of `onEnable` | `Cannot create the tables: Failed to connect to MySQL: Access denied for user 'libdb'@'10.0.0.5' (using password: YES)`. The message of the server follows `Failed to connect to MySQL:`; the error code of the `SqlException` is the MySQL one (1045, 1044, 1049) |
+| **Host that cannot be reached** (down, wrong name or port, firewall) | the same: the first query, not `create()`. A refused connection fails at once; a firewall that drops packets fails after `connect-timeout` (5 seconds by default) | the same line with the reason of the system, for example `Failed to connect to MySQL: Connection refused`. The error code is 2002 or 2003 and the exception is *transient*: [Errors](errors.md#error-codes-at-a-glance) |
+| A table that does not match the entity class | `createTable()` | `SchemaMismatchException`, a `DatabaseException`: [Schema](schema.md) |
+| SQLite: a file that cannot be opened (for example a folder that is not writable) | the first query, as a `SqlException` | `Cannot create the tables: Failed to open SQLite database "...": ...` with the reason of SQLite |
+
+The connection is opened by the worker thread, **not** by `create()`, and each query of a failed connection fails again
+with the same message until the database is reachable: libdb does not give up, it tries again with the next query. The
+`catch` around `createTable()` in the example turns the first such failure into a log line and disables the plugin, so a
+server that cannot reach MySQL does not run half-way. In a plugin that should keep running without its database, log
+the error and leave the plugin enabled: later queries try the connection again. A failure that nobody awaits, such as the
+flush of new rows at the end of a tick, goes to `onError()` and to the log, so a misconfigured server is not silent. A message often ends with
+`[SQL: ...]`, the beginning of the statement that was running when the connection failed.
+
+**What `onDisable` should do.** Call `$this->db->close()` once, inside a `try`, and catch `DatabaseException`, as the
+example does:
+
+- `close()` throws `EntityFlushException` when something could not be saved (a rejected row, a database that went away
+  while the server stops). The message names the entities, and the database is closed anyway: log it and carry on.
+  There is nothing to retry, the server is stopping.
+- `close()` itself never throws `DatabaseClosedException`: a second `close()` does nothing. That exception is what
+  every *other* call throws once the database is closed: a command or a quit handler that runs while the server stops,
+  or a transaction that was still waiting for a connection. It is a `DatabaseException` too, so the same `catch` is
+  enough, and the handlers of the example catch it where it can happen (`onQuit`).
+- The flush inside `close()` rethrows the failure that stopped it, so in principle it can be another subclass of
+  `DatabaseException`. One `catch (DatabaseException $e)` covers all of them, see [Errors](errors.md#shutdown).
+- Do not let anything else in `onDisable` depend on `close()` succeeding: put the log line first, then the rest.
 
 **Load on join, save on quit** (`onJoin`, `onQuit`)
 
@@ -553,26 +585,25 @@ final class Main extends PluginBase implements Listener{
 A command answers at once, it cannot wait for the database. `/coins` is used all the time, so the row of every online
 player is **kept in memory**: loaded on join, kept in the `$players` map (the loaded entity *is* the cache, thanks to the
 [identity map](glossary.md)), and read without a query. A home is used rarely (a few times per session),
-so `/home`, `/homes` and `/sethome` simply **query** each time, and answer when the database does. You could cache homes
+so `/home`, `/sethome` and `/delhome` simply **query** each time, and answer when the database does. You could cache homes
 too, but then you have to keep the cache right when a home is added or removed; for rare data a query is simpler.
 A command that runs before the coins are loaded says "still loading, try again in a moment". That lasts as long as one
 query takes (milliseconds on SQLite, a network round trip on MySQL), so a player who types the command by hand will
 almost never see it; if you want to be sure, send the message from your own code a moment after the row is loaded.
 
-**Commands and homes** (`onCommand`, `setHome`, `goHome`, `listHomes`)
+**Commands and homes** (`onCommand`, `setHome`, `goHome`, `deleteHome`)
 
-- `$data->coins += (int) $args[1];` is the whole "update". Assigning to a property of a stored entity marks it
+- `$data->coins += 5;` is the whole "update". Assigning to a property of a stored entity marks it
   changed. libdb sends one `UPDATE` with the changed columns at the end of the tick, together with every other change
-  of that tick. (`/coins add` is a demo, so that you can see a change: **remove it before you publish the plugin**, see the warning at
-  the top of this section. A real plugin changes coins from its own game logic.)
+  of that tick. The plugin has no command that changes the coins: your own game logic does, see
+  [the snippets below](#snippets-that-are-not-in-the-plugin).
 - A home is found or created by `["owner" => $uuid, "name" => $name]`. Assigning the position afterwards works for a
   found row and for a new, queued row alike. The world is stored by its **folder name** (`getFolderName()`), and
   `getWorldByName()` of PocketMine looks a world up by the same folder name, so the two match: that is not a bug.
 - `setHome` ends with `yield from ...->save($home)` and sends "Home saved" only after it. Without the `save()` the
   message would come first and the INSERT would follow at the end of the tick, so a crash in between would lose a
   home the player was told about. Use this for anything the player must be able to rely on; for a change that does not
-  matter if the last second is lost (the coins of `/coins add`), leave it to the end-of-tick batch.
-- `findBy(["owner" => $uuid], orderBy: ["name" => "ASC"])` lists the homes.
+  matter if the last second is lost (a coin reward), leave it to the end-of-tick batch.
 - `/delhome` is `deleteBy(["owner" => $uuid, "name" => $name])`: it deletes the rows that match, waits until the
   database has done it and returns how many there were, so `0` means "no such home". To delete an object that you
   already hold, use `yield from $repo->remove($home)`. A home that was loaded and is deleted by `deleteBy()` is
@@ -580,6 +611,43 @@ almost never see it; if you want to be sure, send the message from your own code
 - `onCommand()` is called by PocketMine for every command that `plugin.yml` declares under `commands:`. Return `true`
   when you handled it (a `false` makes PocketMine print the `usage:` text). A command that is not in `plugin.yml` is
   never delivered to it.
+
+### Snippets that are not in the plugin
+
+Two things that the plugin leaves out, so that it is ready to publish as it is. Both are short and not tested like
+the files above; they use the names of the plugin.
+
+*Changing the coins.* Do it from your own game code, on the row that `onJoin` loaded into `$players`:
+
+```php
+$data = $this->players[$player->getUniqueId()->toString()] ?? null;
+if($data !== null){
+    $data->coins += 5; // libdb sends the UPDATE at the end of the tick
+}
+```
+
+For a quick test, put `$data->coins += 5;` in `onJoin` after `$this->players[$uuid] = $data;`, join twice and watch
+`/coins` count up. Remove it again afterwards.
+
+*Listing the homes* (a `/homes` command: add it to `plugin.yml` and as a `case "homes":` that calls this method).
+`findBy()` reads many rows and `orderBy:` sorts them:
+
+```php
+private function listHomes(Player $player) : void{
+    $uuid = $player->getUniqueId()->toString();
+    Await::f2c(function() use ($player, $uuid) : Generator{
+        try{
+            $homes = yield from $this->db->entities(Home::class)->findBy(["owner" => $uuid], orderBy: ["name" => "ASC"]);
+        }catch(DatabaseException $e){
+            $this->getLogger()->error($e->getMessage());
+            $player->sendMessage("Could not read your homes");
+            return;
+        }
+        $names = array_map(static fn(Home $home) : string => $home->name, $homes);
+        $player->sendMessage($names === [] ? "You have no homes" : "Homes: " . implode(", ", $names));
+    });
+}
+```
 
 ## 5. Three common mistakes
 
@@ -593,13 +661,12 @@ almost never see it; if you want to be sure, send the message from your own code
 
 The folder of section 1 is source code, not yet a plugin that can run: **libdb and await-generator are not in it**, and
 PocketMine only knows the classes of the plugin itself. Without them the server stops at the first use of
-`Database` with `Class "kim\present\libdb\Database" not found`. This section gets them in, in two ways: a quick test
-phar for your own server (A), and a release with the libraries shaded (B). Both start with the same `composer.json`.
+`Database` with `Class "kim\present\libdb\Database" not found`. This section gets them in: first a quick test
+phar for your own server (Step 0 and A), then [Try it](#try-it), and **after that** the optional parts: a release with the
+libraries shaded (B) and the DevTools plugin. Start with the quick test.
 
-**Verified on a real server.** Both ways were built and run on a real Axolotl-PM server (with `pmmpthread`, so with the
-worker threads), by the CI job "Real server (PocketMine)" of this repository (`tests/server/run.sh`): the worker
-threads, the end-of-tick flush, SQLite and MySQL. The commands below are the ones that job runs, see
-[Compatibility](compatibility.md#what-the-real-server-job-runs).
+**Verified on a real server.** The commands of this section are run on a real server by the CI of the repository
+(see [for contributors](#for-contributors)).
 
 ### Step 0: require libdb (before and after the first release)
 
@@ -628,8 +695,28 @@ Create `composer.json` in the plugin folder. **There is no tagged libdb release 
 - `replace` tells Composer that the server provides PocketMine-MP (libdb lists `pocketmine/pocketmine-mp` as a
   requirement), so Composer does not download PocketMine into your plugin.
 
-Then run `composer install --no-dev` in the plugin folder. It creates `vendor/` with libdb and `sof3/await-generator`
-(add `--ignore-platform-req='ext-*'` if Composer complains about PHP extensions that your computer lacks).
+Then run `composer install --no-dev` in the plugin folder. It creates `vendor/` with libdb and `sof3/await-generator`.
+
+**If your development machine has PHP below 8.4.** Composer checks the PHP of the machine where you run it, not the PHP
+of your server. A typical beginner has PHP 8.3 on the laptop and 8.4 binaries on the server, and then Composer stops with
+`presentkim/libdb dev-main requires php ^8.4 -> your php version (8.3.x) does not satisfy that requirement`. Tell Composer
+to skip that one check:
+
+```sh
+composer install --no-dev --ignore-platform-req=php
+```
+
+If Composer also names missing extensions (`ext-sqlite3`, `ext-mysqli`, `ext-pmmpthread`: your laptop may lack them, the
+server has them), add `--ignore-platform-req='ext-*'`; the option can be repeated:
+
+```sh
+composer install --no-dev --ignore-platform-req=php --ignore-platform-req='ext-*'
+```
+
+(This is the syntax of Composer 2; `--ignore-platform-reqs` with an `s` ignores every requirement at once.) Use the same
+flags on every Composer command of this page that installs (`composer update` later, and the `composer install` in the
+build folder of B). The flag only silences the check on your machine: **the server must still run PHP 8.4**, see
+[Getting PHP 8.4](#getting-php-84).
 
 ### A. A quick test on your own server (no shading)
 
@@ -648,9 +735,9 @@ same library would clash.
    that, the first query killed the worker with `Class "kim\present\libdb\thread\JobCodec" not found`: that is what the
    first real-server run showed.) This also works in the shaded build, where the class names are prefixed.
 2. **Make the phar.** PocketMine-MP loads a plugin from a `.phar` out of the box. The short script `build.php` (shown
-   below this list, and in
-   [`tests/docs/packaging`](https://github.com/presentkim-pm/libdb/tree/main/tests/docs/packaging)) packs the folder (it
-   needs `plugin.yml` and `vendor/` in it) and checks the result:
+   below this list) packs the folder (it needs `plugin.yml` and `vendor/` in it) and checks the result. Save it next to
+   the plugin folder, **not inside it**, and write the phar there too: the script packs everything in the folder, so a
+   phar inside it would be packed into itself. Extra files in the phar (`composer.json`, `composer.lock`) are harmless:
 
    ```sh
    php -d phar.readonly=0 build.php CoinsHomes CoinsHomes.phar
@@ -659,7 +746,7 @@ same library would clash.
    You should see a line such as `CoinsHomes.phar: 1234 files, plugin.yml and vendor/autoload.php included: yes`. Without
    `-d phar.readonly=0` PHP stops with `creating archive "CoinsHomes.phar" disabled by the php.ini setting phar.readonly`.
    (Run on a copy of the quick start, the script packed `plugin.yml`, `resources/`, `src/` and `vendor/`.)
-3. **Copy `CoinsHomes.phar` to the server's `plugins/` folder** and continue with [Try it](#try-it).
+3. **Copy `CoinsHomes.phar` to the server's `plugins/` folder** and continue with [Try it](#try-it) right below.
 
 `build.php`, saved next to the plugin folder:
 
@@ -692,21 +779,26 @@ echo $output . ": " . count($phar) . " files, plugin.yml and vendor/autoload.php
     . (isset($phar["plugin.yml"]) && isset($phar["vendor/autoload.php"]) ? "yes" : "no") . "\n";
 ```
 
-**Without a phar: the DevTools plugin.** PocketMine-MP loads plugins from a plain folder only when a folder-plugin
-loader is installed, and the DevTools plugin provides one (it also has a `/makeplugin` command that packs a loaded
-plugin folder into a phar, which makes `build.php` unnecessary). DevTools is itself a plugin that you install:
+### Try it
 
-1. Get `DevTools.phar` for your server version, from the DevTools project of PocketMine-MP (`pmmp/DevTools` on GitHub;
-   look there for its release downloads). Or build it from the server's source, which is how the server project builds
-   it: clone the server repository **with submodules** (`git clone --recursive https://github.com/axolotl-pm/PocketMine-MP`),
-   run `composer install`, then `composer make-devtools`. That script (see `composer.json` of the repository) runs
-   `php -dphar.readonly=0 tests/plugins/DevTools/src/ConsoleScript.php --make ./ --relative tests/plugins/DevTools --out plugins/DevTools.phar`,
-   so the phar appears in the `plugins/` folder of that checkout.
-2. Copy `DevTools.phar` into your server's `plugins/` folder and restart the server. The log then lists `DevTools`.
-3. Put the plugin folder (**with `vendor/` inside**, from Step 0) into `plugins/`, or run `/makeplugin CoinsHomes` and use
-   the phar that the command reports. (Not checked against a running DevTools here: its own README has the exact output folder.)
+1. Copy the `.phar` to the server's `plugins/` folder, start the server and read the log.
+   You want a line `Enabling CoinsHomes` and no `ERROR` after it; libdb then creates `plugin_data/CoinsHomes/data.sqlite`.
+   If the log says `Class "kim\present\libdb\Database" not found`, the libraries are not inside the plugin (step A.3
+   missing, or the build left out `vendor/`).
+2. Join and run `/coins`, then `/sethome base` and `/home base`. You should see `Coins: 0` (a new player starts with 0
+   coins), `Home base saved`, and you are teleported to where you saved the home. `/delhome base` followed by `/home base`
+   answers `No home called base`.
+3. Run `/sethome base` again, stop the server (`stop`, not a crash) and start it again. `/home base` still works: the
+   data survived the restart. To see the coins change, use [the snippet](#snippets-that-are-not-in-the-plugin).
+
+With `type: mysql` the same code runs against a MySQL server. Nothing else changes. If the log shows `Cannot create the
+tables: Failed to connect to MySQL: ...`, see [Where errors show up](#where-errors-show-up).
+
+It runs. Now, if you publish the plugin, make a release with the shaded libraries in **B** below.
 
 ### B. A release (shaded phar)
+
+Optional, and only when you publish the plugin: the quick test of A works on your own server.
 
 1. **Easiest: start from the [plugin template](https://github.com/presentkim-pm/plugin-template).** Put the files of
    section 1 into its `src/` and `resources/`, require libdb as in Step 0, and let its release workflow build the phar:
@@ -757,17 +849,22 @@ return [
 ];
 ```
 
-### Try it
+### Optional: load a plugin folder with the DevTools plugin
 
-1. Copy the `.phar` (or, for test A, the folder) to the server's `plugins/` folder, start the server and read the log.
-   You want a line `Enabled CoinsHomes`; libdb then creates `plugin_data/CoinsHomes/data.sqlite`.
-   If the log says `Class "kim\present\libdb\Database" not found`, the libraries are not inside the plugin (step A.3
-   missing, or the build left out `vendor/`).
-2. Join, run `/coins add 5`, then `/sethome base` and `/homes`. You should see `Coins: 5`, `Home base saved` and
-   `Homes: base` (a new player starts with 0 coins). `/delhome base` followed by `/homes` shows `You have no homes`.
-3. Stop the server (`stop`, not a crash) and start it again. `/coins` and `/homes` still show your data.
+You do not need this: `build.php` above is the default way. The DevTools route is for people who want to run a plugin as a
+folder. PocketMine-MP loads plugins from a plain folder only when a folder-plugin
+loader is installed, and the DevTools plugin provides one (it also has a `/makeplugin` command that packs a loaded
+plugin folder into a phar, which makes `build.php` unnecessary). DevTools is itself a plugin that you install:
 
-With `type: mysql` the same code runs against a MySQL server. Nothing else changes.
+1. Get `DevTools.phar` for your server version, from the DevTools project of PocketMine-MP (`pmmp/DevTools` on GitHub;
+   look there for its release downloads). Or build it from the server's source, which is how the server project builds
+   it: clone the server repository **with submodules** (`git clone --recursive https://github.com/axolotl-pm/PocketMine-MP`),
+   run `composer install`, then `composer make-devtools`. That script (see `composer.json` of the repository) runs
+   `php -dphar.readonly=0 tests/plugins/DevTools/src/ConsoleScript.php --make ./ --relative tests/plugins/DevTools --out plugins/DevTools.phar`,
+   so the phar appears in the `plugins/` folder of that checkout.
+2. Copy `DevTools.phar` into your server's `plugins/` folder and restart the server. The log then lists `DevTools`.
+3. Put the plugin folder (**with `vendor/` inside**, from Step 0) into `plugins/`, or run `/makeplugin CoinsHomes` and use
+   the phar that the command reports. (This route is not checked against a running DevTools here: its own README has the exact output folder.)
 
 ## What to remember
 
@@ -777,7 +874,7 @@ With `type: mysql` the same code runs against a MySQL server. Nothing else chang
 | `yield from` every libdb call that returns a `Generator` | Call it and drop the result |
 | Pass the `database:` section to `Database::create()` | Pass the whole config, or `null` |
 | Quote a numeric MySQL password in YAML (`password: "1234"`) | Write it bare, it is rejected |
-| Wrap `close()` in `try` / `catch (EntityFlushException $e)` | Let `onDisable` fail on a flush error |
+| Wrap `close()` in `try` / `catch (DatabaseException $e)` | Let `onDisable` fail on a flush error |
 | Use `$tx`, not `$db`, inside `$db->transaction(...)` | Mix them, it throws `LogicException` |
 
 ## Next
@@ -789,3 +886,13 @@ With `type: mysql` the same code runs against a MySQL server. Nothing else chang
 - How fast it is and how to size it: [Performance](performance.md)
 - Every public method: [API reference](reference.md)
 - Words you may not know yet: [Glossary](glossary.md)
+- Upgrading libdb later: [Upgrading libdb](stability.md#upgrading-libdb)
+- All pages and who each is for: [Documentation index](README.md)
+
+## For contributors
+
+You never need these to follow this page. The files of this page are real files of the repository, in
+[`tests/docs`](https://github.com/presentkim-pm/libdb/tree/main/tests/docs) (`coinshomes` is this plugin, `packaging` holds
+`build.php` and `scoper.inc.php`). PHPStan analyses them, `DocsExamplesTest` checks that this page shows them exactly as
+they are, and the CI job "Real server (PocketMine)" (`tests/server/run.sh docs`) builds the plugin with the commands of
+section 6 B and starts it on a real server, see [Compatibility](compatibility.md#what-the-real-server-job-runs).

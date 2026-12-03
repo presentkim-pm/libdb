@@ -41,7 +41,7 @@ code. The common `LogicException`s:
 
 | Call | Throws (as `DatabaseException`) | Other |
 |------|-----------|-------|
-| `Database::create()` | | `InvalidArgumentException` for a bad config section |
+| `Database::create()` | | `InvalidArgumentException` for a bad config section. It does not connect: a wrong password or an unreachable host is reported by the first query, see [below](#where-a-bad-config-or-connection-shows-up) |
 | `Database::createDirect()` | `SqlException` if the connection cannot be made | |
 | any query: `select()`, `raw()`, `named()`, `execute()`... | `SqlException`, `DatabaseClosedException` | `InvalidArgumentException` for placeholders that do not match |
 | `transaction()` | `SqlException` (`BEGIN`, `COMMIT`), `DatabaseClosedException`, and whatever your body throws | `LogicException` if called from a transaction body |
@@ -53,7 +53,7 @@ code. The common `LogicException`s:
 | `add`, `save`, `remove`, `flush` | `EntityFlushException`, `StaleEntityException`, `EntityRowMissingException`, `DatabaseClosedException` | `LogicException` |
 | `deleteBy` | `SqlException` (the entities are attached again) | `InvalidArgumentException` (no criterion) |
 | `waitAll()` | `EntityFlushException` | |
-| `close()` | `EntityFlushException` | |
+| `close()` | `EntityFlushException`; in principle the failure that stopped its last flush, so catch `DatabaseException`. Never `DatabaseClosedException`: a second `close()` does nothing | |
 
 Exceptions of a generator are thrown at the `yield from`. `persist()`, `evict()` and the other methods that return no
 generator throw at the call.
@@ -147,6 +147,22 @@ try{
 
 This is also what `#[Version]` does for entities, and what libdb does for its own batches: an entity `INSERT` of unknown
 outcome is dropped and named, never repeated ([When a flush fails](#when-a-flush-fails)).
+
+## Where a bad config or connection shows up
+
+| Problem | Where | Looks like |
+|---------|-------|------------|
+| A config section that is invalid (a missing `mysql.schema`, an empty host, a port outside 1 to 65535, a number where YAML must quote a password, the whole config instead of `database:`) | `Database::create()` throws `InvalidArgumentException` | `mysql.schema is required`, `mysql port must be between 1 and 65535`, ... (the message names the key) |
+| A key that libdb does not know | `create()` succeeds and logs a warning | `libdb: unknown key "mysql.usernme" in the database config is ignored, check the spelling` |
+| A wrong password, an account that may not connect from this host, a schema that does not exist | **the first query**, not `create()`: the worker thread connects when it gets its first job. In a normal plugin that is `createTable()` | `SqlException`; message `Failed to connect to MySQL: Access denied for user 'libdb'@'10.0.0.5' (using password: YES)`, followed by `[SQL: ...]` of the statement that was running. The code is the MySQL one (1045 access denied, 1044 no right on the schema, 1049 unknown schema) and `isTransient()` is false |
+| A host that cannot be reached (down, wrong name or port, firewall) | the first query again | `SqlException`, `Failed to connect to MySQL: ` and the reason of the system (`Connection refused`, ...), code 2002 or 2003, `isTransient()` true. A refused connection fails at once, a firewall that drops packets after `connect-timeout` (5 seconds by default) |
+| A SQLite file that cannot be opened | the first query | `SqlException`, `Failed to open SQLite database "...": ...` |
+
+The password is not part of any message. A worker that failed to connect does not give up: the next query tries the
+connection again, so a server that was down when the plugin started works as soon as it is up, and until then every
+query fails with the same error. A failure that nobody awaits (the flush of new rows at the end of a tick) goes to
+[`onError()` and the log](#onerror-and-the-log). The [getting-started page](getting-started.md#where-errors-show-up) shows the
+`catch` around `createTable()` that turns the first failure into a log line.
 
 ## When a flush fails
 
@@ -294,6 +310,11 @@ protected function onDisable() : void{
 4. fails everything that still waits for a connection, and everything started afterwards, with
    `DatabaseClosedException` ("The database is closed"): the same type for both;
 5. throws `EntityFlushException` if some entities could not be saved, naming them. The database is closed anyway.
+
+What `onDisable` does with it: catch `DatabaseException` (`EntityFlushException` is one) around `close()`, log the message,
+and carry on: the server is stopping, so there is nothing to retry. `close()` never throws `DatabaseClosedException` itself:
+a second `close()` returns at once. The exception is for everything that is *sent* after the close (a command, a quit
+handler or a transaction that waited for a connection), so catch it there if such code can run while the server stops.
 
 ### How long can shutdown take?
 

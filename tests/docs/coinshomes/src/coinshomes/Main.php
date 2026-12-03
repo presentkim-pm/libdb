@@ -9,7 +9,6 @@ use InvalidArgumentException;
 use kim\present\libdb\Database;
 use kim\present\libdb\DatabaseClosedException;
 use kim\present\libdb\DatabaseException;
-use kim\present\libdb\entity\EntityFlushException;
 use LogicException;
 use pocketmine\command\Command;
 use pocketmine\command\CommandSender;
@@ -63,7 +62,8 @@ final class Main extends PluginBase implements Listener{
         try{
             // writes the unsaved changes of the players who are still online too, then blocks until they are written
             $this->db->close();
-        }catch(EntityFlushException $e){
+        }catch(DatabaseException $e){
+            // an EntityFlushException names the entities that were not saved; the database is closed anyway
             $this->getLogger()->error("Not everything was saved: " . $e->getMessage());
         }
     }
@@ -131,12 +131,6 @@ final class Main extends PluginBase implements Listener{
                     $sender->sendMessage("Your data is still loading, try again in a moment");
                     return true;
                 }
-                // DEMO ONLY, REMOVE BEFORE YOU PUBLISH: this branch lets any player give himself coins. Delete the whole
-                // "if" below (and the "add" part of the command in plugin.yml); a real plugin changes coins from its
-                // own game logic
-                if(($args[0] ?? "") === "add" && isset($args[1]) && ctype_digit($args[1])){
-                    $data->coins += (int) $args[1]; // written at the end of the tick
-                }
                 $sender->sendMessage("Coins: " . $data->coins);
                 return true;
             case "sethome":
@@ -144,9 +138,6 @@ final class Main extends PluginBase implements Listener{
                 return true;
             case "home":
                 $this->goHome($sender, $args[0] ?? "home");
-                return true;
-            case "homes":
-                $this->listHomes($sender);
                 return true;
             case "delhome":
                 $this->deleteHome($sender, $args[0] ?? "home");
@@ -211,21 +202,6 @@ final class Main extends PluginBase implements Listener{
                 return;
             }
             $player->sendMessage($deleted > 0 ? "Home " . $name . " deleted" : "No home called " . $name);
-        });
-    }
-
-    private function listHomes(Player $player) : void{
-        $uuid = $player->getUniqueId()->toString();
-        Await::f2c(function() use ($player, $uuid) : Generator{
-            try{
-                $homes = yield from $this->db->entities(Home::class)->findBy(["owner" => $uuid], orderBy: ["name" => "ASC"]);
-            }catch(DatabaseException $e){
-                $this->getLogger()->error($e->getMessage());
-                $player->sendMessage("Could not read your homes");
-                return;
-            }
-            $names = array_map(static fn(Home $home) : string => $home->name, $homes);
-            $player->sendMessage($names === [] ? "You have no homes" : "Homes: " . implode(", ", $names));
         });
     }
 }
