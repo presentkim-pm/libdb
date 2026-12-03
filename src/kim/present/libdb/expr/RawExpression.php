@@ -27,6 +27,8 @@ declare(strict_types=1);
 namespace kim\present\libdb\expr;
 
 use kim\present\libdb\dialect\Dialect;
+use kim\present\libdb\DialectType;
+use kim\present\libdb\query\SqlScanner;
 use kim\present\libdb\schema\type\ColumnType;
 
 /**
@@ -45,18 +47,30 @@ final class RawExpression extends Expression{
         private readonly array $values,
         private readonly ?ColumnType $type
     ){
-        if(substr_count($sql, "?") !== count($values)){
+        //a `?` inside quotes or a comment is not a placeholder. What counts as one depends on the dialect, which is
+        //only known at compile(), so the count is checked here only when the dialects agree on it
+        $count = count($values);
+        $sqliteCount = count(SqlScanner::placeholderOffsets($sql, false));
+        $mysqlCount = count(SqlScanner::placeholderOffsets($sql, true));
+        if($sqliteCount === $mysqlCount && $sqliteCount !== $count){
             throw new \InvalidArgumentException("Raw expression has a different number of placeholders and parameters");
         }
     }
 
     public function compile(Dialect $dialect, ParamBag $params) : string{
-        $values = $this->values;
-        return preg_replace_callback(
-            "/\?/",
-            static fn() : string => $params->add(array_shift($values)),
-            $this->sql
-        ) ?? throw new \LogicException("Failed to compile raw expression");
+        $offsets = SqlScanner::placeholderOffsets($this->sql, $dialect->getType() === DialectType::MYSQL);
+        if(count($offsets) !== count($this->values)){
+            throw new \LogicException(
+                "Raw expression has " . count($offsets) . " placeholders but " . count($this->values) . " parameters"
+            );
+        }
+        $out = "";
+        $last = 0;
+        foreach($offsets as $index => $offset){
+            $out .= substr($this->sql, $last, $offset - $last) . $params->add($this->values[$index]);
+            $last = $offset + 1;
+        }
+        return $out . substr($this->sql, $last);
     }
 
     public function getValueType() : ?ColumnType{

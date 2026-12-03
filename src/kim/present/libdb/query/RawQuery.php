@@ -147,7 +147,7 @@ final class RawQuery{
      *
      * @return array{string, list<int|float|string|null>}
      */
-    private static function bind(string $sql, array $params, bool $backslashEscapes) : array{
+    private static function bind(string $sql, array $params, bool $mysql) : array{
         $length = strlen($sql);
         $out = "";
         /** @var list<string> $names named placeholders in order of appearance */
@@ -157,18 +157,8 @@ final class RawQuery{
         while($i < $length){
             $char = $sql[$i];
             $next = $sql[$i + 1] ?? "";
-            if($char === "'" || $char === '"' || $char === "`"){
-                $end = self::findQuoteEnd($sql, $i, $backslashEscapes && $char !== "`");
-                $out .= substr($sql, $i, $end - $i);
-                $i = $end;
-            }elseif($char === "-" && $next === "-"){
-                $end = strpos($sql, "\n", $i);
-                $end = $end === false ? $length : $end;
-                $out .= substr($sql, $i, $end - $i);
-                $i = $end;
-            }elseif($char === "/" && $next === "*"){
-                $end = strpos($sql, "*/", $i + 2);
-                $end = $end === false ? $length : $end + 2;
+            $end = SqlScanner::skipLiteral($sql, $i, $mysql);
+            if($end !== null){
                 $out .= substr($sql, $i, $end - $i);
                 $i = $end;
             }elseif($char === ":" && $next === ":"){
@@ -212,21 +202,6 @@ final class RawQuery{
             }
         }
         return [$out, $bound];
-    }
-
-    /** Returns the offset just after the quote that closes the one opened at $start. */
-    private static function findQuoteEnd(string $sql, int $start, bool $backslashEscapes) : int{
-        $quote = $sql[$start];
-        $length = strlen($sql);
-        for($i = $start + 1; $i < $length; ++$i){
-            if($backslashEscapes && $sql[$i] === "\\"){
-                ++$i;
-            }elseif($sql[$i] === $quote){
-                //a doubled quote is an escaped quote, which the next round treats as a new string right away
-                return $i + 1;
-            }
-        }
-        return $length;
     }
 
     private static function toScalar(int|float|string|bool|null $value) : int|float|string|null{

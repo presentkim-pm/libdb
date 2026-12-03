@@ -79,9 +79,7 @@ final class BatchInsertQuery{
     public function compile() : array{
         $dialect = $this->runner->getDialect();
 
-        /** @var list<string>|null $names */
         $names = null;
-        /** @var list<list<int|float|string|null>> $rows */
         $rows = [];
         foreach($this->items as $item){
             $row = new InsertRow();

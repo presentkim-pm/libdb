@@ -187,11 +187,22 @@ abstract class Expression{
 
     /**
      * Returns `this LIKE pattern`, where `%` and `_` in the pattern are wildcards.
+     * With $escape, that character in the pattern makes the next character literal: build the pattern for a user's
+     * text with {@link Op::escapeLike()}, which escapes `%`, `_` and the escape character.
+     *
+     * @param string|null $escape one character, or null for none (MySQL still treats `\` as the escape character)
      *
      * @return Expression<bool>
+     * @throws \InvalidArgumentException if $escape is not exactly one character
      */
-    public function like(string $pattern) : Expression{
-        return new BinaryExpression("LIKE", $this, new Literal($pattern), new BoolType());
+    public function like(string $pattern, ?string $escape = null) : Expression{
+        if($escape === null){
+            return new BinaryExpression("LIKE", $this, new Literal($pattern), new BoolType());
+        }
+        if(strlen($escape) !== 1){
+            throw new \InvalidArgumentException("The LIKE escape character must be exactly one byte");
+        }
+        return new LikeExpression($this, new Literal($pattern), $escape);
     }
 
     /**

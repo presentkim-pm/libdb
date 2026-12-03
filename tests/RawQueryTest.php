@@ -32,6 +32,8 @@ use kim\present\libdb\CompiledQuery;
 use kim\present\libdb\dialect\Dialect;
 use kim\present\libdb\dialect\MysqlDialect;
 use kim\present\libdb\dialect\SqliteDialect;
+use kim\present\libdb\expr\Op;
+use kim\present\libdb\expr\ParamBag;
 use kim\present\libdb\query\RawQuery;
 use kim\present\libdb\QueryResult;
 use kim\present\libdb\QueryRunner;
@@ -84,6 +86,39 @@ final class RawQueryTest extends TestCase{
     public function testMysqlBackslashEscapesInStrings() : void{
         $query = new RawQuery(self::runner(new MysqlDialect()), "SELECT 'a\\' :no', :yes", ["yes" => 2]);
         self::assertSame("SELECT 'a\\' :no', ?", $query->getSql());
+    }
+
+    public function testMysqlHashCommentAndDoubleDashRules() : void{
+        $mysql = self::runner(new MysqlDialect());
+        $sqlite = self::runner(new SqliteDialect());
+        //# starts a comment in MySQL only
+        self::assertSame("SELECT 1 # :no\n, ?", (new RawQuery($mysql, "SELECT 1 # :no\n, :a", ["a" => 1]))->getSql());
+        self::assertSame("SELECT 1 # ?, ?", (new RawQuery($sqlite, "SELECT 1 # :a, :b", ["a" => 1, "b" => 2]))->getSql());
+        //"--" without a following space is a minus in MySQL, a comment in SQLite
+        self::assertSame("SELECT 5--?", (new RawQuery($mysql, "SELECT 5--:a", ["a" => 1]))->getSql());
+        self::assertSame("SELECT 5--:a", (new RawQuery($sqlite, "SELECT 5--:a", []))->getSql());
+        self::assertSame("SELECT 5-- :a\n", (new RawQuery($mysql, "SELECT 5-- :a\n", []))->getSql());
+    }
+
+    public function testQuestionMarksInTextAndCommentsAreNotPlaceholders() : void{
+        $query = new RawQuery(self::runner(new SqliteDialect()), "SELECT 'a?b', \"?\", ? /* ? */ -- ?\n", [7]);
+        self::assertSame([7], $query->getParams());
+        $this->expectException(InvalidArgumentException::class);
+        new RawQuery(self::runner(new SqliteDialect()), "SELECT '?'", [7]);
+    }
+
+    public function testRawExpressionCountsPlaceholdersOutsideText() : void{
+        $params = new ParamBag();
+        $sql = Op::raw("x = '?' AND y = ? -- ?", [3])->compile(new SqliteDialect(), $params);
+        self::assertSame("x = '?' AND y = ? -- ?", $sql);
+        self::assertSame([3], $params->toArray());
+        $this->expectException(InvalidArgumentException::class);
+        Op::raw("x = '?'", [3]);
+    }
+
+    public function testEscapeLike() : void{
+        self::assertSame("50\\%\\_\\\\x", Op::escapeLike("50%_\\x"));
+        self::assertSame("a!%!!", Op::escapeLike("a%!", "!"));
     }
 
     public function testPositionalParameters() : void{

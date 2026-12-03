@@ -77,7 +77,7 @@ final class Op{
     }
 
     /**
-     * Writes a fragment of SQL by hand. Every `?` in it is a placeholder for the value at the same position of $params.
+     * Writes a fragment of SQL by hand. Every `?` in it (outside quotes and comments) is a placeholder for the value at the same position of $params.
      * The result is not typed: its value is returned as the database returned it.
      *
      * @param list<int|float|string|bool|null> $params
@@ -85,6 +85,22 @@ final class Op{
      */
     public static function raw(string $sql, array $params = []) : Expression{
         return new RawExpression($sql, $params, new MixedType());
+    }
+
+    /**
+     * Escapes the characters of a text that are wildcards in a LIKE pattern (`%`, `_`) and the escape character itself,
+     * so that the text matches literally. Use it with `like($pattern, escape: "\\")` (the default escape character):
+     * `$name->like(Op::escapeLike($prefix) . "%", escape: "\\")`.
+     *
+     * @param string $escape the escape character, one character
+     *
+     * @throws \InvalidArgumentException if $escape is not exactly one character
+     */
+    public static function escapeLike(string $text, string $escape = "\\") : string{
+        if(strlen($escape) !== 1){
+            throw new \InvalidArgumentException("The LIKE escape character must be exactly one byte");
+        }
+        return str_replace([$escape, "%", "_"], [$escape . $escape, $escape . "%", $escape . "_"], $text);
     }
 
     /**
