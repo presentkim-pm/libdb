@@ -73,12 +73,63 @@ final class EntityStore{
     private ?EntityStatements $statements = null;
     /** Counts the hand-outs and saves, only in the owner store. See {@link stamp()}. */
     private int $sequence = 0;
+    /** Up while the table is being created or altered. Only in the owner store. */
+    private ?SchemaBarrier $schema = null;
 
     public function __construct(
         private readonly EntityMetadata $meta,
         private readonly EntityContext $context,
         private readonly ?EntityStore $base = null
     ){}
+
+    /**
+     * Runs a change of the table (creating it, adding columns) as a barrier: finders and writes of this class wait for
+     * it, from any repository of the database.
+     *
+     * @template T
+     *
+     * @param Generator<mixed, mixed, mixed, T> $operation
+     *
+     * @return Generator<mixed, mixed, mixed, T>
+     * @throws Throwable what the operation throws
+     */
+    public function schemaChange(Generator $operation) : Generator{
+        $owner = $this->ownerStore();
+        $owner->schema ??= new SchemaBarrier($this->context->lostHandler());
+        return yield from $owner->schema->run($operation);
+    }
+
+    /** Whether the table of this class is being created or altered right now. */
+    public function isSchemaBusy() : bool{
+        return $this->schema?->isBusy() ?? false;
+    }
+
+    /**
+     * Waits until the table of this class is no longer being created or altered, and throws the failure of that change.
+     * Transactions do not wait: their body holds a connection that the change may be waiting for.
+     *
+     * @return Generator<mixed, mixed, mixed, void>
+     * @throws Throwable
+     */
+    public function awaitSchema() : Generator{
+        if($this->base === null && $this->schema !== null){
+            yield from $this->schema->await();
+        }
+    }
+
+    /**
+     * Waits for the table change of this class, and reports its failure to the error handler instead of throwing it:
+     * for flushes, which write the entities of every class and are not the ones who asked for the change.
+     *
+     * @return Generator<mixed, mixed, mixed, void>
+     */
+    public function awaitSchemaQuietly() : Generator{
+        try{
+            yield from $this->awaitSchema();
+        }catch(Throwable $e){
+            $this->context->lostHandler()($e);
+        }
+    }
 
     public function getMetadata() : EntityMetadata{
         return $this->meta;
@@ -277,6 +328,7 @@ final class EntityStore{
             $query->forUpdate();
         }
         $compiled = $query->compile();
+        yield from $this->awaitSchema();
         yield from $this->context->syncForRead();
         $result = yield from $this->getRunner()->run($compiled);
         return $this->hydrate($result->rows, $this->base !== null);
@@ -294,6 +346,7 @@ final class EntityStore{
         if($entity !== null && !$inTransaction && !$fresh && !$this->isStale($entity)){
             return $this->handOut($entity);
         }
+        yield from $this->awaitSchema();
         yield from $this->context->syncForRead();
         if(!$inTransaction && !$fresh){
             $entity = $this->existing($id);
@@ -347,6 +400,7 @@ final class EntityStore{
         if($where !== null){
             $query->where($where);
         }
+        yield from $this->awaitSchema();
         yield from $this->context->syncForRead();
         return yield from $query->count();
     }
@@ -358,6 +412,7 @@ final class EntityStore{
      * @throws SqlException
      */
     public function countQuery(SelectQuery $query) : Generator{
+        yield from $this->awaitSchema();
         yield from $this->context->syncForRead();
         return yield from $query->count();
     }
@@ -369,6 +424,7 @@ final class EntityStore{
      * @throws Throwable the first failure, naming the entities that were not written
      */
     public function flush() : Generator{
+        yield from $this->awaitSchema();
         yield from $this->context->run(
             fn(FlushReport $report) : array => [
                 ...$this->collectInserts($report, null),
@@ -463,6 +519,7 @@ final class EntityStore{
      */
     private function awaitWritten(Entity $entity, bool $mustExist) : Generator{
         $only = [spl_object_id($entity) => $entity];
+        yield from $this->awaitSchema();
         yield from $this->context->run(
             fn(FlushReport $report) : array => [
                 ...$this->collectInserts($report, $only),
@@ -541,6 +598,7 @@ final class EntityStore{
         if(!is_int($id) && !is_string($id)){
             throw new LogicException($entity::class . " has no usable id");
         }
+        yield from $this->awaitSchema();
         $raw = yield from $this->context->locked(function(FlushReport $report) use ($id) : Generator{
             $result = yield from $this->getRunner()->run($this->statements()->selectById($id, $this->base !== null));
             return $result->rows[0] ?? null;
@@ -622,6 +680,7 @@ final class EntityStore{
      */
     private function runDelete(CompiledQuery $statement, array $matched, array $before) : Generator{
         $report = new FlushReport();
+        yield from $this->awaitSchema();
         yield from $this->context->acquire();
         try{
             yield from $this->context->sendWrites(

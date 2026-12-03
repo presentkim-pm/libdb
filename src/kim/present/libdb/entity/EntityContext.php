@@ -526,6 +526,7 @@ final class EntityContext{
      */
     public function acquire() : Generator{
         $this->assertMayLock();
+        yield from $this->awaitSchemas();
         if($this->locked){
             yield from Await::promise(function(Closure $resolve) : void{
                 $this->waiters[] = $resolve;
@@ -533,6 +534,31 @@ final class EntityContext{
             return;
         }
         $this->locked = true;
+    }
+
+    /**
+     * Waits while a table of a class with waiting writes is being created or altered: the writes would hit a table
+     * that is not ready. A failure of that change is reported to the error handler, the failed change is not the
+     * business of whoever flushes. Not done in a transaction.
+     *
+     * @return Generator<mixed, mixed, mixed, void>
+     */
+    private function awaitSchemas() : Generator{
+        if($this->parent !== null){
+            return;
+        }
+        do{
+            $busy = null;
+            foreach($this->stores as $store){
+                if($store->isSchemaBusy() && $store->hasPending()){
+                    $busy = $store;
+                    break;
+                }
+            }
+            if($busy !== null){
+                yield from $busy->awaitSchemaQuietly();
+            }
+        }while($busy !== null);
     }
 
     /** Hands the lock to the next waiter, if any. What the waiter does with it is its own business. */

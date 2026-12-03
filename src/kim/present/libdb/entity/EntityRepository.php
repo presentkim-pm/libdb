@@ -77,6 +77,11 @@ final class EntityRepository{
      * the entity: a table that lacks a property (an entity that gained one) is reported, and
      * {@link addMissingColumns()} fixes it.
      *
+     * While it runs, the finders and writes of this entity class (from any repository object of the database, and the
+     * flush at the end of the tick) wait for it, and fail with its exception if it fails: you do not need to wait for
+     * it before you use the entities. Wait for it (`yield from`) to find out whether it succeeded. Transactions do not
+     * wait: create the tables before you open them. Raw queries and the query DSL do not wait either.
+     *
      * @return Generator<mixed, mixed, mixed, void>
      * @throws SqlException if the CREATE or the check of the columns fails
      * @throws SchemaMismatchException if the table exists with other columns than the entity (only the column names are
@@ -84,12 +89,15 @@ final class EntityRepository{
      * @throws DatabaseClosedException if the database is closed
      */
     public function createTable() : Generator{
-        yield from SchemaInspector::create($this->store->getRunner(), $this->store->getMetadata()->table);
+        yield from $this->store->schemaChange(
+            SchemaInspector::create($this->store->getRunner(), $this->store->getMetadata()->table)
+        );
     }
 
     /**
      * Adds the columns of the entity that the existing table lacks: an entity that gained a property. Only nullable
      * columns, and columns with a default value (a property with a default) can be added to a table that holds rows.
+     * Like {@link createTable()} it makes the finders and writes of this entity class wait until it is done.
      *
      * @return Generator<mixed, mixed, mixed, list<string>> the names of the added columns
      * @throws SqlException if an ALTER TABLE fails
@@ -97,7 +105,9 @@ final class EntityRepository{
      * @throws DatabaseClosedException if the database is closed
      */
     public function addMissingColumns() : Generator{
-        return yield from SchemaInspector::addMissingColumns($this->store->getRunner(), $this->store->getMetadata()->table);
+        return yield from $this->store->schemaChange(
+            SchemaInspector::addMissingColumns($this->store->getRunner(), $this->store->getMetadata()->table)
+        );
     }
 
     /**
