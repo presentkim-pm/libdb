@@ -6,11 +6,13 @@ will load data on join, save it on quit, handle errors and close the database on
 
 This page uses one example plugin, "CoinsHomes", everywhere in the docs. Its code lives in
 [`tests/docs/coinshomes`](../tests/docs/coinshomes) and is analysed by PHPStan on every build, so it compiles as shown.
-If you want something smaller first, the [quick start in the README](../README.md#-quick-start) is 40 lines.
+If you want something smaller first, try the [quick start in the README](../README.md#-quick-start): one entity and one listener.
+Words that you may not know (*tick*, *flush*, *batch*, *managed*, *identity map*) are explained in the
+[Glossary](glossary.md).
 
 ## Before you start
 
-- **PHP 8.4.** libdb needs it, so your server must run PHP 8.4. Many hosts still ship PHP 8.2 or 8.3 with PocketMine-MP
+- **PHP 8.4.** libdb needs it, so your server must run PHP 8.4: run `php -v` on the server to check. Many hosts still ship PHP 8.2 or 8.3 with PocketMine-MP
   5: ask your host, or use a PocketMine build that bundles 8.4 (for example
   [axolotl-pm/PocketMine-MP](https://github.com/axolotl-pm/PocketMine-MP)).
 - PHP extensions: `sqlite3` for SQLite, `mysqli` for MySQL. The server's own build already has `pmmpthread`.
@@ -163,22 +165,35 @@ final class Home extends Entity{
 The unique index on `(owner, name)` does two jobs: a player cannot have two homes with one name, and "all homes of this
 owner" is fast because `owner` is the first column of the index. More in [Entities](entities.md#many-rows-per-player).
 
-## 3. Open the database, create the tables, close it again
+## 3. Main.php: the whole file
 
-The fields of `Main` (`$ready` and `$waiting` are explained below):
+This is the complete `src/coinshomes/Main.php`, with every `use` line, ready to copy. The parts are explained below it.
+The namespaces to remember: the database, the config and `DatabaseException` are in `kim\present\libdb`, entities and
+`EntityFlushException` in `kim\present\libdb\entity`.
 
 ```php
+namespace coinshomes;
+
+use Generator;
+use InvalidArgumentException;
+use kim\present\libdb\Database;
+use kim\present\libdb\DatabaseException;
+use kim\present\libdb\entity\EntityFlushException;
+use pocketmine\command\Command;
+use pocketmine\command\CommandSender;
+use pocketmine\event\Listener;
+use pocketmine\event\player\PlayerJoinEvent;
+use pocketmine\event\player\PlayerQuitEvent;
+use pocketmine\player\Player;
+use pocketmine\plugin\PluginBase;
+use pocketmine\world\Position;
+use SOFe\AwaitGenerator\Await;
+
 final class Main extends PluginBase implements Listener{
     private Database $db;
-    private bool $ready = false;
-    /** @var list<array{Closure() : void, Closure(Throwable) : void}> coroutines that wait for the tables */
-    private array $waiting = [];
     /** @var array<string, PlayerData> the loaded rows of the players that are online, by uuid */
     private array $players = [];
-    // ...
-```
 
-```php
     protected function onEnable() : void{
         $this->saveDefaultConfig();
         try{
@@ -193,24 +208,16 @@ final class Main extends PluginBase implements Listener{
             $this->getLogger()->error("Database: " . $e->getMessage());
         });
 
+        // Start it now and do not wait for it: finders and writes of an entity class wait for its createTable() on
+        // their own, so a player who joins meanwhile is safe. Await it only to learn that it failed.
         Await::f2c(function() : Generator{
             try{
                 yield from $this->db->entities(PlayerData::class)->createTable();
                 yield from $this->db->entities(Home::class)->createTable();
             }catch(DatabaseException $e){
                 $this->getLogger()->error("Cannot create the tables: " . $e->getMessage());
-                foreach($this->waiting as [, $reject]){
-                    $reject($e);
-                }
-                $this->waiting = [];
                 $this->getServer()->getPluginManager()->disablePlugin($this);
-                return;
             }
-            $this->ready = true;
-            foreach($this->waiting as [$resolve]){
-                $resolve();
-            }
-            $this->waiting = [];
         });
         $this->getServer()->getPluginManager()->registerEvents($this, $this);
     }
@@ -220,64 +227,18 @@ final class Main extends PluginBase implements Listener{
             return;
         }
         try{
-            $this->db->close(); // blocks until the unsaved data is written
+            // writes the unsaved changes of the players who are still online too, then blocks until they are written
+            $this->db->close();
         }catch(EntityFlushException $e){
             $this->getLogger()->error("Not everything was saved: " . $e->getMessage());
         }
     }
-```
 
-What happens here:
-
-- `Database::create($this, $config)` takes the **`database:` section** of your config, not the whole config. A missing
-  or wrong key throws `InvalidArgumentException` with the name of the key, so catch it, log it and disable the plugin.
-- `createTable()` is asynchronous. It creates the table if it does not exist and checks an existing one
-  ([Schema](schema.md)).
-- In `onDisable`, `$this->db` is not set when the config was rejected, so check it first.
-- `onError()` receives failures that nobody awaits, such as a flush at the end of a tick. They are also logged.
-- `close()` in `onDisable` writes everything that is unsaved, waits for running queries and closes the connections.
-  **It blocks the server thread** until that is done, with no time limit of its own (the MySQL `read-timeout` and
-  `connect-timeout` bound each statement). It throws `EntityFlushException` when something could not be saved, and the
-  database is closed anyway. Log it and carry on, as the example does. Use `DatabaseException` if you want one `catch`
-  for everything, see [Errors](errors.md).
-
-### What if a player joins before `createTable()` has finished?
-
-`onEnable` returns before the tables exist. A player who joins in that moment would query a table that is not there
-(on MySQL with several connections the query can even run before the `CREATE TABLE`). On a quiet server this gap is a
-few milliseconds, but a slow remote MySQL makes it long enough to hit. libdb does not hold back your queries, so you
-do it: keep a `ready` flag, and let the code that needs the tables wait for it.
-
-```php
-    /**
-     * Returns when the tables exist. A player can join before that when the database is slow.
-     *
-     * @return Generator<mixed, mixed, mixed, void>
-     * @throws DatabaseException if the tables could not be created
-     */
-    private function awaitReady() : Generator{
-        if($this->ready){
-            return;
-        }
-        yield from Await::promise(function(Closure $resolve, Closure $reject) : void{
-            $this->waiting[] = [$resolve, $reject];
-        });
-    }
-```
-
-`onEnable` calls the stored `$resolve` functions after the last `createTable()` and rejects them if it failed (see the
-file). Event handlers call `yield from $this->awaitReady();` first. Commands cannot wait (they answer at once), so they
-say "not ready yet". The alternative is to reject logins until `$ready` is true.
-
-## 4. Load on join, save on quit
-
-```php
     public function onJoin(PlayerJoinEvent $event) : void{
         $player = $event->getPlayer();
         $uuid = $player->getUniqueId()->toString();
         Await::f2c(function() use ($player, $uuid) : Generator{
             try{
-                yield from $this->awaitReady();
                 $data = yield from $this->db->entities(PlayerData::class)->findOrCreate(["uuid" => $uuid]);
             }catch(DatabaseException $e){
                 $this->getLogger()->error("Cannot load the data of " . $player->getName() . ": " . $e->getMessage());
@@ -312,38 +273,18 @@ say "not ready yet". The alternative is to reject logins until `$ready` is true.
             }
         });
     }
-```
 
-- `findOrCreate(["uuid" => $uuid])` gives the stored row, or a **new** `PlayerData` with that uuid that is inserted at
-  the end of the tick. The optional second argument is a function that sets properties of a *new* row only.
-- The join handler is a generator, so the player may have left by the time the row is loaded: check `isConnected()`.
-- The loaded entity **is** the cache. Keep it in a map (`$this->players`) because command handlers cannot wait.
-  A command that runs before the row is loaded must say "still loading".
-- On quit: libdb already saves changes at the end of every tick. `save()` is there so that the write has reached the
-  database *before* `evict()`. `evict()` forgets the object to free memory and refuses (throws `LogicException`) if
-  it still has an unsent change.
-- `evict()` returns `false` when a finder handed the object out again in the meantime: the player rejoined while the
-  quit was saving. Then the object stays in use, so it must not be dropped.
-
-If you never evict, nothing breaks: entities are held weakly, so an object that nobody references is garbage
-collected, and the next `findOrCreate` loads it again.
-
-## 5. Commands and homes
-
-```php
     public function onCommand(CommandSender $sender, Command $command, string $label, array $args) : bool{
         if(!$sender instanceof Player){
             $sender->sendMessage("This command is for players");
             return true;
         }
-        if(!$this->ready){
-            $sender->sendMessage("The database is not ready yet, try again in a moment");
-            return true;
-        }
         $uuid = $sender->getUniqueId()->toString();
         switch($command->getName()){
             case "coins":
-                // commands run synchronously: the loaded row is the cache, and it may not be loaded yet
+                // A command answers at once, so it cannot wait for the database. The coins are read on every command, so
+                // the row of each online player is kept in $players (loaded on join) and read from memory. A home is
+                // used rarely, so the commands below query it each time instead of caching it.
                 $data = $this->players[$uuid] ?? null;
                 if($data === null){
                     $sender->sendMessage("Your data is still loading");
@@ -378,6 +319,8 @@ collected, and the next `findOrCreate` loads it again.
                 $home->x = $position->x;
                 $home->y = $position->y;
                 $home->z = $position->z;
+                // write it now and wait, so that "saved" is true: without this the INSERT goes out at the end of the tick
+                yield from $this->db->entities(Home::class)->save($home);
             }catch(DatabaseException $e){
                 $this->getLogger()->error($e->getMessage());
                 $player->sendMessage("Could not save the home");
@@ -423,20 +366,82 @@ collected, and the next `findOrCreate` loads it again.
             $player->sendMessage($names === [] ? "You have no homes" : "Homes: " . implode(", ", $names));
         });
     }
+}
 ```
+
+## 4. What the parts do
+
+**Open, create the tables, close** (`onEnable`, `onDisable`)
+
+- `Database::create($this, $config)` takes the **`database:` section** of your config, not the whole config. A missing
+  or wrong key throws `InvalidArgumentException` with the name of the key, so catch it, log it and disable the plugin.
+  The message is plain: for example `database section is missing or is not a map of settings` when you passed the whole
+  config, or `mysql.password is a number, put it in quotes so that YAML keeps it as written (password: "1234")`.
+- `createTable()` is asynchronous. It creates the table if it does not exist and checks an existing one
+  ([Schema](schema.md)). You start it in `onEnable` and **do not have to wait for it**: finders and writes of that
+  entity class wait for its `createTable()` on their own, so a player who joins while the table is still being created
+  just waits a few milliseconds. The `try` / `catch` around it is only there to find out that it failed (a wrong
+  password, a table that does not match the class), and then the plugin disables itself.
+- In `onDisable`, `$this->db` is not set when the config was rejected, so check it first.
+- `onError()` receives failures that nobody awaits, such as a flush at the end of a tick. They are also logged.
+- `close()` in `onDisable` writes everything that is unsaved, **also the pending changes of the players who are still
+  online**, waits for running queries and closes the connections. So the shutdown needs no extra save loop; the quit
+  handler below is only about freeing memory and about not losing data while the server keeps running.
+  **`close()` blocks the server thread** until that is done, with no time limit of its own (the MySQL `read-timeout`
+  and `connect-timeout` bound each statement, see [the worst case](errors.md#how-long-can-shutdown-take)). It throws
+  `EntityFlushException` when something could not be saved, and the database is closed anyway. Log it and carry on, as
+  the example does. Use `DatabaseException` if you want one `catch` for everything, see [Errors](errors.md).
+
+**Load on join, save on quit** (`onJoin`, `onQuit`)
+
+- `findOrCreate(["uuid" => $uuid])` gives the stored row, or a **new** `PlayerData` with that uuid that is inserted at
+  the end of the tick. The optional second argument is a function that sets properties of a *new* row only.
+- The join handler is a generator, so the player may have left by the time the row is loaded: check `isConnected()`.
+- On quit: libdb already saves changes at the end of every tick. `save()` is there so that the write has reached the
+  database *before* `evict()`. `evict()` forgets the object to free memory and refuses (throws `LogicException`) if
+  it still has an unsent change.
+- `evict()` returns `false` when a finder handed the object out again in the meantime: the player rejoined while the
+  quit was saving. Then the object stays in use, so it must not be dropped.
+- If you never evict, nothing breaks: entities are held weakly, so an object that nobody references is garbage
+  collected, and the next `findOrCreate` loads it again.
+
+**Why coins are cached and homes are queried**
+
+A command answers at once, it cannot wait for the database. `/coins` is used all the time, so the row of every online
+player is **kept in memory**: loaded on join, kept in the `$players` map (the loaded entity *is* the cache, thanks to the
+[identity map](glossary.md)), and read without a query. A home is used rarely (a few times per session),
+so `/home`, `/homes` and `/sethome` simply **query** each time, and answer when the database does. You could cache homes
+too, but then you have to keep the cache right when a home is added or removed; for rare data a query is simpler.
+A command that runs before the coins are loaded says "still loading".
+
+**Commands and homes** (`onCommand`, `setHome`, `goHome`, `listHomes`)
 
 - `$data->coins += (int) $args[1];` is the whole "update". Assigning to a property of a stored entity marks it
   changed. libdb sends one `UPDATE` with the changed columns at the end of the tick, together with every other change
-  of that tick.
+  of that tick. (`/coins add` is a demo, so that you can see a change; a real plugin changes coins from its own game
+  logic.)
 - A home is found or created by `["owner" => $uuid, "name" => $name]`. Assigning the position afterwards works for a
   found row and for a new, queued row alike.
-- `findBy(["owner" => $uuid], orderBy: ["name" => "ASC"])` lists them.
+- `setHome` ends with `yield from ...->save($home)` and sends "Home saved" only after it. Without the `save()` the
+  message would come first and the INSERT would follow at the end of the tick, so a crash in between would lose a
+  home the player was told about. Use this for anything the player must be able to rely on; for a change that does not
+  matter if the last second is lost (the coins of `/coins add`), leave it to the end-of-tick batch.
+- `findBy(["owner" => $uuid], orderBy: ["name" => "ASC"])` lists the homes.
+
+## 5. Three common mistakes
+
+| Mistake | What you see |
+|---------|--------------|
+| `try` around `Await::f2c(...)` instead of inside the function | the exception is not caught, the server logs `SOFe\AwaitGenerator\AwaitException: Unhandled async exception: <the message of your exception>` |
+| calling a libdb method without `yield from` | nothing, the query is never sent (the entity write methods are the exception, see above) |
+| passing the whole config to `Database::create()` | `InvalidArgumentException: database section is missing or is not a map of settings` |
 
 ## 6. Try it
 
 1. Copy the plugin folder to `plugins/` (or pack it) and start the server. libdb creates
    `plugin_data/CoinsHomes/data.sqlite` the first time.
-2. Join, run `/coins add 5`, then `/sethome base` and `/homes`.
+2. Join, run `/coins add 5`, then `/sethome base` and `/homes`. You should see `Coins: 5`, `Home base saved` and
+   `Homes: base` (a new player starts with 0 coins).
 3. Stop the server (`stop`, not a crash) and start it again. `/coins` and `/homes` still show your data.
 
 With `type: mysql` the same code runs against a MySQL server. Nothing else changes.
@@ -457,4 +462,7 @@ With `type: mysql` the same code runs against a MySQL server. Nothing else chang
 - Everything about the config keys: [Configuration](configuration.md)
 - Properties, attributes, types and what is sent when: [Entities](entities.md)
 - Joins, aggregates and raw SQL: [Queries](queries.md)
+- What libdb promises about entity writes: [Guarantees](entities.md#guarantees)
+- How fast it is and how to size it: [Performance](performance.md)
+- Every public method: [API reference](reference.md)
 - Words you may not know yet: [Glossary](glossary.md)

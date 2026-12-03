@@ -48,8 +48,8 @@ code. The common `LogicException`s:
 | `migrate()` | `SqlException` | `InvalidArgumentException` if a version is below 1 |
 | `createMissing()`, `createTable()`, `addMissingColumns()` | `SqlException`, `SchemaMismatchException` | |
 | `findById`, `findBy`, `findOneBy`, `findAll`, `count`, `refresh`, `where()...fetchAll()` | `SqlException`, `DatabaseClosedException` | `InvalidArgumentException` for an unknown property or a value that does not fit |
-| `findOrCreate` | `SqlException` | `InvalidArgumentException`, `LogicException` for a required property that is not set |
-| `persist` | | `LogicException` (already stored, a required property not set) |
+| `findOrCreate` | `SqlException`, `DatabaseClosedException` | `InvalidArgumentException`, `LogicException` for a required property that is not set |
+| `persist` | `DatabaseClosedException` (thrown at the call: the database is closed) | `LogicException` (already stored, a required property not set) |
 | `add`, `save`, `remove`, `flush` | `EntityFlushException`, `StaleEntityException`, `EntityRowMissingException`, `DatabaseClosedException` | `LogicException` |
 | `deleteBy` | `SqlException` (the entities are attached again) | `InvalidArgumentException` (no criterion) |
 | `waitAll()` | `EntityFlushException` | |
@@ -67,7 +67,7 @@ generator throw at the call.
 | `getSql()` | the statement that failed (empty if no query caused it) |
 | `getErrorCode()` | the driver error number (SQLite result code, MySQL error number), or `null` |
 | `isUniqueViolation()` | the statement hit a UNIQUE or primary key constraint: SQLite 2067, 1555 or 19 with a unique message, MySQL 1062. Use it to tell "name taken" from real failures |
-| `isTransient()` | running the same work again later can succeed: SQLite "database is locked", MySQL lock timeout (1205), deadlock (1213), too many connections, server gone away, cannot connect, a worker that is not running |
+| `isTransient()` | running the same work again later can succeed. The exact list is in [the table below](#error-codes-at-a-glance) |
 | `isOutcomeUnknown()` | see below |
 
 ### Outcome unknown
@@ -77,6 +77,69 @@ have been applied. A lost `COMMIT` is the typical case, and so is a statement th
 never also transient. **Never re-run such a statement blindly**: read the data first and decide. For an entity batch,
 libdb already does the safe thing: an `INSERT` that may have gone through is dropped and named, never repeated; an
 `UPDATE` is idempotent, so it is retried.
+
+## Error codes at a glance
+
+One table for every classification. `getErrorCode()` is the driver number, or a string for libdb's own failures. The
+columns are the answers of `isTransient()`, `isOutcomeUnknown()` and `isUniqueViolation()`, and whether a MySQL
+transaction is poisoned (every later statement and the `COMMIT` fail until it ends).
+
+| Code | Database | Meaning | Transient | Outcome unknown | Unique violation | Poisons a transaction |
+|------|----------|---------|:---------:|:---------------:|:----------------:|:---------------------:|
+| 5, 6 (and their extended codes, such as 261) | SQLite | database or table is locked (another process holds the file longer than the 5 s busy timeout) | yes | no | no | no |
+| 2067, 1555 | SQLite | UNIQUE or PRIMARY KEY constraint | no | no | **yes** | no |
+| 19 | SQLite | constraint failed; a unique violation when the message says UNIQUE or PRIMARY KEY | no | no | when the message says so | no |
+| 1062 | MySQL | duplicate entry | no | no | **yes** | no |
+| 1205 | MySQL | lock wait timeout | yes | no | no | no (only the statement is undone) |
+| 1213 | MySQL | deadlock: InnoDB rolled back the whole transaction | yes | no | no | **yes** |
+| 1040 | MySQL | too many connections | yes | no | no | no |
+| 1053 | MySQL | server shutdown in progress | yes | no | no | no |
+| 3024 | MySQL | statement cancelled by `max_execution_time` | yes | no | no | no |
+| 2002, 2003 | MySQL | cannot connect (socket, TCP) | yes | no | no | no |
+| 2006, 4031 | MySQL | server gone away, disconnected for inactivity: the statement **never reached** the server | yes (libdb reconnects once, outside a transaction) | no | no | **yes**, in a transaction |
+| 2013, or a statement that ran into `read-timeout` | MySQL | connection lost **while the server worked** (a lost `COMMIT` too) | **no** when the outcome is unknown (the code is on the transient list, but an unknown outcome is never transient); yes for a lost `SELECT` or a statement inside a transaction | **yes** for a write and for `COMMIT`; a lost `SELECT` or a lost statement inside a transaction is not unknown | no | **yes**, in a transaction |
+| `"worker"` | both | the worker thread crashed while running the statement | no | **yes** | no | the transaction is aborted |
+| `"worker"` | both | no worker is running, or the connection of the transaction was lost | yes | no | no | |
+| `"queue-limit"` | both | more than `queue-limit` queries are waiting | yes | no | no | no |
+
+Everything else is permanent: a syntax error, a missing table, a constraint other than unique, a refused password
+(1045). `SqlException` is the only class with a code; `EntityFlushException` carries the `SqlException` as its previous
+exception.
+
+### What to do after an outcome-unknown write
+
+Do not run it again blindly: if the first attempt went through, the second one doubles it. Read the state first, then
+decide. The way to make that cheap is to design writes that are safe to repeat:
+
+| Kind of write | How to make it safe | After an unknown outcome |
+|---------------|---------------------|--------------------------|
+| set a value (`coins = 50`, a home position) | an upsert or an `UPDATE ... SET x = ?`: running it twice gives the same row | run it again |
+| add to a value (`coins + 50`) | not repeatable. Put it in a transaction with a row that records it (below), or use `#[Version]` | read, compare, decide |
+| insert a row that must exist once | a unique key (`#[UniqueIndex]`, `#[Unique]`, a primary key) or `upsert()` / `orIgnore()` | run it again: a duplicate is a unique violation (`isUniqueViolation()`) and means "it did go through" |
+| a transfer or purchase | a transaction that also inserts a row with a unique id of the operation (an "idempotency key") | look for that row: present means it committed, absent means it did not |
+
+A lost `COMMIT` on a coin transfer, in full:
+
+```php
+$operation = bin2hex(random_bytes(8)); // the idempotency key: made once, reused by every retry
+try{
+    yield from $db->transaction(function(Transaction $tx) use ($operation, $from, $to) : \Generator{
+        // the unique key makes the transfer happen once: a second attempt fails here with a unique violation
+        yield from $tx->raw("INSERT INTO transfers (id, source, target, amount) VALUES (?, ?, ?, ?)", [$operation, $from, $to, 50])->run();
+        yield from $tx->raw("UPDATE wallets SET coins = coins - 50 WHERE owner = ?", [$from])->run();
+        yield from $tx->raw("UPDATE wallets SET coins = coins + 50 WHERE owner = ?", [$to])->run();
+    });
+}catch(SqlException $e){
+    if($e->isOutcomeUnknown()){
+        // the COMMIT may have gone through: the row of this operation tells
+        $done = yield from $db->raw("SELECT COUNT(*) FROM transfers WHERE id = ?", [$operation])->fetchValue();
+        // 1: it happened, do not repeat it. 0: it did not, run the whole transaction again (same $operation)
+    }
+}
+```
+
+This is also what `#[Version]` does for entities, and what libdb does for its own batches: an entity `INSERT` of unknown
+outcome is dropped and named, never repeated ([When a flush fails](#when-a-flush-fails)).
 
 ## When a flush fails
 
@@ -109,8 +172,9 @@ handlers. `close()` throws it for what could not be saved.
 - The failure was **temporary** (`isTransient()`). The batch is not split, also for `save()` and `add()`. New entities stay
   queued and changed ones stay unsaved (the exception says they will be retried), and libdb flushes again after
   **20 ticks, then 40, then 80, and never waits more than 100 ticks (5 seconds)**. A change made in the meantime does not
-  wait that long: the next flush is at most one second after the failure, however much changes, so a database that is
-  down is tried about once a second.
+  wait that long: a flush never comes sooner than one second after the failure, however much changes, so a database that is
+  down is tried about once a second at most. (The scheduled retry itself may be up to 5 seconds away; a new change
+  moves it to one second after the failure.)
 - An **internal error** (a `LogicException` of libdb or of the way it was used) is never treated as a rejected write: the
   entities are kept and sent again like after a temporary failure.
 - The outcome is **unknown**: an INSERT that may have gone through is dropped and named, never repeated. An UPDATE is
@@ -121,7 +185,7 @@ handlers. `close()` throws it for what could not be saved.
 | first retry | 20 ticks (1 s) |
 | next retries | 40, then 80 ticks |
 | longest wait | 100 ticks (5 s) |
-| closest to a failure that a retry may be | 1 s |
+| earliest a flush may follow a failure | 1 s |
 
 Inside a transaction the batch is rolled back to where it started and the error is thrown to your body.
 
@@ -185,6 +249,26 @@ protected function onDisable() : void{
 4. fails everything that still waits for a connection, and everything started afterwards, with
    `DatabaseClosedException` ("The database is closed"): the same type for both;
 5. throws `EntityFlushException` if some entities could not be saved, naming them. The database is closed anyway.
+
+### How long can shutdown take?
+
+`close()` has no time limit of its own, but every wait inside it is bounded. Worst cases with the default config (the
+numbers are derived from `connect-timeout` 5 s, `read-timeout` 30 s and the two flush rounds of `close()`):
+
+| Situation | Bound |
+|-----------|-------|
+| nothing to save, database healthy | milliseconds |
+| SQLite | a lock held by *another process* delays a statement by up to 5 s (the busy timeout); libdb's own connection is the only one in the process |
+| MySQL **cannot be reached** (down, firewall drops packets) | one connect attempt per flush round: up to `connect-timeout` (5 s) each, so up to about 10 s for the two rounds. A refused connection fails at once |
+| MySQL accepts the connection but **does not answer** | per round, the statement that waits (`BEGIN`, then the `ROLLBACK` of the failed batch on a new connection) is bounded by `read-timeout` (30 s) each, so up to about 60 s per round and **up to about 2 minutes** for the two rounds |
+| other queries already queued | each runs before the flush on its connection: add up to `read-timeout` for each one that is stuck |
+
+The second round only runs when the first one put work back because of a temporary failure. To bound it tighter, lower
+`read-timeout` (a statement that normally takes longer than that then fails with an unknown outcome, so keep it above
+your slowest query) and `connect-timeout`. The unsaved entities of a failed shutdown are named in the
+`EntityFlushException` (`getQueuedEntities()` and `describeQueued()` for a log line), so log them: they are what a replay
+would need. A crash or `SIGKILL` loses the changes of the last tick or of a pending retry, see
+[Entities](entities.md#when-is-sql-sent).
 
 It is safe to call twice. `waitAll()` is the same wait without the closing: it flushes, then blocks until every query has
 finished. Use it in tests, not in normal code.

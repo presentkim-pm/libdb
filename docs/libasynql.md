@@ -26,6 +26,362 @@ DSL later, one query at a time.
 The quickest way over is to keep your SQL: load your query files with `loadQueries()` (or paste each statement into
 `$db->raw()`), then move queries to the DSL or to entities one at a time.
 
+## A worked example: homes, before and after
+
+A plugin with `/sethome` and `/home` on libasynql. The files below are the whole "after": they live in
+[`tests/docs/migrated`](../tests/docs/migrated) and are analysed and run by the tests, so the code is known to work.
+
+**Before** (libasynql, callbacks). The `config.yml` has the `database:` section, and the SQL file is the one below.
+
+```php
+use poggit\libasynql\DataConnector;
+use poggit\libasynql\libasynql;
+use poggit\libasynql\SqlError;
+
+final class Main extends PluginBase{
+    private DataConnector $connector;
+
+    protected function onEnable() : void{
+        $this->saveDefaultConfig();
+        $this->connector = libasynql::create($this, $this->getConfig()->get("database"), [
+            "sqlite" => "sqlite.sql",
+            "mysql" => "mysql.sql",
+        ]);
+        $this->connector->executeGeneric("homes.init");
+    }
+
+    protected function onDisable() : void{
+        $this->connector->waitAll();
+        $this->connector->close();
+    }
+
+    public function onCommand(CommandSender $sender, Command $command, string $label, array $args) : bool{
+        $owner = $sender->getUniqueId()->toString();
+        $name = $args[0] ?? "home";
+        if($command->getName() === "sethome"){
+            $position = $sender->getPosition();
+            $this->connector->executeChange("homes.set", [
+                "owner" => $owner, "name" => $name, "world" => $position->getWorld()->getFolderName(),
+                "x" => $position->x, "y" => $position->y, "z" => $position->z,
+            ], function(int $changed) use ($sender, $name) : void{
+                $sender->sendMessage("Home " . $name . " saved");
+            }, function(SqlError $error) use ($sender) : void{
+                $sender->sendMessage("Could not save the home");
+            });
+            return true;
+        }
+        $this->connector->executeSelect("homes.get", ["owner" => $owner, "name" => $name], function(array $rows) use ($sender, $name) : void{
+            if($rows === []){
+                $sender->sendMessage("No home called " . $name);
+                return;
+            }
+            $sender->teleport(new Position($rows[0]["x"], $rows[0]["y"], $rows[0]["z"], /* the world of $rows[0]["world"] */));
+        });
+        return true;
+    }
+}
+```
+
+**After, step 1: keep the SQL.** The query files are the same format. Only the dialect header and the `-- #` lines matter,
+so the file did not change; here `resources/sqlite.sql`:
+
+```sql
+-- #! sqlite
+-- #{ homes
+-- #  { init
+CREATE TABLE IF NOT EXISTS homes (
+    owner TEXT NOT NULL,
+    name  TEXT NOT NULL,
+    world TEXT NOT NULL,
+    x     REAL NOT NULL,
+    y     REAL NOT NULL,
+    z     REAL NOT NULL,
+    PRIMARY KEY (owner, name)
+);
+-- #  }
+-- #  { set
+-- #    :owner string
+-- #    :name string
+-- #    :world string
+-- #    :x float
+-- #    :y float
+-- #    :z float
+INSERT OR REPLACE INTO homes (owner, name, world, x, y, z) VALUES (:owner, :name, :world, :x, :y, :z);
+-- #  }
+-- #  { get
+-- #    :owner string
+-- #    :name string
+SELECT world, x, y, z FROM homes WHERE owner = :owner AND name = :name;
+-- #  }
+-- #}
+```
+
+The MySQL file differs in the same way as before (`ON DUPLICATE KEY UPDATE` instead of `INSERT OR REPLACE`), see
+`resources/mysql.sql` in the example. `resources/config.yml` keeps the libasynql `database:` section.
+
+The three operations move into a class that takes the `Database`. Each callback becomes the code after a `yield from`,
+and the error callback becomes a `catch`:
+
+```php
+namespace migrated;
+
+use Generator;
+use kim\present\libdb\Database;
+use kim\present\libdb\DatabaseException;
+
+/** The homes of the old plugin, kept as SQL files: the libasynql queries now run through `named()`. */
+final class NamedHomes{
+    public function __construct(private readonly Database $db){
+    }
+
+    /**
+     * @return Generator<mixed, mixed, mixed, void>
+     * @throws DatabaseException
+     */
+    public function init() : Generator{
+        yield from $this->db->namedBatch("homes.init");
+    }
+
+    /**
+     * @return Generator<mixed, mixed, mixed, void>
+     * @throws DatabaseException
+     */
+    public function set(string $owner, string $name, string $world, float $x, float $y, float $z) : Generator{
+        yield from $this->db->named("homes.set", [
+            "owner" => $owner, "name" => $name, "world" => $world, "x" => $x, "y" => $y, "z" => $z
+        ])->execute();
+    }
+
+    /**
+     * @return Generator<mixed, mixed, mixed, array{world: string, x: float, y: float, z: float}|null>
+     * @throws DatabaseException
+     */
+    public function get(string $owner, string $name) : Generator{
+        $rows = yield from $this->db->named("homes.get", ["owner" => $owner, "name" => $name])->fetchAll();
+        if($rows === []){
+            return null;
+        }
+        // a row is a map of column name to the value as the driver returned it: convert it yourself
+        $row = $rows[0];
+        return ["world" => (string) $row["world"], "x" => (float) $row["x"], "y" => (float) $row["y"], "z" => (float) $row["z"]];
+    }
+}
+```
+
+The plugin class:
+
+```php
+namespace migrated;
+
+use Generator;
+use InvalidArgumentException;
+use kim\present\libdb\Database;
+use kim\present\libdb\DatabaseException;
+use kim\present\libdb\entity\EntityFlushException;
+use pocketmine\command\Command;
+use pocketmine\command\CommandSender;
+use pocketmine\player\Player;
+use pocketmine\plugin\PluginBase;
+use pocketmine\world\Position;
+use SOFe\AwaitGenerator\Await;
+
+final class Main extends PluginBase{
+    private Database $db;
+    private NamedHomes $homes;
+
+    protected function onEnable() : void{
+        $this->saveDefaultConfig();
+        $this->saveResource("sqlite.sql");
+        $this->saveResource("mysql.sql");
+        try{
+            // the "database:" section of the old libasynql config, unchanged
+            $this->db = Database::create($this, $this->getConfig()->get("database"));
+            $this->db->loadQueries([
+                "sqlite" => $this->getResource("sqlite.sql"),
+                "mysql" => $this->getResource("mysql.sql"),
+            ]);
+        }catch(InvalidArgumentException $e){
+            $this->getLogger()->error("Bad database setup: " . $e->getMessage());
+            $this->getServer()->getPluginManager()->disablePlugin($this);
+            return;
+        }
+        $this->homes = new NamedHomes($this->db);
+        Await::f2c(function() : Generator{
+            try{
+                yield from $this->homes->init();
+            }catch(DatabaseException $e){
+                $this->getLogger()->error("Cannot create the tables: " . $e->getMessage());
+                $this->getServer()->getPluginManager()->disablePlugin($this);
+            }
+        });
+    }
+
+    protected function onDisable() : void{
+        if(!isset($this->db)){
+            return;
+        }
+        try{
+            $this->db->close(); // the replacement of $connector->waitAll() and $connector->close()
+        }catch(EntityFlushException $e){
+            $this->getLogger()->error("Not everything was saved: " . $e->getMessage());
+        }
+    }
+
+    public function onCommand(CommandSender $sender, Command $command, string $label, array $args) : bool{
+        if(!$sender instanceof Player){
+            return true;
+        }
+        $owner = $sender->getUniqueId()->toString();
+        $name = $args[0] ?? "home";
+        if($command->getName() === "sethome"){
+            $position = $sender->getPosition();
+            Await::f2c(function() use ($sender, $owner, $name, $position) : Generator{
+                try{
+                    yield from $this->homes->set(
+                        $owner,
+                        $name,
+                        $position->getWorld()->getFolderName(),
+                        $position->x,
+                        $position->y,
+                        $position->z
+                    );
+                }catch(DatabaseException $e){ // where the $onError callback was
+                    $this->getLogger()->error($e->getMessage());
+                    $sender->sendMessage("Could not save the home");
+                    return;
+                }
+                $sender->sendMessage("Home " . $name . " saved");
+            });
+            return true;
+        }
+        Await::f2c(function() use ($sender, $owner, $name) : Generator{
+            try{
+                $home = yield from $this->homes->get($owner, $name);
+            }catch(DatabaseException $e){
+                $this->getLogger()->error($e->getMessage());
+                $sender->sendMessage("Could not read the home");
+                return;
+            }
+            $world = $home === null ? null : $this->getServer()->getWorldManager()->getWorldByName($home["world"]);
+            if($home === null || $world === null){
+                $sender->sendMessage("No home called " . $name);
+                return;
+            }
+            if($sender->isConnected()){
+                $sender->teleport(new Position($home["x"], $home["y"], $home["z"], $world));
+            }
+        });
+        return true;
+    }
+}
+```
+
+Differences that you can see in it: `Database::create()` and `loadQueries()` replace `libasynql::create()` (a bad config or
+a malformed query file throws `InvalidArgumentException` at once); `executeChange()` becomes `named(...)->execute()`,
+`executeSelect()` becomes `named(...)->fetchAll()`, and `executeGeneric()` of an `init` with several statements becomes
+`namedBatch()`; the answer of the select is the same list of rows, `waitAll()` and `close()` become one `close()`.
+
+**After, step 2: entities.** When the query files get in the way, the same three operations written with an entity. There
+is no SQL and no row array:
+
+```php
+namespace migrated;
+
+use kim\present\libdb\entity\attribute\AutoIncrement;
+use kim\present\libdb\entity\attribute\Id;
+use kim\present\libdb\entity\attribute\TableName;
+use kim\present\libdb\entity\attribute\UniqueIndex;
+use kim\present\libdb\entity\attribute\Varchar;
+use kim\present\libdb\entity\Entity;
+
+/** The homes as an entity. An entity needs a single id, so the (owner, name) key of the old table becomes a unique index. */
+#[TableName("player_homes")]
+final class MigratedHome extends Entity{
+    #[Id, AutoIncrement]
+    public int $id;
+    #[Varchar(36), UniqueIndex("owner_name")]
+    public string $owner;
+    #[Varchar(32), UniqueIndex("owner_name")]
+    public string $name;
+    #[Varchar(64)]
+    public string $world = "world";
+    public float $x = 0.0;
+    public float $y = 0.0;
+    public float $z = 0.0;
+}
+```
+
+```php
+namespace migrated;
+
+use Generator;
+use kim\present\libdb\Database;
+use kim\present\libdb\DatabaseException;
+
+/** The same three operations as NamedHomes, written with an entity: no SQL files, no row arrays. */
+final class EntityHomes{
+    public function __construct(private readonly Database $db){
+    }
+
+    /**
+     * @return Generator<mixed, mixed, mixed, void>
+     * @throws DatabaseException
+     */
+    public function init() : Generator{
+        yield from $this->db->entities(MigratedHome::class)->createTable();
+    }
+
+    /**
+     * @return Generator<mixed, mixed, mixed, void>
+     * @throws DatabaseException
+     */
+    public function set(string $owner, string $name, string $world, float $x, float $y, float $z) : Generator{
+        $repo = $this->db->entities(MigratedHome::class);
+        $home = yield from $repo->findOrCreate(["owner" => $owner, "name" => $name]); // found, or new and queued
+        $home->world = $world;
+        $home->x = $x;
+        $home->y = $y;
+        $home->z = $z;
+        yield from $repo->save($home); // wait until it is written, like the callback of executeChange()
+    }
+
+    /**
+     * @return Generator<mixed, mixed, mixed, MigratedHome|null>
+     * @throws DatabaseException
+     */
+    public function get(string $owner, string $name) : Generator{
+        return yield from $this->db->entities(MigratedHome::class)->findOneBy(["owner" => $owner, "name" => $name]);
+    }
+}
+```
+
+`NamedHomes` and `EntityHomes` have the same methods, so `Main` changes in one line (`new EntityHomes($this->db)`; its
+`get()` returns a `MigratedHome` instead of an array, so `$home["x"]` becomes `$home->x`). Two things to know:
+
+- An entity has **one** `#[Id]`. The old table has the composite key `(owner, name)`, so the entity gets a made-up `id` and
+  a unique index over the two columns, and it lives in a **new table** (`player_homes`). Copy the old rows once, for
+  example in a `$db->migrate()` step: `INSERT INTO player_homes (owner, name, world, x, y, z) SELECT owner, name, world, x, y, z FROM homes`.
+  libdb will not use a table that does not have the columns of the class ([Schema](schema.md)).
+- `set()` ends with `save()`, which is what makes it behave like the callback of `executeChange()`: it returns after the row is
+  written. Without it, the write goes out at the end of the tick.
+
+## How behaviour differs
+
+| | libasynql | libdb |
+|---|-----------|-------|
+| Result delivery | callbacks | generators (`yield from`), or `$db->async(...)->then(...)` |
+| Errors | an optional `$onError` callback with `SqlError` | an exception at the `yield from` (`DatabaseException`); failures nobody awaits go to `onError()` and the log |
+| Closing | `waitAll()`, then `close()` | `close()` flushes entities, waits and closes. It **blocks** the server thread and throws `EntityFlushException` when something could not be saved ([Errors](errors.md#shutdown)). `waitAll()` exists too, for tests |
+| Transactions | no transaction API | `$db->transaction()`: one connection, commit or rollback for you, [Transactions](transactions.md) |
+| Statement parameters | `:name` of the query file | `:name` or `?` in `raw()`, `:name` in query files; mixing both in one statement throws `InvalidArgumentException` |
+| Rows | `list<array<string, mixed>>` as the driver returned them | the same for raw and named queries; typed `ResultRow` for the DSL; objects for entities |
+| Inserted id | the callback gets the insert id and the affected rows | `insertId()` and `execute()` are separate calls. libdb never generates `INSERT ... RETURNING`; write it yourself in `raw()` if your server version has it |
+| SQLite connections | | always one connection, whatever `worker-limit` says |
+| SQLite lock | | libdb transactions and batches use `BEGIN IMMEDIATE`: they take the write lock at once, and wait up to 5 s for it |
+| MySQL pool | `worker-limit` | `worker-limit` (1 to 16) connections; ordering between queries you start together is not defined |
+| Collation of new text columns | whatever your `CREATE TABLE` says (on MySQL the server default, which is case-insensitive) | tables that libdb creates are case-sensitive (`utf8mb4_bin`) |
+| Cache | none | entities: loaded rows are kept while you reference them and are the same object every time |
+
 ## What does not carry over
 
 - **`{`/`}` substitution** of identifiers does not exist. Build table and column names through `Table` objects.
@@ -53,7 +409,7 @@ The quickest way over is to keep your SQL: load your query files with `loadQueri
    [README](../README.md#install)) and shade them into your phar.
 2. Keep the `database:` section of your config. Remove `libasynql_version` when you like.
 3. Replace `libasynql::create()` with `Database::create()`, and `close()` with a `try` / `catch` around `$db->close()`
-   ([Getting started](getting-started.md#3-open-the-database-create-the-tables-close-it-again)).
+   ([Getting started](getting-started.md#3-mainphp-the-whole-file)).
 4. Load your query files with `$db->loadQueries(["sqlite" => ..., "mysql" => ...])` and replace each
    `$connector->executeX("name", $args, $onSuccess, $onError)` with `yield from $db->named("name", $args)->fetchAll()` (or
    `execute()`, `insertId()`, `run()`). The query names stay the same.
@@ -64,8 +420,9 @@ The quickest way over is to keep your SQL: load your query files with `loadQueri
 8. Over time, move hot or repetitive queries to entities ([Entities](entities.md)), where a property assignment replaces
    an `UPDATE`.
 
-Both libraries can be used in one plugin while you move over, each with its own connections. On a SQLite file, keep
-writes to one library at a time to avoid lock waits.
+Both libraries can be used in one plugin while you move over, each with its own connections. On a SQLite file that
+means two writers: libdb waits up to 5 s for a lock that libasynql holds, and takes the write lock at the start of each
+of its transactions (`BEGIN IMMEDIATE`), so keep writes to one library at a time to avoid lock waits.
 
 ## Next
 

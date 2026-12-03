@@ -32,7 +32,7 @@ The transaction commits when the body returns and rolls back when it throws, and
 
 Everything you touch is used from the **server thread only**: `Database`, `Transaction`, repositories and entities. Your
 transaction body, your `yield from` continuations, and the callbacks `onError()` and `onSlowQuery()` run on the server
-thread,. The SQL itself runs on worker threads, but you never see them. So:
+thread. The SQL itself runs on worker threads, but you never see them. So:
 
 - do not pass an entity, a repository or `$tx` to an `AsyncTask` or another thread;
 - you need no locks around your own data;

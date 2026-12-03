@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace coinshomes;
 
-use Closure;
 use Generator;
 use InvalidArgumentException;
 use kim\present\libdb\Database;
@@ -19,13 +18,9 @@ use pocketmine\player\Player;
 use pocketmine\plugin\PluginBase;
 use pocketmine\world\Position;
 use SOFe\AwaitGenerator\Await;
-use Throwable;
 
 final class Main extends PluginBase implements Listener{
     private Database $db;
-    private bool $ready = false;
-    /** @var list<array{Closure() : void, Closure(Throwable) : void}> coroutines that wait for the tables */
-    private array $waiting = [];
     /** @var array<string, PlayerData> the loaded rows of the players that are online, by uuid */
     private array $players = [];
 
@@ -43,24 +38,16 @@ final class Main extends PluginBase implements Listener{
             $this->getLogger()->error("Database: " . $e->getMessage());
         });
 
+        // Start it now and do not wait for it: finders and writes of an entity class wait for its createTable() on
+        // their own, so a player who joins meanwhile is safe. Await it only to learn that it failed.
         Await::f2c(function() : Generator{
             try{
                 yield from $this->db->entities(PlayerData::class)->createTable();
                 yield from $this->db->entities(Home::class)->createTable();
             }catch(DatabaseException $e){
                 $this->getLogger()->error("Cannot create the tables: " . $e->getMessage());
-                foreach($this->waiting as [, $reject]){
-                    $reject($e);
-                }
-                $this->waiting = [];
                 $this->getServer()->getPluginManager()->disablePlugin($this);
-                return;
             }
-            $this->ready = true;
-            foreach($this->waiting as [$resolve]){
-                $resolve();
-            }
-            $this->waiting = [];
         });
         $this->getServer()->getPluginManager()->registerEvents($this, $this);
     }
@@ -70,25 +57,11 @@ final class Main extends PluginBase implements Listener{
             return;
         }
         try{
-            $this->db->close(); // blocks until the unsaved data is written
+            // writes the unsaved changes of the players who are still online too, then blocks until they are written
+            $this->db->close();
         }catch(EntityFlushException $e){
             $this->getLogger()->error("Not everything was saved: " . $e->getMessage());
         }
-    }
-
-    /**
-     * Returns when the tables exist. A player can join before that when the database is slow.
-     *
-     * @return Generator<mixed, mixed, mixed, void>
-     * @throws DatabaseException if the tables could not be created
-     */
-    private function awaitReady() : Generator{
-        if($this->ready){
-            return;
-        }
-        yield from Await::promise(function(Closure $resolve, Closure $reject) : void{
-            $this->waiting[] = [$resolve, $reject];
-        });
     }
 
     public function onJoin(PlayerJoinEvent $event) : void{
@@ -96,7 +69,6 @@ final class Main extends PluginBase implements Listener{
         $uuid = $player->getUniqueId()->toString();
         Await::f2c(function() use ($player, $uuid) : Generator{
             try{
-                yield from $this->awaitReady();
                 $data = yield from $this->db->entities(PlayerData::class)->findOrCreate(["uuid" => $uuid]);
             }catch(DatabaseException $e){
                 $this->getLogger()->error("Cannot load the data of " . $player->getName() . ": " . $e->getMessage());
@@ -137,14 +109,12 @@ final class Main extends PluginBase implements Listener{
             $sender->sendMessage("This command is for players");
             return true;
         }
-        if(!$this->ready){
-            $sender->sendMessage("The database is not ready yet, try again in a moment");
-            return true;
-        }
         $uuid = $sender->getUniqueId()->toString();
         switch($command->getName()){
             case "coins":
-                // commands run synchronously: the loaded row is the cache, and it may not be loaded yet
+                // A command answers at once, so it cannot wait for the database. The coins are read on every command, so
+                // the row of each online player is kept in $players (loaded on join) and read from memory. A home is
+                // used rarely, so the commands below query it each time instead of caching it.
                 $data = $this->players[$uuid] ?? null;
                 if($data === null){
                     $sender->sendMessage("Your data is still loading");
@@ -179,6 +149,8 @@ final class Main extends PluginBase implements Listener{
                 $home->x = $position->x;
                 $home->y = $position->y;
                 $home->z = $position->z;
+                // write it now and wait, so that "saved" is true: without this the INSERT goes out at the end of the tick
+                yield from $this->db->entities(Home::class)->save($home);
             }catch(DatabaseException $e){
                 $this->getLogger()->error($e->getMessage());
                 $player->sendMessage("Could not save the home");

@@ -140,9 +140,20 @@ Notes:
 
 ## SQLite settings that libdb applies
 
-Every SQLite connection runs with `foreign_keys = ON`, a 5 second busy timeout, and `temp_store = MEMORY`. A file
+Every SQLite connection runs with `foreign_keys = ON`, a 5 second busy timeout, `temp_store = MEMORY` and
+`cache_size = -16000` (a negative number is in KiB: a page cache of about 16 MB per connection). A file
 database also gets `journal_mode = WAL` and `synchronous = NORMAL`: after a process crash nothing that was committed
 is lost, but a power loss can lose the last few commits (never the integrity of the file).
+
+## MySQL connection settings that libdb applies
+
+Every connection sets the character set `utf8mb4` and then runs your `init-commands` in order. They run again on every
+reconnect. If one of them fails, the connection fails with an `SqlException` ("Failed to connect to MySQL: ...") that
+names the error, so a typo in `init-commands` is found at start. libdb does not set `sql_mode` or `time_zone`: dates
+of entities are stored as unix milliseconds and do not depend on the time zone. Tables are created as `InnoDB` with
+`utf8mb4`, and text columns with an explicit collation ([Schema](schema.md#text-and-collation)).
+
+Which server and SQLite versions work: [Compatibility](compatibility.md).
 
 ## Next
 

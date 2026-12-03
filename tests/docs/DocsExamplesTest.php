@@ -28,6 +28,9 @@ namespace kim\present\libdb\tests\docs;
 
 use coinshomes\Home;
 use coinshomes\PlayerData;
+use migrated\EntityHomes;
+use migrated\MigratedHome;
+use migrated\NamedHomes;
 use kim\present\libdb\Database;
 use kim\present\libdb\entity\EntityFlushException;
 use kim\present\libdb\SchemaMismatchException;
@@ -49,6 +52,9 @@ final class DocsExamplesTest extends TestCase{
         require_once __DIR__ . "/coinshomes/src/coinshomes/PlayerData.php";
         require_once __DIR__ . "/coinshomes/src/coinshomes/Home.php";
         require_once __DIR__ . "/quickstart/src/quickstart/PlayerData.php";
+        require_once __DIR__ . "/migrated/src/migrated/MigratedHome.php";
+        require_once __DIR__ . "/migrated/src/migrated/NamedHomes.php";
+        require_once __DIR__ . "/migrated/src/migrated/EntityHomes.php";
     }
 
     protected function setUp() : void{
@@ -62,7 +68,7 @@ final class DocsExamplesTest extends TestCase{
     }
 
     public function testThePluginsDeclareTheirEntryPoints() : void{
-        foreach(["quickstart" => "quickstart\\Main", "coinshomes" => "coinshomes\\Main"] as $directory => $main){
+        foreach(["quickstart" => "quickstart\\Main", "coinshomes" => "coinshomes\\Main", "migrated" => "migrated\\Main"] as $directory => $main){
             $yml = file_get_contents(__DIR__ . "/$directory/plugin.yml");
             self::assertIsString($yml);
             self::assertStringContainsString("main: $main\n", $yml);
@@ -183,6 +189,32 @@ final class DocsExamplesTest extends TestCase{
         GeneratorRunner::await($repo->createTable()); // passes now
     }
 
+    public function testTheMigratedHomesWorkWithQueryFilesAndWithEntities() : void{
+        // docs/libasynql.md: the same operations, once with the libasynql query files and once with an entity
+        $dialect = TestDatabase::isMysql() ? "mysql" : "sqlite";
+        $this->db->loadQueries([$dialect => (string) file_get_contents(__DIR__ . "/migrated/resources/$dialect.sql")]);
+        $named = new NamedHomes($this->db);
+        $entities = new EntityHomes($this->db);
+        GeneratorRunner::await($named->init());
+        GeneratorRunner::await($entities->init());
+
+        GeneratorRunner::await($named->set("u-1", "base", "nether", 1.5, 2.0, 3.0));
+        GeneratorRunner::await($named->set("u-1", "base", "world", 4.0, 5.0, 6.0)); // replaces the row
+        self::assertSame(
+            ["world" => "world", "x" => 4.0, "y" => 5.0, "z" => 6.0],
+            GeneratorRunner::await($named->get("u-1", "base"))
+        );
+        self::assertNull(GeneratorRunner::await($named->get("u-1", "other")));
+
+        GeneratorRunner::await($entities->set("u-1", "base", "nether", 1.5, 2.0, 3.0));
+        GeneratorRunner::await($entities->set("u-1", "base", "world", 4.0, 5.0, 6.0));
+        $home = GeneratorRunner::await($entities->get("u-1", "base"));
+        self::assertInstanceOf(MigratedHome::class, $home);
+        self::assertSame(["world", 4.0, 5.0, 6.0], [$home->world, $home->x, $home->y, $home->z]);
+        self::assertNull(GeneratorRunner::await($entities->get("u-1", "other")));
+        self::assertSame(1, GeneratorRunner::await($this->db->entities(MigratedHome::class)->count()));
+    }
+
     /** @return array<string, array{string, list<string>}> page => the files that it shows whole */
     public static function shownFiles() : array{
         return [
@@ -192,11 +224,19 @@ final class DocsExamplesTest extends TestCase{
                 "quickstart/src/quickstart/PlayerData.php",
                 "quickstart/src/quickstart/Main.php",
             ]],
+            "docs/libasynql.md" => ["docs/libasynql.md", [
+                "migrated/resources/sqlite.sql",
+                "migrated/src/migrated/NamedHomes.php",
+                "migrated/src/migrated/MigratedHome.php",
+                "migrated/src/migrated/EntityHomes.php",
+                "migrated/src/migrated/Main.php",
+            ]],
             "docs/getting-started.md" => ["docs/getting-started.md", [
                 "coinshomes/plugin.yml",
                 "coinshomes/resources/config.yml",
                 "coinshomes/src/coinshomes/PlayerData.php",
                 "coinshomes/src/coinshomes/Home.php",
+                "coinshomes/src/coinshomes/Main.php",
             ]],
         ];
     }

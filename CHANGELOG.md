@@ -4,14 +4,10 @@ All notable changes to libdb are listed here. The format follows [Keep a Changel
 
 ## Stability
 
-libdb is not 1.0 yet. Until then a minor version (0.x to 0.y) may contain breaking changes; patch versions only fix
-bugs. Every breaking change and every deprecation is listed in this file, under "Changed" with a "Breaking:" prefix.
-
-The public API is what the documentation shows: `Database`, `DatabaseConfig`, `MysqlSsl`, `Transaction`, `DatabaseStats`,
-`Async`, the exceptions, `Entity` with its attributes, `EntityRepository` and `EntityQuery`, the table and column
-classes, the query builders and expressions (`Op`, `Expression`, `ResultRow`, ...) and `SchemaInspector`.
-Classes and methods tagged `@internal`, and everything in the `driver`, `thread`, `psf`, `dialect` and `migration`
-namespaces, can change in any release. Do not call them.
+What is public API, which data formats libdb writes, and how deprecations work are described in
+[docs/stability.md](docs/stability.md). In short: until 1.0 a minor version (0.x to 0.y) may contain breaking changes
+and a patch version only fixes bugs. Every breaking change is listed under "Changed" with a "Breaking:" prefix, and every
+deprecation under "Deprecated".
 
 ## Unreleased
 
@@ -36,6 +32,10 @@ Entities
   `COMMIT`.
 - Finders wait for writes that are on their way, so they see your own changes. Loading the same row twice returns the
   same object.
+- `createTable()` and `addMissingColumns()` are barriers: while one runs, the finders and writes of that entity class
+  (from any repository object of the database) wait for it, and fail with its exception if it failed. A plugin does not
+  need a "tables are ready" flag. Raw and DSL queries and `createMissing()` do not wait, and neither do repositories of
+  a transaction.
 - `Entity::onLoad()` runs after a row is loaded or refreshed.
 - `#[Version]` is an optimistic lock (`StaleEntityException`), `#[Counter]` sends the difference instead of the value.
 - `DateTimeImmutable` properties (stored as BIGINT milliseconds).
@@ -66,6 +66,12 @@ Queries and schema
 - Text columns are case-sensitive on both databases (MySQL `utf8mb4_bin`). `Column::caseInsensitive()` and
   `#[CaseInsensitive]` change that per column.
 
+Documentation
+- [Stability](docs/stability.md), [Compatibility](docs/compatibility.md), the entity [guarantees](docs/entities.md#guarantees),
+  one table of [error codes](docs/errors.md#error-codes-at-a-glance), the recipe for an outcome-unknown write, the
+  [worst-case shutdown time](docs/errors.md#how-long-can-shutdown-take) and a worked libasynql
+  [before/after plugin](docs/libasynql.md#a-worked-example-homes-before-and-after).
+
 Running and operating
 - SQLite and MySQL on worker threads, with an await-generator API. `Database::async($generator)->then($ok, $err)` for
   plugins that do not use await-generator.
@@ -87,7 +93,7 @@ Running and operating
 
 - A failed flush no longer loses work silently. After a temporary failure (lock timeout, deadlock, lost connection) new
   entities are queued again and changes are kept. The next try comes after 20 ticks, then 40, 80 and 100 ticks at most
-  (5 seconds); a new change waits at most one second after a failure. The batch is not split, so there is no busy
+  (5 seconds); a new change brings the next try forward, but never closer than one second to the failure. The batch is not split, so there is no busy
   timeout per statement.
 - A rejected `INSERT` is dropped. A rejected `UPDATE` is reverted to the last saved values and reported with
   `EntityFlushException::getRevertedEntities()`; it never blocks later flushes or `close()`. An `INSERT` with unknown
@@ -97,9 +103,10 @@ Running and operating
 - After `Database::close()`, sending a query, persisting, saving or changing an entity throws
   `DatabaseClosedException` (it was a `LogicException` in earlier snapshots). Work that was waiting at close fails with
   the same exception.
-- A MySQL connection is retried only on error 2006, and only outside a transaction. A connection lost in the middle of
-  a statement (2013, or a lost `COMMIT`) reports "outcome unknown" instead of risking a double write. Errors 1040,
-  1053, 2003, 3024 and 4031 count as transient.
+- A MySQL connection is retried only on error 2006 (and 4031), and only outside a transaction. A connection lost in the
+  middle of a statement (2013, or a lost `COMMIT`) reports "outcome unknown" instead of risking a double write. The
+  transient MySQL errors are 1040, 1053, 1205, 1213, 2002, 2003, 2006, 3024 and 4031, and 2013 unless the outcome is
+  unknown. The full table is in [docs/errors.md](docs/errors.md#error-codes-at-a-glance).
 - `DatabaseConfig::sqlite()` has no `$workers` argument: SQLite always uses one connection.
 - `Transaction` has no public internal methods. They live in an internal class.
 - SQLite connections use WAL with `synchronous = NORMAL`, `temp_store = MEMORY` and a 16 MB page cache.

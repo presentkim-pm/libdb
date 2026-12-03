@@ -10,7 +10,15 @@ yield from $db->entities(User::class)->createTable();   // an entity
 yield from $db->createMissing($users, $posts);          // Table objects. List a referenced table before the ones that reference it
 ```
 
-Both create the table (`CREATE TABLE IF NOT EXISTS`) and its indexes, then **check** a table that already exists.
+Both create the table (`CREATE TABLE IF NOT EXISTS`) and its indexes, then **check** a table that already exists. Use
+`createTable()` for entities (the class is the definition) and `createMissing()` for `Table` objects of the DSL; the
+second one does not take entity classes.
+
+**Entities need no "ready" step.** `createTable()` and `addMissingColumns()` hold back every finder and write of that entity
+class until they are done, so you can start them in `onEnable` and go on. `yield from` them only if you want to know that
+they succeeded: a failure is also thrown into everything that was waiting for them. Raw and DSL queries (and
+`createMissing()`) do **not** wait, and neither do the repositories of a transaction: create the tables before you open
+one.
 
 ### What the check compares
 

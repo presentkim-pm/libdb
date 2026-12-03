@@ -34,7 +34,8 @@ final class Main extends PluginBase implements Listener{
             $data = yield from $this->db->entities(PlayerData::class)->findOrCreate([
                 "uuid" => $player->getUniqueId()->toString()
             ]);
-            $data->coins += 10; // that is all: libdb sends the UPDATE for you
+            // a demo: every join gives 10 coins. Assigning is all it takes, libdb sends the UPDATE for you
+            $data->coins += 10;
             if($player->isConnected()){
                 $player->sendMessage("You have " . $data->coins . " coins");
             }

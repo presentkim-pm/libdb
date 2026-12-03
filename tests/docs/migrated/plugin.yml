@@ -1,0 +1,11 @@
+name: Migrated
+version: 1.0.0
+api: 5.0.0
+main: migrated\Main
+commands:
+  sethome:
+    description: Save your position as a home
+    usage: /sethome [name]
+  home:
+    description: Teleport to a home
+    usage: /home [name]

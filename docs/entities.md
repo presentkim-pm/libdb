@@ -61,6 +61,12 @@ final class User extends Entity{
 | `#[Version]` | int | The optimistic lock of the row, see [Versions and counters](#versions-and-counters) |
 | `#[Counter]` | int, float | Changes are sent as `column = column + delta`, see [Versions and counters](#versions-and-counters) |
 
+**Groups of indexes.** `#[Index("group")]` and `#[UniqueIndex("group")]` collect columns: all properties that name the
+same group make **one** index over those columns, in the order the properties are declared. Without a group, each
+property gets an index of its own. The name is only a label for the grouping (the index is called
+`idx_<table>_<columns>`, or `uq_<table>_<columns>` for a unique one), and a group of `#[Index]` and one of
+`#[UniqueIndex]` with the same label are two different indexes.
+
 A default value in the class (`public int $coins = 0;`) becomes the `DEFAULT` of the column when it is an int, float,
 string, bool or backed enum, and it is what a new object starts with. Only public, non-static properties are stored.
 
@@ -156,6 +162,24 @@ If a value must not be lost, `yield from $repo->save($entity)` before you tell t
 
 The end-of-tick flush exists with `Database::create()`. A `Database::createDirect()` database (tests) has no
 scheduler: call `flush()`, `save()`, `add()`, `$db->flush()`, `$db->waitAll()` or `$db->close()`.
+
+## Guarantees
+
+What libdb promises about entity writes. `Database::create()` and several MySQL workers are assumed, as in a server.
+([Transactions](transactions.md#guarantees) has the same for raw queries.)
+
+| Question | Answer |
+|----------|--------|
+| **Is a tick batch atomic?** | Yes. The changes and new rows of **all repositories** of the tick go out as one transaction (`BEGIN IMMEDIATE` on SQLite, `BEGIN` on MySQL, then `COMMIT`): all of it is written, or none. |
+| **What if the database rejects one row?** | The batch is rolled back and its statements run again **one by one**: the valid rows are written, and the rejected one is reported ([Errors](errors.md#when-a-flush-fails)). So "all or nothing" holds for success, a temporary failure and an unknown outcome, not for a rejection. A temporary failure is not split, the batch is retried whole. |
+| **Which isolation level?** | A batch only writes. On MySQL it runs in the isolation level of the server (`REPEATABLE READ` for InnoDB, changeable with `init-commands`), on SQLite it holds the write lock. `#[Version]` does not depend on the level: it is a single `UPDATE ... WHERE version = ?`. |
+| **In what order do statements run?** | In a batch: all `INSERT`s, then all `UPDATE`s, then all `DELETE`s, across repositories. Between batches: one at a time, in the order they were started, also with several MySQL connections, so a later batch never commits before an earlier one. |
+| **Is a batch ordered against my finders?** | Yes. A finder (and `refresh()`, `where()...fetch*()`, `count()`) first sends the writes that wait, **of every repository**, and waits for the batch that is in flight, so it sees your changes. A `findById()` that hits a loaded entity is a memory read and sends nothing. |
+| **Do raw queries and the DSL see unsent entity changes?** | No. `$db->raw()`, `$db->select()` and the like do not flush entities. `yield from $repo->flush()` (or `$db->flush()`) before them when they must see your changes. |
+| **Do two ticks overlap?** | No. A second batch waits for the first. A change made while a batch is in flight goes into the next one. |
+| **What if the server crashes?** | The database holds a whole batch or none of it. Changes that were not sent yet are lost ([What survives a crash](#when-is-sql-sent)). |
+| **What happens to the entities of a failed batch?** | Rejected rows are dropped (INSERT) or reverted (UPDATE) and named in the `EntityFlushException`. After a temporary failure they stay queued and are retried, after 1 s, then 2 s, 4 s and at most every 5 s. |
+| **Several servers?** | Entities are cached per process. Another server's change is not seen until `refresh()`, `fresh: true` or `invalidate()`: [Several servers](multi-server.md). |
 
 ## Finding
 
@@ -258,7 +282,7 @@ yield from $repo->remove($home);
 - The index is also what makes `findBy(["owner" => ...])` fast: the first column of a composite index serves queries on
   that column alone. Without any index on `owner` the finder scans the table.
 - If you do not need unique names, use `#[Index] public string $owner;` instead.
-- The whole example, with commands, is in [Getting started](getting-started.md#5-commands-and-homes).
+- The whole example, with commands, is in [Getting started](getting-started.md#4-what-the-parts-do).
 
 ## Versions and counters
 

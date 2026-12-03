@@ -49,7 +49,8 @@ An async SQL library for plugins that replaces [poggit/libasynql][libasynql-url]
 back as [await-generator][await-generator-url] generators, so the server thread is never blocked.
 
 - **Write the class, nothing else** : typed public properties and a few attributes. libdb creates the table, loads rows as
-  objects and tracks your changes. Everything of a tick is sent in one batch, and loaded rows are kept in memory
+  objects and tracks your changes. Everything of a tick is sent in one batch, and loaded rows stay in memory only while your code holds them (weak
+  references)
 - **Typed query DSL and raw SQL** : joins, aggregates and upserts with typed columns, or plain SQL with `?` and `:name`
   parameters when you want full control
 - **SQLite and MySQL** : the same code runs on both. A MySQL pool is configurable, SQLite uses one connection
@@ -65,6 +66,7 @@ back as [await-generator][await-generator-url] generators, so the server thread 
 | PHP | **8.4 or newer**, with `sqlite3` and/or `mysqli` for the database you use |
 | Server | PocketMine-MP 5 (stock or [axolotl-pm/PocketMine-MP][axolotl-url]) with `pmmpthread` |
 | Library | [`sof3/await-generator`](https://packagist.org/packages/sof3/await-generator) 3.6.1 or newer (Composer installs it) |
+| Database | SQLite 3.24 or newer, or MySQL 8.0 or newer (tested on 8.4). See [Compatibility](docs/compatibility.md) |
 
 > [!IMPORTANT]
 > libdb needs PHP 8.4, so **your server must run PHP 8.4**. Many hosts still ship PHP 8.2 or 8.3 with PocketMine-MP 5.
@@ -90,7 +92,8 @@ plugin, so they are shaded with it.
 
 ## 🚀 Quick start
 
-A plugin that gives every joining player 10 coins and remembers them. Its complete source is in
+A plugin that gives every joining player 10 coins and remembers them (a demo: a real plugin would give coins for something
+the player did). Its complete source is in
 [`tests/docs/quickstart`](tests/docs/quickstart) and is analysed by PHPStan on every build.
 
 `plugin.yml`:
@@ -174,7 +177,8 @@ final class Main extends PluginBase implements Listener{
             $data = yield from $this->db->entities(PlayerData::class)->findOrCreate([
                 "uuid" => $player->getUniqueId()->toString()
             ]);
-            $data->coins += 10; // that is all: libdb sends the UPDATE for you
+            // a demo: every join gives 10 coins. Assigning is all it takes, libdb sends the UPDATE for you
+            $data->coins += 10;
             if($player->isConnected()){
                 $player->sendMessage("You have " . $data->coins . " coins");
             }
@@ -187,8 +191,9 @@ final class Main extends PluginBase implements Listener{
 [the primer](docs/getting-started.md#await-generator-in-2-minutes) explains them in two minutes. Join, then restart the
 server: the coins are still there, in `plugin_data/Quickstart/data.sqlite`.
 
-This minimal plugin has no error handling, and a player could join before the table exists.
-[Getting started](docs/getting-started.md) shows `try` / `catch`, a readiness gate and a safe `close()`.
+This minimal plugin has no error handling: if the database fails, the error ends up in the server log and the player gets
+no message. A player who joins while `createTable()` is still running is safe: libdb makes the queries of that entity wait for it.
+[Getting started](docs/getting-started.md) shows `try` / `catch`, commands and a safe `close()`.
 
 -----
 
@@ -198,35 +203,38 @@ This minimal plugin has no error handling, and a player could join before the ta
 |------|---------------|
 | [Getting started](docs/getting-started.md) | The full first plugin (coins and homes), await-generator primer, errors, shutdown |
 | [Configuration](docs/configuration.md) | Every config key with type and default, sizing the pool, PHP constructors |
-| [Entities](docs/entities.md) | Attributes, types, lifecycle, **when SQL is sent**, finders, one-to-many rows, performance |
+| [Entities](docs/entities.md) | Attributes, types, lifecycle, **when SQL is sent**, **guarantees**, finders, one-to-many rows, performance tips |
 | [Queries](docs/queries.md) | Table classes, the typed DSL, raw SQL with list parameters, query files |
 | [Transactions](docs/transactions.md) | Threads, ordering, isolation, read-modify-write, retries |
 | [Several servers](docs/multi-server.md) | Cache staleness, `#[Version]`, `#[Counter]`, `findOrCreate` races |
-| [Errors](docs/errors.md) | The exception hierarchy, which call throws what, failed flushes, shutdown |
+| [Errors](docs/errors.md) | The exception hierarchy, which call throws what, one table of error codes, failed flushes, outcome-unknown recipe, shutdown time |
 | [Schema](docs/schema.md) | Table creation and the start-up check, adding columns, migrations, collation |
-| [Moving from libasynql](docs/libasynql.md) | What carries over, call mapping, checklist |
+| [Moving from libasynql](docs/libasynql.md) | What carries over, a worked before/after plugin, call mapping, behaviour differences, checklist |
 | [Observability](docs/observability.md) | Statistics, slow queries, error hook, debug log |
+| [Performance](docs/performance.md) | Measured numbers, sizing the pool, batches, memory |
+| [API reference](docs/reference.md) | Every public class, method and attribute with its `@throws`, generated from the docblocks |
+| [Stability](docs/stability.md) | What is public API, the data formats libdb writes, deprecation |
+| [Compatibility](docs/compatibility.md) | Supported PHP, SQLite, MySQL and MariaDB versions, what CI tests |
 | [Glossary](docs/glossary.md) | Tick, flush, batch, managed, detached, identity map, WAL, ... |
 
-The docblocks are the API reference: start with [`Database`](src/kim/present/libdb/Database.php) and
-[`EntityRepository`](src/kim/present/libdb/entity/EntityRepository.php).
+The [API reference](docs/reference.md) lists every public method. The docblocks are its source: start with
+[`Database`](src/kim/present/libdb/Database.php) and [`EntityRepository`](src/kim/present/libdb/entity/EntityRepository.php).
+New to the words? The [glossary](docs/glossary.md) explains tick, flush, batch and the rest.
 
 ### Stability
 
-libdb is **pre-1.0**: a minor version (`0.x`) may contain breaking changes, a patch version does not. Breaking changes and
-deprecations are listed in the [Changelog](CHANGELOG.md). What counts as API: `Database`, `Transaction`, `DatabaseConfig`,
-`MysqlSsl`, `DatabaseStats`, `Async`, the exceptions, the `entity` package (`Entity`, `EntityRepository`, `EntityQuery`,
-the attributes), and the query DSL (`schema`, `query`, `expr`). Anything marked `@internal`, and the packages `driver`,
-`thread`, `dialect`, `psf` and `migration`, may change in any release. So may the engine classes of the `entity` package (store,
-state, context, flush scheduler) and `Telemetry`.
+libdb is **pre-1.0**: a minor version (`0.x`) may contain breaking changes, a patch version does not. The
+[stability policy](docs/stability.md) says what counts as public API, which data formats libdb writes into your database
+and keeps stable (type mapping, the `libdb_migrations` table, the query-file syntax), and that a deprecated feature
+works for at least one minor version before it is removed. Every change is listed in the [Changelog](CHANGELOG.md).
 
 -----
 
 ## 🔁 Moving from libasynql
 
 Your `database:` config section and your `-- #` query files work unchanged: load them with `$db->loadQueries()` and call
-`$db->named("homes.get", $args)->fetchAll()`. The [migration guide](docs/libasynql.md) has the full call mapping, what is
-different, and a checklist.
+`$db->named("homes.get", $args)->fetchAll()`. The [migration guide](docs/libasynql.md) has a worked before/after plugin, the
+full call mapping, what is different, and a checklist.
 
 -----
 
