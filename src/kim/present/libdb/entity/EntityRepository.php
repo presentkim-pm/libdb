@@ -111,6 +111,19 @@ final class EntityRepository{
     }
 
     /**
+     * Compares the type and the nullability of the columns of the table with the entity, without throwing and without
+     * changing anything. {@link createTable()} compares names only, so a property whose type or nullability changed
+     * passes it; this finds that kind of drift. See {@link SchemaInspector::differences()} for what is compared.
+     *
+     * @return Generator<mixed, mixed, mixed, list<array{column: string, aspect: 'type'|'nullable', expected: string, actual: string}>> empty if the table matches or does not exist
+     * @throws SqlException if the query fails
+     * @throws DatabaseClosedException if the database is closed
+     */
+    public function schemaDifferences() : Generator{
+        return yield from SchemaInspector::differences($this->store->getRunner(), $this->store->getMetadata()->table);
+    }
+
+    /**
      * Finds the entity with the id. An entity that is already loaded is returned without a query, unless it was
      * invalidated or you ask for a fresh read. Inside a transaction the row is always read.
      *

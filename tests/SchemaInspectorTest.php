@@ -106,6 +106,73 @@ final class SchemaInspectorTest extends TestCase{
         self::assertSame(["id", "name"], GeneratorRunner::await(SchemaInspector::columns($this->db, self::table(false))));
     }
 
+    public function testDifferencesIsEmptyForAMatchingAndForAMissingTable() : void{
+        self::assertSame([], GeneratorRunner::await(SchemaInspector::differences($this->db, self::table(false))));
+        GeneratorRunner::await($this->db->createMissing(self::table(true)));
+        self::assertSame([], GeneratorRunner::await(SchemaInspector::differences($this->db, self::table(true))));
+    }
+
+    public function testDifferencesReportTypeAndNullabilityWithoutThrowing() : void{
+        GeneratorRunner::await($this->db->createMissing(self::typed(false)));
+        // the definition changed: a number became text, a required column became optional, an optional one required
+        $changed = self::typed(true);
+        $found = GeneratorRunner::await(SchemaInspector::differences($this->db, $changed));
+        self::assertIsArray($found);
+        $byKey = [];
+        foreach($found as $difference){
+            self::assertIsArray($difference);
+            self::assertIsString($difference["column"] ?? null);
+            self::assertIsString($difference["aspect"] ?? null);
+            $byKey[$difference["column"] . "/" . $difference["aspect"]] = $difference;
+        }
+        ksort($byKey);
+        self::assertSame(["label/nullable", "qty/type", "tag/nullable"], array_keys($byKey));
+        self::assertSame("NOT NULL", $byKey["tag/nullable"]["expected"]);
+        self::assertSame("NULL", $byKey["tag/nullable"]["actual"]);
+        self::assertSame("NULL", $byKey["label/nullable"]["expected"]);
+        self::assertSame("NOT NULL", $byKey["label/nullable"]["actual"]);
+        self::assertNotSame($byKey["qty/type"]["expected"], $byKey["qty/type"]["actual"]);
+        // the length of "label" changed too (16 to 64): not a difference. And the name check does not throw
+        GeneratorRunner::await(SchemaInspector::check($this->db, $changed));
+        // the entity-free definition that created the table has no differences
+        self::assertSame([], GeneratorRunner::await(SchemaInspector::differences($this->db, self::typed(false))));
+    }
+
+    public function testTheEntityRepositoryReportsDriftWithoutThrowing() : void{
+        TestDatabase::skipOnMysql("the table is written in SQLite syntax");
+        $users = $this->db->entities(\kim\present\libdb\tests\dsl\User::class);
+        GeneratorRunner::await($users->createTable());
+        $none = GeneratorRunner::await($users->schemaDifferences());
+        self::assertSame([], $none);
+        // the nullable column of the entity is made NOT NULL behind libdb's back
+        GeneratorRunner::await($this->db->raw("DROP TABLE users")->run());
+        GeneratorRunner::await($this->db->raw(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, coins TEXT NOT NULL DEFAULT '0', nick TEXT NOT NULL DEFAULT '', "
+            . "active INTEGER NOT NULL DEFAULT 1, rank TEXT NOT NULL DEFAULT 'member', tags TEXT NOT NULL)"
+        )->run());
+        $found = GeneratorRunner::await($users->schemaDifferences());
+        self::assertNotSame([], $found);
+        GeneratorRunner::await($users->createTable()); // the names match: no exception
+    }
+
+    private static function typed(bool $changed) : Table{
+        return new class($changed) extends Table{
+            public function __construct(bool $changed){
+                parent::__construct("t_typed");
+                $this->integer("id")->autoIncrement()->primaryKey();
+                if($changed){
+                    $this->varchar("qty", 16);
+                    $this->varchar("label", 64)->nullable();
+                    $this->varchar("tag", 16);
+                }else{
+                    $this->integer("qty");
+                    $this->varchar("label", 16);
+                    $this->varchar("tag", 16)->nullable();
+                }
+            }
+        };
+    }
+
     private static function table(bool $withScore, bool $withRequired = false) : Table{
         return new class($withScore, $withRequired) extends Table{
             public function __construct(bool $withScore, bool $withRequired){

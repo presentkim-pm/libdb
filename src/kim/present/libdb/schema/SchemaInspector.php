@@ -28,6 +28,7 @@ namespace kim\present\libdb\schema;
 
 use Generator;
 use kim\present\libdb\CompiledQuery;
+use kim\present\libdb\DialectType;
 use kim\present\libdb\QueryMode;
 use kim\present\libdb\QueryRunner;
 use kim\present\libdb\SchemaMismatchException;
@@ -57,6 +58,79 @@ final class SchemaInspector{
             }
         }
         return $names;
+    }
+
+    /**
+     * Compares the type and the nullability of the columns that exist in the database and in the definition. It does not
+     * throw and changes nothing: the start-up check of {@link create()} and {@link check()} still compares names only,
+     * so that a table that worked before keeps working. Call this to find out about drift that the check cannot see.
+     *
+     * Types are compared by their base name (`VARCHAR(32)` against `VARCHAR`, so a different length is not reported)
+     * and `INT` against `BIGINT` is. Primary key columns are not compared for nullability. A table that does not exist,
+     * and columns that only one side has, give nothing here (see {@link check()}). On MariaDB a `JSON` column is
+     * `LONGTEXT` and counts as equal.
+     *
+     * @return Generator<mixed, mixed, mixed, list<array{column: string, aspect: 'type'|'nullable', expected: string, actual: string}>>
+     *                                                the column name as defined in code, what differs, and what the code and the database have (a base type name
+     *                                                in upper case such as `VARCHAR`, or `NULL` / `NOT NULL`)
+     * @throws SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
+     */
+    public static function differences(QueryRunner $runner, Table $table) : Generator{
+        $dialect = $runner->getDialect();
+        $query = $dialect->getType() === DialectType::MYSQL
+            ? new CompiledQuery(
+                "SELECT COLUMN_NAME AS name, DATA_TYPE AS type, IS_NULLABLE AS nullable FROM information_schema.COLUMNS "
+                . "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
+                [$table->getName()],
+                QueryMode::SELECT
+            )
+            : $dialect->compileTableColumnsQuery($table->getName());
+        $result = yield from $runner->run($query);
+        $actual = [];
+        foreach($result->rows as $row){
+            $name = $row["name"] ?? null;
+            $type = $row["type"] ?? null;
+            if(!is_string($name) || !is_string($type)){
+                continue;
+            }
+            $nullable = $dialect->getType() === DialectType::MYSQL
+                ? strtoupper((string) ($row["nullable"] ?? "")) === "YES"
+                : (int) ($row["notnull"] ?? 0) === 0;
+            $actual[strtolower($name)] = [self::baseType($type), $nullable];
+        }
+        $differences = [];
+        foreach($table->getColumns() as $column){
+            $found = $actual[strtolower($column->getName())] ?? null;
+            if($found === null){
+                continue;
+            }
+            $expectedType = self::baseType($column->getType()->getSqlType($dialect));
+            if($expectedType !== "" && !self::sameType($expectedType, $found[0])){
+                $differences[] = ["column" => $column->getName(), "aspect" => "type", "expected" => $expectedType, "actual" => $found[0]];
+            }
+            if(!$column->isPrimaryKey() && $column->getType()->isNullable() !== $found[1]){
+                $differences[] = [
+                    "column" => $column->getName(),
+                    "aspect" => "nullable",
+                    "expected" => $column->getType()->isNullable() ? "NULL" : "NOT NULL",
+                    "actual" => $found[1] ? "NULL" : "NOT NULL"
+                ];
+            }
+        }
+        return $differences;
+    }
+
+    /** `varchar(32)` and `VARCHAR` both give `VARCHAR`. */
+    private static function baseType(string $type) : string{
+        $paren = strpos($type, "(");
+        return strtoupper(trim($paren === false ? $type : substr($type, 0, $paren)));
+    }
+
+    private static function sameType(string $expected, string $actual) : bool{
+        return $expected === $actual
+            // MariaDB has no JSON type: the column is LONGTEXT (with a CHECK)
+            || ($expected === "JSON" && $actual === "LONGTEXT");
     }
 
     /**
