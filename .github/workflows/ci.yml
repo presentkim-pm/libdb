@@ -111,6 +111,55 @@ jobs:
         if: matrix.mysql == '8.4' && matrix.php == '8.4'
         run: php tools/benchmark.php --mysql --quick
 
+  # The same `mysql` group against MariaDB, which speaks the MySQL protocol but is a different server: its JSON is
+  # LONGTEXT, its default collation differs and a few error numbers differ. The tags are the long-term releases
+  # (10.11 and 11.4). The job is not allowed to fail: a red run here means MariaDB is no longer supported and
+  # docs/compatibility.md has to say so.
+  mariadb:
+    name: MariaDB ${{ matrix.mariadb }} (PHP 8.4)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: false
+    strategy:
+      fail-fast: false
+      matrix:
+        mariadb: ["10.11", "11.4"]
+    services:
+      mariadb:
+        image: mariadb:${{ matrix.mariadb }}
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: libdb_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      LIBDB_TEST_DIALECT: mysql
+      LIBDB_MYSQL_HOST: 127.0.0.1
+      LIBDB_MYSQL_USER: root
+      LIBDB_MYSQL_PASSWORD: root
+      LIBDB_MYSQL_SCHEMA: libdb_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: mysqli, sqlite3
+          coverage: none
+          ini-values: error_reporting=-1, zend.assertions=1
+
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress --ignore-platform-req='ext-*'
+
+      - name: Run tests on MariaDB
+        run: composer test -- --group mysql
+
   # TLS needs a server whose certificate the test controls, so this job starts MySQL itself (not as a service) with a
   # certificate that a private CA signed (made here with openssl, valid for 127.0.0.1). tests/MysqlTlsTest.php then checks
   # the four outcomes that docs/configuration.md ("TLS to MySQL") promises: the right `ca` connects over TLS, the system
