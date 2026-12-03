@@ -27,15 +27,29 @@ declare(strict_types=1);
 namespace kim\present\libdb;
 
 /**
- * The raw result of one {@link CompiledQuery}, as returned by a driver.
+ * The result of one statement of `Database::namedBatch()`, one per statement, in the order of the statements.
+ * `namedBatch()` runs its statements in generic mode (as `-- #&` init statements such as CREATE TABLE), which reports
+ * no rows: `$rows` is empty, `$affectedRows` is 0 and `$insertId` is null for every statement. The list tells you that
+ * all statements ran (its length is the number of statements); to read rows or counts use `named()` with
+ * `fetchAll()`, `execute()` or `insertId()`, which return plain values and not a `QueryResult`.
  *
- * @internal
+ * ```php
+ * $results = yield from $db->namedBatch("homes.init"); // a query with two statements
+ * count($results);                                      // 2
+ * ```
+ *
+ * The properties are read-only and hold plain PHP values.
  */
 final readonly class QueryResult{
     /**
-     * @param list<array<string, int|float|string|null>> $rows selected rows, empty unless the mode is SELECT
-     * @param int                                         $affectedRows rows changed by CHANGE or INSERT queries
-     * @param int|null                                    $insertId last inserted id of INSERT queries
+     * @internal libdb creates the results; you only read them
+     *
+     * @param list<array<string, int|float|string|null>> $rows         the selected rows, column name => value; always
+     *                                                                 empty in `namedBatch()` results
+     * @param int                                        $affectedRows the rows that the statement changed; always 0
+     *                                                                 in `namedBatch()` results
+     * @param int|null                                   $insertId     the id that an INSERT created; always null in
+     *                                                                 `namedBatch()` results
      */
     public function __construct(
         public array $rows = [],

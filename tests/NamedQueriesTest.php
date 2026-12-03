@@ -30,6 +30,7 @@ use InvalidArgumentException;
 use kim\present\libdb\Database;
 use kim\present\libdb\psf\PsfParser;
 use kim\present\libdb\SqlException;
+use kim\present\libdb\tests\dsl\Sync;
 use kim\present\libdb\Transaction;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -169,6 +170,17 @@ final class NamedQueriesTest extends TestCase{
         }catch(SqlException){
         }
         self::assertSame(0, GeneratorRunner::await($this->db->raw("SELECT COUNT(*) FROM homes")->fetchValue()));
+    }
+
+    public function testNamedBatchReturnsOneEmptyResultPerStatement() : void{
+        // the documented contract of the public QueryResult: the list is as long as the statement list, the results are empty
+        $results = Sync::run($this->db->namedBatch("homes.init"));
+        self::assertGreaterThanOrEqual(2, count($results));
+        foreach($results as $result){
+            self::assertSame([], $result->rows);
+            self::assertSame(0, $result->affectedRows);
+            self::assertNull($result->insertId);
+        }
     }
 
     public function testParserReadsGroupsParamsAndStatements() : void{
