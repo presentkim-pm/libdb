@@ -90,12 +90,12 @@ Docker service on the same runner. Runner machines differ from run to run, so re
 
 | Measurement (idle server) | SQLite (1 worker) | MySQL 8.4 (3 workers) |
 |---|---|---|
-| Awaited `SELECT`, median | 0.096 ms | 0.442 ms |
-| Awaited `SELECT`, 95th percentile | 0.121 ms | 0.539 ms |
-| Awaited `SELECT`, slowest of 200 | 0.174 ms | 5.1 ms |
-| `flush()` of 1000 new entities (call to done) | 7.2 ms | 25.6 ms |
-| `flush()` of 1000 changed entities (call to done) | 17.2 ms | 31.6 ms |
-| 1000 changed entities, left to the end-of-tick flush: until a raw `SELECT` on the next tick sees all of them | 59 ms, 1 tick | 79 ms, 2 ticks |
+| Awaited `SELECT`, median | 0.057 ms | 0.258 ms |
+| Awaited `SELECT`, 95th percentile | 0.070 ms | 0.285 ms |
+| Awaited `SELECT`, slowest of 200 | 0.098 ms | 0.325 ms |
+| `flush()` of 1000 new entities (call to done) | 5.5 ms | 8.9 ms |
+| `flush()` of 1000 changed entities (call to done) | 14.7 ms | 10.5 ms |
+| 1000 changed entities, left to the end-of-tick flush: until a raw `SELECT` on the next tick sees all of them | 13 ms, 1 tick | 65 ms, 2 ticks |
 
 What this says:
 
@@ -104,7 +104,7 @@ What this says:
   immediately. This is the best case. On a busy server the answer waits for the tick that is running, up to one tick
   (about 50 ms), as explained [above](#what-the-table-does-not-include-the-latency-of-a-real-server); the
   [next section](#on-a-busy-server) measures that.
-- **A flush of 1000 changed entities is about 17 ms (SQLite) to 32 ms (MySQL) from the call to the answer.** The SQLite
+- **A flush of 1000 changed entities is about 10 to 15 ms from the call to the answer.** The SQLite
   numbers of the table above (about 6 ms) are the same work without the thread: the thread adds serialising the batch
   and the hand-over. Either way it runs on a worker thread, not in your tick.
 - **The end-of-tick flush sends the changes within one tick.** The last row is dominated by the tick: it includes the wait
@@ -127,17 +127,16 @@ Run with opcache on (the PocketMine PM5 binary ships it; `tests/server/run.sh` k
 sets it) and recorded in the header line of the result: `opcache on, JIT off`. `LIBDB_JIT=tracing tests/server/run.sh`
 runs the same with the JIT on.
 
-**Local, replace with CI.** These numbers are from a 4-core Intel Xeon 2.30 GHz VM, not from the CI runner: pinned
-Axolotl-PM 5.51.3, PHP 8.4.16 ZTS (`php-build-524`), opcache on, JIT off, the shaded plugin, and **MariaDB 10.11.14 on the
-same host standing in for MySQL 8.4** (CI uses the `mysql:8.4` service). Mean tick length with the load: 50.4 ms.
+From the same CI job and run as the idle table (`mysql:8.4` service, pinned inputs, opcache on, JIT off). Mean tick
+length with the load: 50.4 ms.
 
-| Measurement (busy server, local, replace with CI) | SQLite (1 worker) | MariaDB 10.11 stand-in (3 workers) |
+| Measurement (busy server) | SQLite (1 worker) | MySQL 8.4 (3 workers) |
 |---|---|---|
-| Awaited `SELECT` sent in a busy tick, median | 40.4 ms | 40.4 ms |
-| Awaited `SELECT` sent in a busy tick, 95th percentile | 58.2 ms | 40.6 ms |
-| Awaited `SELECT` sent in a busy tick, slowest of 75 | 62.6 ms | 48.8 ms |
-| 1000 changed entities, left to the end-of-tick flush: until a raw `SELECT` sees all of them | 61.6 ms, 1 tick | 98.2 ms, 2 ticks |
-| *(idle server, same local run, for comparison)* awaited `SELECT`, median | 0.08 ms | 0.19 ms |
+| Awaited `SELECT` sent in a busy tick, median | 40.2 ms | 40.2 ms |
+| Awaited `SELECT` sent in a busy tick, 95th percentile | 51.3 ms | 40.2 ms |
+| Awaited `SELECT` sent in a busy tick, slowest of 75 | 63.0 ms | 40.3 ms |
+| 1000 changed entities, left to the end-of-tick flush: until a raw `SELECT` sees all of them | 49 ms, 1 tick | 98 ms, 2 ticks |
+| *(idle server, same run, for comparison)* awaited `SELECT`, median | 0.057 ms | 0.258 ms |
 
 What this says:
 
