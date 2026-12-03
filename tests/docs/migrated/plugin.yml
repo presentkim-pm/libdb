@@ -5,7 +5,13 @@ main: migrated\Main
 commands:
   sethome:
     description: Save your position as a home
+    permission: migrated.use
     usage: /sethome [name]
   home:
     description: Teleport to a home
+    permission: migrated.use
     usage: /home [name]
+permissions:
+  migrated.use:
+    description: Use the commands of the plugin
+    default: true

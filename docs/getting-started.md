@@ -12,6 +12,14 @@ If you want something smaller first, try the [quick start in the README](../READ
 Words that you may not know (*tick*, *flush*, *batch*, *managed*, *identity map*) are explained in the
 [Glossary](glossary.md).
 
+**What to keep and what is only here to show something.** The plugin to keep is: the coins of a player (loaded on join,
+saved on quit) and the commands `/coins` (show), `/sethome`, `/home` and `/delhome`. Two things are extras:
+
+- **`/coins add <amount>` is a demo.** It lets any player give himself coins, so that you can watch a change being saved.
+  Delete it before you publish (the file marks the place with `DEMO ONLY, REMOVE BEFORE YOU PUBLISH`).
+- **`/homes` (list your homes) is an extra command** that shows how to read many rows with `findBy()`. Keep it if you want
+  it, or remove the command, its `case`, `listHomes()` and its entry in `plugin.yml`.
+
 ## Before you start
 
 - **PHP 8.4.** libdb needs it, so the PHP that **starts your server** must be 8.4. See
@@ -24,7 +32,9 @@ Words that you may not know (*tick*, *flush*, *batch*, *managed*, *identity map*
 - **Composer** on your development machine, to download libdb into the plugin ([section 6](#6-run-it-on-a-server)).
   libdb has no release yet, so [section 6](#6-run-it-on-a-server) also says how to require it before `0.1.0` exists.
 - Commands that a plugin handles are declared in `plugin.yml`. PocketMine calls `PluginBase::onCommand()` for the ones
-  that are declared there, and the method returns `true` when it handled the command (see the file below).
+  that are declared there, and the method returns `true` when it handled the command (see the file below). Every
+  command needs a `permission:`; without it the server refuses to load the plugin (`Command coins does not have a valid
+  permission set`).
 
 ## Getting PHP 8.4
 
@@ -119,23 +129,36 @@ main: coinshomes\Main
 commands:
   coins:
     description: Show your coins (the add form is a demo, remove it before you publish)
+    permission: coinshomes.use
     usage: /coins [add <amount>]
   sethome:
     description: Save your position as a home
+    permission: coinshomes.use
     usage: /sethome [name]
   home:
     description: Teleport to a home
+    permission: coinshomes.use
     usage: /home [name]
   homes:
     description: List your homes
+    permission: coinshomes.use
     usage: /homes
   delhome:
     description: Delete a home
+    permission: coinshomes.use
     usage: /delhome [name]
+permissions:
+  coinshomes.use:
+    description: Use the commands of the plugin
+    default: true
 ```
 
 `resources/config.yml`. It must be in `resources/` so that `saveDefaultConfig()` can copy it to the data folder. The
 `database:` section is what you pass to libdb. Every key is described in [Configuration](configuration.md).
+
+`saveDefaultConfig()` copies this file to the plugin's data folder **only when `config.yml` is not there yet**. It never
+overwrites an existing one. So if you change `resources/config.yml` and run the plugin again on the same server, nothing
+changes: edit `plugins/CoinsHomes/config.yml` (or delete it, so that the default is copied again).
 
 ```yaml
 database:
@@ -234,7 +257,8 @@ its namespace.
 > [!WARNING]
 > **Remove the `/coins add` branch before you publish this plugin.** It is a demo: it lets any player give himself coins.
 > The comment `DEMO ONLY, REMOVE BEFORE YOU PUBLISH` in the file marks the `if` to delete, and `plugin.yml` shows the
-> `add` form in the usage line of `/coins`. Everything else on this page is meant to be kept.
+> `add` form in the usage line of `/coins`. `/homes` is an optional extra (see the top of the page). Everything else on
+> this page is meant to be kept.
 
 This is the complete `src/coinshomes/Main.php`, with every `use` line, ready to copy. The parts are explained below it.
 The namespaces to remember: the database, the config and `DatabaseException` are in `kim\present\libdb`, entities and
@@ -270,6 +294,8 @@ final class Main extends PluginBase implements Listener{
     private array $players = [];
 
     protected function onEnable() : void{
+        // libdb and await-generator are in the vendor/ folder of the plugin (section 6), which the server does not know
+        require_once $this->getFile() . "vendor/autoload.php";
         $this->saveDefaultConfig();
         try{
             $this->db = Database::create($this, $this->getConfig()->get("database"));
@@ -570,6 +596,11 @@ PocketMine only knows the classes of the plugin itself. Without them the server 
 `Database` with `Class "kim\present\libdb\Database" not found`. This section gets them in, in two ways: a quick test
 phar for your own server (A), and a release with the libraries shaded (B). Both start with the same `composer.json`.
 
+**Verified on a real server.** Both ways were built and run on a real Axolotl-PM server (with `pmmpthread`, so with the
+worker threads), by the CI job "Real server (PocketMine)" of this repository (`tests/server/run.sh`): the worker
+threads, the end-of-tick flush, SQLite and MySQL. The commands below are the ones that job runs, see
+[Compatibility](compatibility.md#what-the-real-server-job-runs).
+
 ### Step 0: require libdb (before and after the first release)
 
 Create `composer.json` in the plugin folder. **There is no tagged libdb release yet** (see
@@ -605,11 +636,17 @@ Then run `composer install --no-dev` in the plugin folder. It creates `vendor/` 
 Fine for trying this tutorial. Do not publish a plugin built this way: two plugins that bundle different versions of the
 same library would clash.
 
-1. **Load the autoloader first.** Add this as the first line of `onEnable()` in `Main.php`, for this test only (it is
-   not part of the files above):
-   `require_once $this->getFile() . "vendor/autoload.php";`.
-   It also works inside a phar: `getFile()` is the path of the plugin, `phar://.../CoinsHomes.phar/` when the plugin
-   is a phar, with a slash at the end.
+1. **Load the autoloader first.** The first line of `onEnable()` in `Main.php` (it is in the file of section 1) is
+   `require_once $this->getFile() . "vendor/autoload.php";`. The server only knows the classes in `src/` of the plugin,
+   so this line is what makes libdb and await-generator visible. `getFile()` is the path of the plugin,
+   `phar://.../CoinsHomes.phar/` when the plugin is a phar, with a slash at the end. The line is needed in the shaded
+   release (B) too, because the shaded libraries are in `vendor/` as well.
+
+   **The worker threads need no code from you.** A worker thread starts with the server's class loader only, so it
+   does not see the autoloader that your `require_once` registered. libdb handles it: `Database::create()` looks for
+   the Composer autoloader that loaded libdb and each worker thread loads that `vendor/autoload.php` first. (Without
+   that, the first query killed the worker with `Class "kim\present\libdb\thread\JobCodec" not found`: that is what the
+   first real-server run showed.) This also works in the shaded build, where the class names are prefixed.
 2. **Make the phar.** PocketMine-MP loads a plugin from a `.phar` out of the box. The short script `build.php` (shown
    below this list, and in
    [`tests/docs/packaging`](https://github.com/presentkim-pm/libdb/tree/main/tests/docs/packaging)) packs the folder (it
@@ -693,11 +730,17 @@ plugin folder into a phar, which makes `build.php` unnecessary). DevTools is its
    php -d phar.readonly=0 build.php scoped CoinsHomes.phar
    ```
 
-   **Not verified here:** the php-scoper commands and the exclusions are the documented usage of php-scoper (`add-prefix`,
-   `--output-dir`, `--force`, `exclude-namespaces`), but they were not run against libdb (the CI of this repository does not
-   build a shaded plugin). Check the result: the phar must contain `vendor/` with the prefixed namespace, the log must say `Enabled CoinsHomes`, and `Class "..." not found` means that a
-   namespace was missed. Entities are classes of your plugin, so they are rewritten to use the shaded
-   `Entity` and attribute classes. The template of option 1 does all of this and is the tested path.
+   **Verified:** these commands were run with php-scoper 0.18.20 (the `php-scoper.phar` of its GitHub release) and
+   Composer 2, on the plugin of section 1, and the shaded `CoinsHomes.phar` was started on an Axolotl-PM 5.51 server: the
+   log says `Enabling CoinsHomes`, the worker thread runs and `data.sqlite` gets its tables. Notes from that run:
+   - `composer.lock` exists because Step 0 ran `composer install` (the `cp` fails without it).
+   - `php-scoper` here means `php php-scoper.phar` (or the binary you installed).
+   - If the log says `Class "..." not found`, a namespace was missed in `exclude-namespaces`. The server's classes are
+     `pocketmine\*` and `pmmp\*`; your own namespace stays unshaded so that `main:` of `plugin.yml` still matches.
+   - Entities are classes of your plugin, so they are rewritten to use the shaded `Entity` and attribute classes.
+   - Check the phar before you ship it: `vendor/composer/autoload_classmap.php` in it must list the prefixed names, for
+     example `coinshomes\libs\kim\present\libdb\Database`.
+   The template of option 1 does all of this too.
 
 `scoper.inc.php`, saved next to the plugin folder (it is copied into the build folder by the commands above):
 

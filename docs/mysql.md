@@ -1,7 +1,7 @@
 # Operating on MySQL and SQLite
 
 **What you will learn:** the server settings and network setups that decide whether libdb runs quietly on MySQL: idle
-timeouts, packet size, lock waits, failover and proxies, and what SQLite really guarantees after a crash or a power
+timeouts, packet size, lock waits, the privileges of the account, failover and proxies, and what SQLite really guarantees after a crash or a power
 loss. Every key of the libdb config is in [Configuration](configuration.md); this page is about the database server
 around it.
 
@@ -114,6 +114,45 @@ end of life in April 2026: it still works with libdb, but upgrade the server. Th
   SHA-1 of the whole name (always exactly 64 characters), so two long names that start alike stay different. A name of
   64 characters or fewer is used as it is. The same name is used on SQLite. If you create such an index yourself in a
   migration, use the same name ([Schema](schema.md#migrations)) or let `createTable()` create it.
+
+## A least-privilege account
+
+libdb does not create the database: the `schema` of the config must exist, and the account needs rights **on that schema
+only**. What the code sends, and what each statement needs:
+
+| What libdb runs | Privilege |
+|-----------------|-----------|
+| every query of the DSL, raw SQL and entities: `SELECT`, `INSERT` (also `INSERT IGNORE` and `ON DUPLICATE KEY UPDATE`), `UPDATE`, `DELETE`, and `BEGIN`, `COMMIT`, `ROLLBACK` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` |
+| `SELECT ... FOR UPDATE` (`forUpdate()`) | `SELECT` plus `UPDATE` (or `DELETE`, or `LOCK TABLES`), which the line above already has |
+| `createTable()`, `createMissing()`: `CREATE TABLE IF NOT EXISTS`, with the indexes and foreign keys inside the statement | `CREATE`; and `REFERENCES` on the referenced table when a table has a foreign key |
+| `addMissingColumns()`: `ALTER TABLE ... ADD COLUMN` | `ALTER` |
+| `migrate()`: `CREATE TABLE IF NOT EXISTS libdb_migrations`, then the steps that you wrote | `CREATE`, and whatever your steps do (a step with `CREATE INDEX` or `DROP INDEX` needs `INDEX`, `DROP TABLE` needs `DROP`) |
+| the schema check of `createTable()` and `createMissing()`: `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?` | nothing extra: every account may read `information_schema`. It only lists the tables on which the account has some privilege, so an account with the grants of the first row sees its own tables |
+| the idle probe `DO 1` | none |
+| `init-commands` | whatever you write. `SET SESSION ...` and `SET time_zone = '+00:00'` need none. A named zone (`'Europe/Berlin'`) needs the time zone tables of the server loaded and readable. `SET GLOBAL` needs an administrative privilege: do not put it in `init-commands`, set it on the server |
+
+libdb itself never runs `DROP`, `TRUNCATE`, `CREATE DATABASE`, `GRANT` or `SHOW`, and it does not need `INDEX`: it creates
+indexes inside `CREATE TABLE`. Give `INDEX` (and `DROP`) only if your own migration steps use them.
+
+Two accounts, one for setup and one for running, is the strictest layout, but libdb opens a **single** account per
+config and `createTable()` sends `CREATE TABLE IF NOT EXISTS` at every start. So an account that only has the first row
+works only if the code that starts the plugin never calls `createTable()`, `createMissing()`, `addMissingColumns()` or
+`migrate()`; otherwise keep `CREATE` and `ALTER` granted.
+
+```sql
+CREATE USER 'libdb'@'10.0.0.%' IDENTIFIED BY 'a long random password';
+
+-- running only: the tables already exist
+GRANT SELECT, INSERT, UPDATE, DELETE ON `minecraft`.* TO 'libdb'@'10.0.0.%';
+
+-- plugin that creates and changes its tables (createTable, createMissing, addMissingColumns, migrate)
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, REFERENCES ON `minecraft`.* TO 'libdb'@'10.0.0.%';
+-- and, only if your migration steps run CREATE INDEX or DROP INDEX:
+GRANT INDEX ON `minecraft`.* TO 'libdb'@'10.0.0.%';
+```
+
+Grant on `schema.*`, not `*.*`, and restrict the host part of the account to the machines that run the server. The
+account is the one in `mysql.username`; the password never appears in an exception message or in `var_dump()`.
 
 ## Failover, proxies and replicas
 

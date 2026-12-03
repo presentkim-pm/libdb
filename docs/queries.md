@@ -237,7 +237,7 @@ $rows = yield from $db->raw([
 ], ["St"])->fetchAll();
 ```
 
-- The five endings: `fetchAll()` (every row), `fetchOne()` (the first row or `null`; add a `LIMIT` yourself),
+- The six endings: `fetchAll()` (every row), `fetchOne()` (the first row or `null`; add a `LIMIT` yourself),
   `execute()` (the number of affected rows), `insertId()` (the generated id, `0` if no row was inserted), `fetchValue()`
   (the first column of the first row, `null` if there is no row) and `run()` (no result, for DDL).
 - Rows are `array<string, int|float|string|null>` as the driver returned them. A MySQL `DECIMAL` or a very large

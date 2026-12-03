@@ -41,8 +41,9 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Checks the entities of the example plugins that the documentation shows, so that the docs cannot rot: the plugins
- * themselves are analysed by PHPStan with the rest of the tests, and the recipes the docs describe run here.
+ * Checks the entities of the example plugins that the documentation shows: the plugins themselves are analysed by
+ * PHPStan with the rest of the tests, the recipes the docs describe run here, and the pages must show the files as
+ * they are. Short snippets on the other pages are not covered.
  */
 #[Group("mysql")]
 final class DocsExamplesTest extends TestCase{

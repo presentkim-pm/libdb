@@ -185,7 +185,7 @@ final class ReferenceBuilder{
         }
         $out = "## Config keys\n\n";
         $out .= "The `database:` section of a plugin config, read by `DatabaseConfig::fromArray()` (and so by `Database::create()`). "
-            . "Keys of the section that does not match `type` are ignored; an unknown or mistyped key is reported with its path.\n\n";
+            . "Keys of the section that does not match `type` are ignored; a value of the wrong type or a missing required key is reported with its path, and `Database::create()` logs a warning for a key it does not know (`DatabaseConfig::unknownKeys()`).\n\n";
         $out .= "| Key | Type | Default | Meaning |\n|---|---|---|---|\n";
         foreach($rows as [$key, $type, $default, $meaning]){
             $out .= "| `" . $key . "` | " . $this->cell($type) . " | " . $this->cell($default) . " | " . $this->cell($meaning) . " |\n";

@@ -12,7 +12,7 @@ use a tilde constraint (`~0.1.0`) to receive patches only. From 1.0 on, breaking
 
 The [Changelog](../CHANGELOG.md) lists every breaking change under "Changed" with a `Breaking:` prefix, and every
 deprecation under "Deprecated". Nothing is released that is not in it. The first release has not been tagged yet: until it
-is, everything is listed under "Unreleased", and a `~0.1.0` constraint finds nothing. Until `0.1.0` exists, require
+is, everything is listed under "0.1.0 (unreleased)", and a `~0.1.0` constraint finds nothing. Until `0.1.0` exists, require
 `dev-main` (see [Getting started](getting-started.md#step-0-require-libdb-before-and-after-the-first-release)) and switch
 to `~0.1.0` once it is tagged.
 
@@ -20,12 +20,17 @@ to `~0.1.0` once it is tagged.
 
 These are covered by the policy. Everything else may change in any release.
 
-| Package | Public |
-|---------|--------|
-| `kim\present\libdb` | `Database` (its methods that are not tagged `@internal`), `Transaction`, `DatabaseConfig`, `MysqlSsl`, `DatabaseStats`, `Async`, `SqlException` (its getters and `is...()` methods; its constructor and the `fromSqlite()`, `fromMysql()` and `workerUnavailable()` factories are `@internal`: only libdb's drivers create it), and the other exceptions |
-| `kim\present\libdb\entity` | `Entity`, `EntityRepository`, `EntityQuery`, `EntityFlushException` and the other exceptions, and the attributes of `entity\attribute` |
-| `kim\present\libdb\schema` | `Table`, `Column`, `SchemaInspector`, and the column types you build through `Column` |
-| `kim\present\libdb\query` and `expr` | the query builders, `RawQuery`, `ResultRow`, `Op`, `Expression`, `OrderBy` |
+| Package | Public classes |
+|---------|----------------|
+| `kim\present\libdb` | `Async`; `Database` (its methods that are not tagged `@internal`); `DatabaseConfig`; `DatabaseStats`; `DialectType` (an enum: a new case is not a breaking change, see below); `MysqlSsl`; `QueryRunner` (the interface that Database and Transaction implement, so that you can accept either one, for example in `RawQuery::using()`; do not implement it yourself, its methods are `@internal` and libdb may add to them); `Transaction`; `SqlException` (its getters and `is...()` methods; its constructor and the `fromSqlite()`, `fromMysql()` and `workerUnavailable()` factories are `@internal`: only libdb's drivers create it); the other exceptions `DatabaseException`, `DatabaseClosedException` and `SchemaMismatchException` |
+| `kim\present\libdb\entity` | `Entity`, `EntityRepository`, `EntityQuery`; the exceptions `EntityFlushException`, `EntityRowMissingException` and `StaleEntityException` |
+| `kim\present\libdb\entity\attribute` | `AutoIncrement`, `Blob`, `CaseInsensitive`, `ColumnName`, `Counter`, `Id`, `Index`, `Json`, `Long`, `TableName`, `Text`, `Transient`, `Unique`, `UniqueIndex`, `Varchar`, `Version` |
+| `kim\present\libdb\schema` | `Column`, `ReferenceOption`, `SchemaInspector`, `Table` |
+| `kim\present\libdb\query` | `BatchInsertQuery`, `DeleteQuery`, `InsertQuery`, `InsertRow`, `QueryBuilderTrait`, `RawQuery`, `ResultRow`, `SelectQuery`, `UpdateQuery`, `UpsertQuery` |
+| `kim\present\libdb\expr` | `Expression`, `Op`, `OrderBy` |
+
+A test (`ApiReferenceTest`) compares the class names in this table with the generated [reference](reference.md), so a
+class that becomes public (or stops being public) fails the build until this table is updated.
 
 **Not public**, whatever the visibility says: classes and methods tagged `@internal`, and the packages `driver`,
 `thread`, `dialect`, `psf` and `migration`. This includes the engine classes of the `entity` package (store, context, flush
@@ -96,7 +101,9 @@ the upgrade is not trivial; the Changelog says so.
   libdb accepted (a write that was reported as saved and was not, a change that was applied twice, a migration that
   damages a table), not for every crash. Such a fix is a patch release, and the previous minor gets it too when the
   upgrade is not trivial, as for security fixes. Watch the Changelog (or the releases of the repository) before you
-  update, and search it for `Data loss:` when you decide how fast to upgrade. From 1.0 on, the latest minor of the **current and the previous major**
+  update, and search it for `Data loss:` when you decide how fast to upgrade.
+
+From 1.0 on, the latest minor of the **current and the previous major**
 are supported, and the end of support of a major is announced in the Changelog one minor version ahead.
 
 ## Platform versions

@@ -3,7 +3,8 @@
 What libdb costs, measured, and how to size it. The numbers come from `tools/benchmark.php`, which you can run yourself
 (`php tools/benchmark.php`). They are **indicative**: they show the cost of libdb on top of SQLite on one machine, and
 how scenarios compare with each other. They are not a promise, and they do not include the things that dominate on a
-real server: the hand-over between the main thread and a worker thread, and on MySQL the network round trip.
+real server: the hand-over between the main thread and a worker thread, and on MySQL the network round trip. The
+hand-over is measured separately, on a real server, in [On a real server (threaded)](#on-a-real-server-threaded).
 
 ## How it was measured
 
@@ -42,8 +43,8 @@ where it is a per-row number or says the same count. A row with a scan or a `fin
 ### What the table does not include: the latency of a real server
 
 Every number above is the library plus the database. On a real server each awaited result also crosses from the worker
-thread to the server thread, and that is **not measured here**: no number from a running server exists in this
-repository (CI has no PocketMine-MP server with `pmmpthread`). What the code does, so that you can estimate it:
+thread to the server thread. That is measured in [the next section](#on-a-real-server-threaded). What the code does, so
+that you can read those numbers:
 
 - A worker that has an answer puts it in a shared array and calls `wakeupSleeper()` on its notifier
   (`SqlWorker::onRun()`). The server thread runs the callbacks of the answers (`ThreadedExecutor::collect()`) when the
@@ -74,6 +75,42 @@ import on MySQL, use `$db->batchInsert()` (DSL) and read the ids back afterwards
 
 Runner machines differ from run to run and these are shared VMs: re-run `php tools/benchmark.php` (and `--mysql` with
 the `LIBDB_MYSQL_*` variables set) on your own hardware before you decide anything close.
+
+## On a real server (threaded)
+
+Measured on a real Axolotl-PM 5.51.3 server with `pmmpthread` by `tests/server/run.sh` (the CI job "Real server
+(PocketMine)"): `Database::create()` with worker threads, the plugin in `tests/server/plugin`, an otherwise idle server
+(no players), the shaded build. Round trip: 200 awaited `SELECT value FROM counter WHERE id = 1` one after the other, from
+the call to the result in the server thread (the first 20 are left out as warm-up). Flush: 1000 entities of
+`final class Counter` (`id`, `value`).
+
+> **These are local numbers** (a 4-core Intel Xeon @ 2.30 GHz container, PHP 8.4.16 ZTS, SQLite 3.51.1, MariaDB 10.11
+> on the same machine standing in for MySQL, two runs, the second in brackets). Replace them with the numbers of the CI
+> job (the markdown table in its log, step "Run the server with the shaded plugin") when the job has run: MySQL 8.4 there
+> is a Docker service.
+
+| Measurement (idle server) | SQLite (1 worker) | MySQL (3 workers, local MariaDB 10.11) |
+|---|---|---|
+| Awaited `SELECT`, median | 0.060 ms (0.065) | 0.154 ms (0.144) |
+| Awaited `SELECT`, 95th percentile | 0.087 ms (0.084) | 0.207 ms (0.175) |
+| Awaited `SELECT`, slowest of 200 | 0.178 ms (0.122) | 1.545 ms (0.198) |
+| `flush()` of 1000 new entities (call to done) | 3.8 ms (2.8) | 7.9 ms (10.3) |
+| `flush()` of 1000 changed entities (call to done) | 9.7 ms (7.5) | 10.6 ms (14.5) |
+| 1000 changed entities, left to the end-of-tick flush: until a raw `SELECT` on the next tick sees all of them | 25 ms, 1 tick (24 ms) | 69 ms, 2 ticks (73 ms) |
+
+What this says:
+
+- **The hand-over is cheap when the server is idle.** An awaited query costs the statement plus about 0.05 ms for the
+  trip to the worker thread and back: the worker wakes the server's sleeper, and the server runs your `yield from`
+  immediately. This is the best case. On a busy server the answer waits for the tick that is running, up to one tick
+  (about 50 ms), as explained [above](#what-the-table-does-not-include-the-latency-of-a-real-server); this run does not
+  measure that.
+- **A flush of 1000 changed entities is 8 to 15 ms from the call to the answer** on both databases. The SQLite numbers of the
+  table above (about 6 ms) are the same work without the thread: the thread adds a few ms (serialising the batch,
+  the hand-over) to a batch this size.
+- **The end-of-tick flush sends the changes within one tick.** The last row is dominated by the tick: it includes the wait
+  for the next tick (the delayed task of the test) and one more `SELECT` after the flush ran; it says that the changes were
+  in the database one or two ticks after they were made, which is what [Entities](entities.md#when-is-sql-sent) promises.
 
 ## What the numbers say
 

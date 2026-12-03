@@ -22,7 +22,6 @@ the server lags.
 | `workerLoad` | list&lt;int&gt; | queries in flight for each worker (connection) |
 | `dirtyEntities` | int | loaded entities with changes that are not written yet |
 | `pendingEntities` | int | entities that wait for an INSERT or a DELETE, or whose write is on its way |
-| `stuckEntities` | int | kept for compatibility. A rejected UPDATE is reverted and does not stay stuck, so this is always 0 |
 | `queriesRun` | int | queries that finished (successfully or not) since the database opened |
 | `queriesFailed` | int | queries that finished with an error |
 | `flushCount` | int | entity flushes since the database opened |
@@ -62,7 +61,6 @@ you, and a sound value depends on your load, so start with these and adjust.
 | `lastError`, `lastErrorAt` | `lastErrorAt` is less than 60 s old, and again at the next sample | something is failing now. Old values stay until the next failure, so check the age, not only `lastError !== null` |
 | `dirtyEntities`, `pendingEntities` | not back to (near) 0 after 2 samples without a player action, or growing across samples | changes are not reaching the database: the flush fails and retries (see [Errors](errors.md#when-a-flush-fails)), or the database is down. Read the `onError()` handler output |
 | `averageFlushMs` | above 1000 | an average over every flush since the database opened, so it moves slowly: a flush that takes seconds means a big batch or a slow database ([Performance](performance.md#batch-sizes)) |
-| `stuckEntities` | never | always 0, kept so that old code compiles. Alert on `dirtyEntities` instead |
 
 A rejected change or a dropped entity is not a number in the statistics: use [`onError()`](#errors-that-nobody-awaits) to
 count and alert on those, and the [outcome-unknown](errors.md#outcome-unknown) cases separately, because they need a

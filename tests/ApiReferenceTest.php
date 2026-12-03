@@ -81,6 +81,24 @@ final class ApiReferenceTest extends TestCase{
         }
     }
 
+    public function testTheStabilityTableNamesExactlyThePublicClasses() : void{
+        $reference = (string) file_get_contents(self::ROOT . "/docs/reference.md");
+        $fromNamespaces = substr($reference, (int) strpos($reference, "## Namespace `"));
+        self::assertNotFalse(preg_match_all('~^### (\w+)$~m', $fromNamespaces, $headings));
+        $public = $headings[1];
+
+        $stability = (string) file_get_contents(self::ROOT . "/docs/stability.md");
+        $start = (int) strpos($stability, "| Package | Public classes |");
+        $table = substr($stability, $start, (int) strpos($stability, "\n\n", $start) - $start);
+        self::assertNotFalse(preg_match_all('~`([A-Z]\w*)`~', $table, $names));
+        $listed = $names[1];
+
+        self::assertGreaterThan(40, count($public));
+        self::assertSame([], array_values(array_diff($public, $listed)), "public classes missing from the stability table");
+        self::assertSame([], array_values(array_diff($listed, $public)), "classes in the stability table that are not public");
+        self::assertSame($listed, array_values(array_unique($listed)), "a class is listed twice");
+    }
+
     public function testEveryDocumentedConfigKeyIsReadByTheConfig() : void{
         $doc = (string) (new ReflectionMethod(DatabaseConfig::class, "fromArray"))->getDocComment();
         self::assertNotFalse(preg_match_all('~@configkey\s+([\w.\-]+)\s*\|~', $doc, $matches));

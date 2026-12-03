@@ -5,16 +5,25 @@ main: coinshomes\Main
 commands:
   coins:
     description: Show your coins (the add form is a demo, remove it before you publish)
+    permission: coinshomes.use
     usage: /coins [add <amount>]
   sethome:
     description: Save your position as a home
+    permission: coinshomes.use
     usage: /sethome [name]
   home:
     description: Teleport to a home
+    permission: coinshomes.use
     usage: /home [name]
   homes:
     description: List your homes
+    permission: coinshomes.use
     usage: /homes
   delhome:
     description: Delete a home
+    permission: coinshomes.use
     usage: /delhome [name]
+permissions:
+  coinshomes.use:
+    description: Use the commands of the plugin
+    default: true

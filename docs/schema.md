@@ -172,7 +172,8 @@ $version = yield from $db->migrate("myplugin", [
 
 Rules:
 
-- `name` identifies the owner of the steps, normally your plugin name. At most 64 characters.
+- `name` identifies the owner of the steps, normally your plugin name. 1 to 64 characters; an empty or longer name throws `InvalidArgumentException` naming it,
+  before anything runs.
 - Versions are integers from 1 up. **Gaps are allowed** (`1, 2, 10`). A version below 1 throws `InvalidArgumentException`.
   Steps run in ascending order whatever the order of the array.
 - A step is recorded as applied in the same transaction, as its last statement. If the step throws, its transaction rolls
@@ -215,6 +216,7 @@ columns with `COLLATE utf8mb4_bin` instead of the server default `utf8mb4_0900_a
 
 ## Next
 
+- Where SQLite and MySQL behave differently: [SQLite and MySQL differences](dialects.md)
 - A bigger picture of what libdb sends: [Entities](entities.md)
 - Errors of the start-up check: [Errors](errors.md)
 - Moving from libasynql: [libasynql guide](libasynql.md)

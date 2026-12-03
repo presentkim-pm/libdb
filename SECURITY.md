@@ -10,13 +10,27 @@ Use GitHub's private vulnerability reporting: open the
 Say which libdb version you used, what you did, and what happened; a failing test or a short plugin that shows it helps
 most.
 
-A confirmed problem is fixed in a patch version and published as a GitHub
-security advisory, with an entry in the [Changelog](CHANGELOG.md).
+## What to expect
+
+libdb has one maintainer, so these are best-effort targets, not guarantees:
+
+| Step | Target |
+|------|--------|
+| You get an answer that the report arrived | within 7 days |
+| You hear whether it is confirmed, and how serious it is | within 14 days |
+| A fix is released, or an advisory with a workaround is published | within 90 days of the report |
+
+A confirmed problem is fixed in a patch version and published as a GitHub security advisory, with an entry in the
+[Changelog](CHANGELOG.md). The advisory is made public when the fix is released, or after 90 days at the latest; if you
+plan to publish your own write-up, please wait until then and tell me the date you have in mind. If the 90 days are
+not enough for a hard problem, I will say so in the report before they run out. You are credited in the advisory unless
+you ask not to be.
 
 ## Supported versions
 
-Fixes go into the latest minor version, and security fixes may also be released for the previous minor, see
-[Stability](docs/stability.md#support-window).
+Only the **latest minor version** (`0.x` while libdb is pre-1.0) gets fixes, security fixes included: when `0.3.0` is out,
+`0.2.x` gets no more releases. A security or data-loss fix may also be released for the previous minor when the upgrade is
+not trivial, and the advisory says so. See [Stability](docs/stability.md#support-window).
 
 ## What counts
 

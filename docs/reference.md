@@ -14,7 +14,7 @@ Every public class, method, property, constant, attribute and config key of libd
 
 ## Config keys
 
-The `database:` section of a plugin config, read by `DatabaseConfig::fromArray()` (and so by `Database::create()`). Keys of the section that does not match `type` are ignored; an unknown or mistyped key is reported with its path.
+The `database:` section of a plugin config, read by `DatabaseConfig::fromArray()` (and so by `Database::create()`). Keys of the section that does not match `type` are ignored; a value of the wrong type or a missing required key is reported with its path, and `Database::create()` logs a warning for a key it does not know (`DatabaseConfig::unknownKeys()`).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -294,7 +294,7 @@ Returns `Generator<mixed, mixed, mixed, int>`: the highest applied version
 Throws:
 
 - `SqlException`: when a step or the bookkeeping fails
-- `InvalidArgumentException`: if a version is lower than 1
+- `InvalidArgumentException`: if the name is empty or longer than 64 characters, or a version is lower than 1
 - `DatabaseClosedException`: if the database is closed
 
 #### `entities(string $entityClass): EntityRepository`
@@ -530,7 +530,8 @@ Throws:
 Reads a config section shaped like the libasynql one (`type`, `sqlite`, `mysql`, `worker-limit` and
 `queue-limit`), plus the keys of libdb listed below. The type may also be spelled `sqlite3`, `sq3` or `mysqli`.
 The sqlite section only reads `file`, and keys of the section that does not match `type` are ignored. A key of
-the wrong type, or a required key that is missing, is rejected with its path in the message.
+the wrong type, or a required key that is missing, is rejected with its path in the message. A key that libdb does
+not know is ignored here; `unknownKeys()` finds them and `Database::create()` warns about them.
 
 Parameters:
 
@@ -540,6 +541,15 @@ Parameters:
 Throws:
 
 - `InvalidArgumentException`: if a key is missing or has a wrong type, naming the key path
+
+#### `static unknownKeys(mixed $data): array`
+
+Lists the keys of a config section that libdb does not read, as paths such as `worker-limt` or `mysql.hots`, so
+that a typo does not silently fall back to a default. `Database::create()` logs each one as a warning;
+`fromArray()` itself ignores them. Only the section of the chosen `type` is checked, because the other one
+may stay in the file, and a section that is not a map is left to `fromArray()` to reject.
+
+Returns `list<string>`: the paths of the unknown keys, empty if there are none
 
 ### DatabaseException
 
@@ -569,7 +579,6 @@ metrics exporter or a log line when the server lags.
 - `readonly array $workerLoad`: queries in flight, for each worker (connection)
 - `readonly int $dirtyEntities`: loaded entities with changes that are not written yet
 - `readonly int $pendingEntities`: new entities that are not inserted yet
-- `readonly int $stuckEntities`: always 0: a rejected UPDATE is reverted instead of staying unsaved. Kept so that code that reads it keeps working
 - `readonly int $queriesRun`: queries that finished (successfully or not) since the database opened
 - `readonly int $queriesFailed`: queries that finished with an error
 - `readonly int $flushCount`: entity flushes since the database opened
@@ -577,7 +586,7 @@ metrics exporter or a log line when the server lags.
 - `readonly ?string $lastError`: the last failure, as `ClassName: message`, null if there was none
 - `readonly ?float $lastErrorAt`: when it happened, as a unix timestamp
 
-#### `__construct(int $queuedQueries, int $inFlightQueries, array $workerLoad, int $dirtyEntities, int $pendingEntities, int $stuckEntities, int $queriesRun, int $queriesFailed, int $flushCount, float $averageFlushMs, ?string $lastError, ?float $lastErrorAt)`
+#### `__construct(int $queuedQueries, int $inFlightQueries, array $workerLoad, int $dirtyEntities, int $pendingEntities, int $queriesRun, int $queriesFailed, int $flushCount, float $averageFlushMs, ?string $lastError, ?float $lastErrorAt)`
 
 Parameters:
 
@@ -586,7 +595,6 @@ Parameters:
 - `list<int> $workerLoad`: queries in flight, for each worker (connection)
 - `int $dirtyEntities`: loaded entities with changes that are not written yet
 - `int $pendingEntities`: new entities that are not inserted yet
-- `int $stuckEntities`: always 0: a rejected UPDATE is reverted instead of staying unsaved. Kept so that code that reads it keeps working
 - `int $queriesRun`: queries that finished (successfully or not) since the database opened
 - `int $queriesFailed`: queries that finished with an error
 - `int $flushCount`: entity flushes since the database opened

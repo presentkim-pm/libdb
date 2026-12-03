@@ -6,12 +6,13 @@ All notable changes to libdb are listed here. The format follows [Keep a Changel
 
 What is public API, which data formats libdb writes, and how deprecations work are described in
 [docs/stability.md](docs/stability.md). In short: until 1.0 a minor version (0.x to 0.y) may contain breaking changes
-and a patch version only fixes bugs. Every breaking change is listed under "Changed" with a "Breaking:" prefix, and every
+and a patch version only fixes bugs. From the first tag on, every breaking change is listed under "Changed" with a "Breaking:" prefix, and every
 deprecation under "Deprecated".
 
-## Unreleased
+## 0.1.0 (unreleased)
 
-First public version.
+The first release. Everything below is new; the "Changed", "Deprecated" and "Fixed" sections start with the next
+release.
 
 ### Added
 
@@ -67,14 +68,14 @@ Queries and schema
   `#[CaseInsensitive]` change that per column.
 
 Documentation
-- Install instructions for before the first tag (`dev-main`, a VCS repository entry) and after it (`~0.1.0`), how to get
+- Install instructions for before the first tag (`dev-main` from Packagist) and after it (`~0.1.0`), how to get
   PHP 8.4 for PocketMine-MP and what a plugin prints on an older PHP, a `build.php` that makes a plugin phar, php-scoper
   settings for a shaded release, and how to install the DevTools plugin
   ([Getting started](docs/getting-started.md#6-run-it-on-a-server)). Every PHP listing there starts with `<?php` and
   `declare(strict_types=1);`, and the docs test checks that the pages show the tested files as they are.
 - [SECURITY.md](SECURITY.md): report a vulnerability through GitHub private vulnerability reporting. A release that
   fixes data loss is flagged in this Changelog with `Data loss:` at the start of its entry
-  ([Stability](docs/stability.md#security-reports-and-data-loss-fixes)). Nothing in "Unreleased" is a data-loss fix.
+  ([Stability](docs/stability.md#security-reports-and-data-loss-fixes)).
 - Compatibility: MySQL 8.0 and 9.x are tested (a matrix over `mysql:8.0`, `mysql:8.4` and `mysql:9.7` in CI), the
   `VALUES()` deprecation of MySQL 8.0.20 in `upsert()` is documented ([Operating on MySQL](docs/mysql.md#server-versions-80-84-9x-and-mariadb)),
   and the README says that stock PocketMine-MP is not tested.
@@ -108,68 +109,50 @@ Running and operating
 - Documentation and tooling: [Operating on MySQL and SQLite](docs/mysql.md), migration recipes for changes that the
   schema check cannot see, a rollback path and a chunked copy for the libasynql move, and `tools/benchmark.php --mysql`
   (CI prints the benchmark tables on PHP 8.4 and on MySQL).
+- A real-server test: the CI job "Real server (PocketMine)" (`tests/server/run.sh`) starts an Axolotl-PM server with
+  `pmmpthread` and a test plugin that runs libdb on its worker threads (SQLite, and MySQL on three workers), the
+  end-of-tick entity flush, a transaction, `async()`, `named()` queries and 1000 changed entities, built as a quick
+  phar, as a php-scoper shaded phar and from the plugin of the getting-started page. Its numbers are in
+  [Performance](docs/performance.md#on-a-real-server-threaded).
+- Worker threads find libdb when the plugin ships it in `vendor/`: `Database::create()` looks for the Composer
+  autoloader that loads libdb and each `SqlWorker` loads it first. Before, the worker died with
+  `Class "...\thread\JobCodec" not found` in a plugin phar with `vendor/` (quick phar and php-scoper build alike).
 
-### Changed
-
-- A failed flush no longer loses work silently. After a temporary failure (lock timeout, deadlock, lost connection) new
+Behaviour worth knowing
+- A failed flush does not lose work silently. After a temporary failure (lock timeout, deadlock, lost connection) new
   entities are queued again and changes are kept. The next try comes after 20 ticks, then 40, 80 and 100 ticks at most
-  (5 seconds); a new change brings the next try forward, but never closer than one second to the failure. The batch is not split, so there is no busy
-  timeout per statement.
+  (5 seconds); a new change brings the next try forward, but never closer than one second to the failure. The batch is
+  not split on a temporary failure.
 - A rejected `INSERT` is dropped. A rejected `UPDATE` is reverted to the last saved values and reported with
   `EntityFlushException::getRevertedEntities()`; it never blocks later flushes or `close()`. An `INSERT` with unknown
-  outcome is dropped and named. `DatabaseStats::$stuckEntities` is always 0 and is kept for compatibility.
+  outcome is dropped and named. An `UPDATE` of an entity with `#[Counter]` or `#[Version]` whose outcome is unknown is not
+  retried: the entity is reverted and named, and the change may have been applied
+  ([Errors](docs/errors.md#an-unknown-outcome-for-counters-and-versions)).
 - Using `$db` from the body of a `transaction()` (a query, a repository, `flush()` or `save()` that would wait for that
   transaction) throws a `LogicException` instead of hanging. Use the `Transaction` you were given.
-- After `Database::close()`, sending a query, persisting, saving or changing an entity throws
-  `DatabaseClosedException` (it was a `LogicException` in earlier snapshots). Work that was waiting at close fails with
-  the same exception.
+- After `Database::close()`, sending a query, persisting, saving or changing an entity throws `DatabaseClosedException`.
+  Work that was waiting at close fails with the same exception.
 - A MySQL connection that was idle for more than 10 seconds is probed with `DO 1` before the next statement and replaced
-  silently if the probe finds it dead: nothing of yours was sent. After error 2006 or 4031 libdb runs a statement again
-  **once, only if it is a `SELECT` outside a transaction**. Any other statement (a raw `INSERT`, `UPDATE`, DDL, `BEGIN`) and
-  a lost `COMMIT` fail with `isOutcomeUnknown()`, like error 2013 (a connection lost in the middle of a statement), instead
-  of risking a double write: the error number alone does not prove that the statement was never sent. A 2006 after
-  `read-timeout` is still treated as 2013. There is no setting to turn this off. The transient MySQL errors are 1040,
-  1053, 1205, 1213, 2002, 2003, 2006, 3024 and 4031, and 2013 unless the outcome is unknown (an unknown outcome is never
-  transient).
-- An `UPDATE` of an entity with `#[Counter]` or `#[Version]` whose outcome is unknown is not retried: the entity is
-  reverted and named in `getRevertedEntities()`, and the change may have been applied. The docs said that every `UPDATE`
-  is retried; they now describe this ([Errors](docs/errors.md#an-unknown-outcome-for-counters-and-versions)).
+  silently if the probe finds it dead. After error 2006 or 4031 libdb runs a statement again **once, only if it is a
+  `SELECT` outside a transaction**. Any other statement and a lost `COMMIT` fail with `isOutcomeUnknown()`, like error
+  2013, instead of risking a double write. A 2006 after `read-timeout` is treated as 2013. There is no setting to turn
+  this off. The transient MySQL errors are 1040, 1053, 1205, 1213, 2002, 2003, 2006, 3024 and 4031, and 2013 unless the
+  outcome is unknown.
 - A generated index name (`idx_<table>_<columns>`, `uq_...`) longer than 64 characters, the limit of MySQL, is cut to its
-  first 55 characters plus `_` and 8 hex digits of its SHA-1. Before, `createTable()` failed on MySQL with "identifier
-  name is too long", and SQLite accepted the long name. The full table is in [docs/errors.md](docs/errors.md#error-codes-at-a-glance).
-- `DatabaseConfig::sqlite()` has no `$workers` argument: SQLite always uses one connection.
-- `Transaction` has no public internal methods. They live in an internal class.
-- SQLite connections use WAL with `synchronous = NORMAL`, `temp_store = MEMORY` and a 16 MB page cache.
-
-### Fixed
-
-Entities
-- The write queues of a transaction and of the database no longer mix, and a transaction waits for the writes that were
-  queued before it. A rollback restores the values of the entities it touched.
-- A transaction that commits an entity while an older flush of the database is queued or in flight is no longer
-  overwritten by that flush.
-- `save()`, `remove()` and `refresh()` of an entity that a running transaction uses wait for the transaction.
-- `$r = &$entity->coins; $r = 999;` no longer bypasses change tracking. Persisting one object into two repositories
-  throws.
-- A transaction finder never returns a plain object for an entity that the database still has queued, and an object is
-  never created twice for a row that is being inserted.
-- Clear errors for a class that is not an `Entity`, an id of the wrong type and a criterion on an unknown property.
-- Entity bookkeeping moved out of the object, so an entity has no public helper that could clash with your own members.
-
-Transactions and connections
-- A queue limit no longer rejects `COMMIT`, `ROLLBACK` or other queries of a transaction. That used to leave a
-  transaction open on a pooled connection.
-- On MySQL, a deadlock (1213) or a lost connection inside `transaction()` poisons the transaction: later statements
-  and `COMMIT` fail instead of running in autocommit.
+  first 55 characters plus `_` and 8 hex digits of its SHA-1 (see [errors](docs/errors.md#error-codes-at-a-glance)).
+- `DatabaseConfig::sqlite()` has no `$workers` argument: SQLite always uses one connection. SQLite connections use WAL
+  with `synchronous = NORMAL`, `temp_store = MEMORY` and a 16 MB page cache.
+- A queue limit never rejects `COMMIT`, `ROLLBACK` or other queries of a transaction. On MySQL, a deadlock (1213) or a
+  lost connection inside `transaction()` poisons the transaction: later statements and `COMMIT` fail instead of running
+  in autocommit.
 - A crashed worker thread fails its running queries at once and is replaced (a few times; a worker that ran without
-  trouble for ten minutes gets its restarts back). A throwing callback no longer stops the delivery of other results,
-  and a malformed job no longer kills a worker.
-- `close()` fails queries and transactions that wait for a connection instead of leaving them hanging.
-
-Queries and config
-- Raw SQL: `?` inside quotes and comments is no longer counted as a placeholder (also in `Op::raw`), MySQL `#`
-  comments and `--` comments are understood, and `raw()` says which parameter style it expected.
+  trouble for ten minutes gets its restarts back). A throwing callback does not stop the delivery of other results, and a
+  malformed job does not kill a worker. `close()` fails queries and transactions that wait for a connection.
+- Raw SQL: `?` inside quotes and comments is not a placeholder (also in `Op::raw`), MySQL `#` comments and `--`
+  comments are understood, and `raw()` says which parameter style it expected.
 - `DatabaseConfig` rejects a missing `database:` section, a numeric YAML password, a `worker-limit` outside 1 to 16 and
-  a SQLite path that leaves the data folder, with a clear message. The password is hidden from `var_dump()` and not
-  chained into connection errors.
-- `SqlException` messages contain an excerpt of the SQL.
+  a SQLite path that leaves the data folder, with a clear message. `Database::create()` logs a warning for a key it does
+  not know (a typo such as `worker-limt`). The password is hidden from `var_dump()` and not chained into connection
+  errors. `SqlException` messages contain an excerpt of the SQL.
+- `migrate()` rejects a step name that is empty or longer than 64 characters with an `InvalidArgumentException`.
+- `DatabaseStats` has no field for rejected UPDATEs: they are reverted, not kept.

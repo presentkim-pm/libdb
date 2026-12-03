@@ -27,6 +27,8 @@ final class Main extends PluginBase implements Listener{
     private array $players = [];
 
     protected function onEnable() : void{
+        // libdb and await-generator are in the vendor/ folder of the plugin (section 6), which the server does not know
+        require_once $this->getFile() . "vendor/autoload.php";
         $this->saveDefaultConfig();
         try{
             $this->db = Database::create($this, $this->getConfig()->get("database"));

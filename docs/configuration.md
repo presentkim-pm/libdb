@@ -41,7 +41,9 @@ database:
 
 Only the section of the chosen `type` is read. The other one may stay in the file. A wrong type, a missing required key
 or a missing `database:` section throws an `InvalidArgumentException` that names the key (for example
-`mysql.schema is required`). Keys that libdb does not know are ignored.
+`mysql.schema is required`). A key that libdb does not know (a typo such as
+`worker-limt`) is ignored, but `Database::create()` writes a warning with the key path to the plugin logger, so the
+typo shows up at startup. Only the chosen `type` section is checked. `DatabaseConfig::fromArray()` alone does not warn; call `DatabaseConfig::unknownKeys()` if you build the config yourself.
 
 ## Every key
 
