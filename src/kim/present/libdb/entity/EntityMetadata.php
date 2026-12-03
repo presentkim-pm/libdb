@@ -64,6 +64,10 @@ use ReflectionProperty;
 final class EntityMetadata{
     /** @var array<class-string<Entity>, EntityMetadata> */
     private static array $cache = [];
+    /** @var array<string, string> property name => the alias of its column in the select list of the entity query */
+    public readonly array $aliases;
+    /** @var array<string, int> property name => position in the declaration order */
+    public readonly array $order;
 
     /**
      * @param class-string<Entity>           $entityClass
@@ -78,7 +82,15 @@ final class EntityMetadata{
         public readonly EntityProperty $id,
         public readonly array $jsonProperties,
         private readonly ReflectionClass $reflection
-    ){}
+    ){
+        $aliases = [];
+        $index = 0;
+        foreach($properties as $name => $_){
+            $aliases[$name] = "c" . $index++;
+        }
+        $this->aliases = $aliases;
+        $this->order = array_flip(array_keys($properties));
+    }
 
     /**
      * Returns the metadata of the class, built on first use.

@@ -26,6 +26,7 @@ declare(strict_types=1);
 
 namespace kim\present\libdb\entity;
 
+use Closure;
 use Generator;
 use InvalidArgumentException;
 use kim\present\libdb\CompiledQuery;
@@ -44,7 +45,11 @@ use LogicException;
  * already loaded. Changes made to a loaded entity and entities queued with {@link persist()} are sent together, in one
  * batch, at the end of the server tick when the database was opened with
  * {@link \kim\present\libdb\Database::create()}, or when you call {@link flush()}, {@link save()}, {@link add()},
- * `$db->flush()`, `$db->waitAll()` or `$db->close()`. Finders send what is waiting first, so they see your changes.
+ * `$db->flush()`, `$db->waitAll()` or `$db->close()`. Finders wait for the writes that are on their way and send what is
+ * waiting first, so they see your changes.
+ *
+ * Inside a transaction, `$tx->entities(User::class)` returns repositories that share the loaded objects of
+ * `$db->entities(User::class)`: the same row is the same object.
  *
  * @template E of Entity
  */
@@ -83,6 +88,7 @@ final class EntityRepository{
      *
      * @return Generator<mixed, mixed, mixed, E|null>
      * @throws SqlException
+     * @throws InvalidArgumentException if the id is not of the type of the `#[Id]` property
      */
     public function findById(int|string $id) : Generator{
         $entity = yield from $this->store->findById($id);
@@ -161,7 +167,8 @@ final class EntityRepository{
      * @param E $entity
      *
      * @return Generator<mixed, mixed, mixed, void>
-     * @throws SqlException if the INSERT fails, for example on a unique violation. The entity stays a plain object
+     * @throws EntityFlushException if the INSERT fails, for example on a unique violation, naming the entity. The
+     *                              entity stays a plain object and is not retried
      * @throws LogicException see {@link persist()}
      */
     public function add(Entity $entity) : Generator{
@@ -189,7 +196,7 @@ final class EntityRepository{
      * @param E $entity
      *
      * @return Generator<mixed, mixed, mixed, void>
-     * @throws SqlException the entity stays changed, so a later flush tries again
+     * @throws EntityFlushException the entity stays changed, so a later flush tries again
      * @throws LogicException if the entity is not stored by this repository
      */
     public function save(Entity $entity) : Generator{
@@ -215,10 +222,75 @@ final class EntityRepository{
      * tick flush also holds the other repositories.
      *
      * @return Generator<mixed, mixed, mixed, void>
-     * @throws SqlException the first failure. The statements that did not fail were sent
+     * @throws EntityFlushException if an entity could not be written. It names them: entities whose INSERT was rejected
+     *                              are dropped, entities that failed because of a temporary error are queued again
      */
     public function flush() : Generator{
         yield from $this->store->flush();
+    }
+
+    /**
+     * Returns whether the entity is stored by the database of this repository: it was loaded or inserted, and not
+     * removed, evicted or detached by a closed database.
+     *
+     * @param E $entity
+     */
+    public function isStored(Entity $entity) : bool{
+        return $this->store->isStored($entity);
+    }
+
+    /**
+     * Finds the first entity that matches the criteria, or creates a new one that is queued for INSERT with the
+     * criteria values set. The usual way to load the data of a player on join.
+     *
+     * The new entity is created without running its constructor; properties keep their declared defaults. Set the
+     * other properties in `$init`, which runs before the entity is queued.
+     *
+     * @param array<string, mixed>     $criteria property name => value; every value must be a single value
+     * @param (Closure(E) : mixed)|null $init     sets the properties of a new entity
+     *
+     * @return Generator<mixed, mixed, mixed, E>
+     * @throws SqlException
+     * @throws InvalidArgumentException if a property is unknown, or a value does not fit or is a list
+     * @throws LogicException if a property of the new entity without a default is still not set
+     */
+    public function findOrNew(array $criteria, ?Closure $init = null) : Generator{
+        $found = yield from $this->findOneBy($criteria);
+        if($found !== null){
+            return $found;
+        }
+        $entity = $this->narrow($this->store->newEntity($criteria));
+        if($init !== null){
+            $init($entity);
+        }
+        $this->store->persist($entity);
+        return $entity;
+    }
+
+    /**
+     * Deletes every row that matches the criteria and waits. The entities that are loaded and match are detached,
+     * like after {@link remove()}. What is waiting for a flush is written first, so that it is deleted as well.
+     *
+     * @param array<string, mixed> $criteria property name => value, see {@link findBy()}; at least one
+     *
+     * @return Generator<mixed, mixed, mixed, int> the number of deleted rows
+     * @throws SqlException
+     * @throws InvalidArgumentException if there is no criterion, a property is unknown or a value does not fit
+     */
+    public function deleteBy(array $criteria) : Generator{
+        return yield from $this->store->deleteBy($criteria);
+    }
+
+    /**
+     * Drops the entity from the loaded entities and detaches it: it can still be read, but not changed. The next load
+     * of its row creates a new object. Use it for data that is not needed any more, such as a player that left.
+     *
+     * @param E $entity
+     *
+     * @throws LogicException if the entity has unsaved changes (call {@link save()} first) or is not stored
+     */
+    public function evict(Entity $entity) : void{
+        $this->store->evict($entity);
     }
 
     /**
@@ -235,9 +307,11 @@ final class EntityRepository{
 
     /**
      * Starts a SELECT of all columns, to add joins, conditions and ordering. Pass the rows to {@link wrapRows()}.
+     * Like the finders, it waits for the entity writes that are on their way and sends the ones that are waiting
+     * before it runs.
      */
     public function query() : SelectQuery{
-        return $this->store->query();
+        return $this->store->syncedQuery();
     }
 
     /**
@@ -249,7 +323,7 @@ final class EntityRepository{
      * @throws InvalidArgumentException if a row lacks a column of the entity
      */
     public function wrapRows(array $rows) : array{
-        return $this->narrowAll($this->store->hydrateAll($rows));
+        return $this->narrowAll($this->store->hydrateRows($rows));
     }
 
     /**

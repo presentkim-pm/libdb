@@ -95,7 +95,7 @@ final readonly class EntityProperty{
         if($this->kind === PropertyKind::FLOAT && is_int($value)){
             return (float) $value;
         }
-        if($this->kind === PropertyKind::ARRAY){
+        if($this->kind === PropertyKind::ARRAY && $value !== []){
             try{
                 json_encode($value, JSON_THROW_ON_ERROR);
             }catch(JsonException $e){

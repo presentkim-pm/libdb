@@ -28,40 +28,82 @@ namespace kim\present\libdb\entity;
 
 use Closure;
 use Generator;
+use InvalidArgumentException;
 use kim\present\libdb\CompiledQuery;
+use kim\present\libdb\DialectType;
 use kim\present\libdb\QueryRunner;
 use kim\present\libdb\SqlException;
+use LogicException;
 use SOFe\AwaitGenerator\Await;
 use Throwable;
 
 /**
- * The entity side of a {@link \kim\present\libdb\Database} or {@link \kim\present\libdb\Transaction}: the stores of
- * its entity classes, and the flush that sends the changes of all of them in one batch.
+ * The entity stores of one query runner (a database, or one transaction), the lock that keeps their batches in order
+ * and the rules for a failed flush.
  *
- * @internal created by the database and the transaction
+ * A transaction has its own context, built with the context of the database as `$parent`: both share one identity
+ * map, so the same row is the same object everywhere, and the transaction takes the entities it touches for its
+ * duration.
+ *
+ * @internal
  */
 final class EntityContext{
+    /** Ticks until the first retry of a failed flush. */
+    private const int RETRY_TICKS = 20;
+    /** The longest wait between two retries: 20 seconds. */
+    private const int RETRY_MAX_TICKS = 400;
+
     /** @var array<class-string<Entity>, EntityStore> */
     private array $stores = [];
     private bool $locked = false;
     /** @var list<Closure(mixed) : void> */
     private array $waiters = [];
     private bool $closed = false;
+    private int $retryTicks = 0;
+    private readonly bool $groupUpdates;
+    /** @var array<int, TransactionRecord> the entities a transaction touched, by spl_object_id */
+    private array $records = [];
 
     /**
-     * @param (Closure() : void)|null $onDirty         called whenever there is something to flush, to schedule it
-     * @param bool                    $isolateFailures whether a failed batch is retried statement by statement, so that
-     *                                                 one bad row cannot block the others. A transaction decides
-     *                                                 itself what a failure means
+     * @param (Closure() : void)|null          $onDirty         called whenever there is something to flush, to schedule it
+     * @param bool                             $isolateFailures whether the context is in charge of its failures: a
+     *                                                          failed batch is retried statement by statement when the
+     *                                                          database rejected it, and again later when the failure was
+     *                                                          temporary. A transaction decides itself what a failure
+     *                                                          means
+     * @param EntityContext|null               $parent          the context of the database, for a transaction
+     * @param (Closure(int) : void)|null       $onRetry         called with the delay in ticks when a flush should be
+     *                                                          retried later
+     * @param (Closure(Throwable) : void)|null $onError         receives failures of flushes that nobody awaits, the
+     *                                                          flush that finders do before they read
+     * @param bool|null                        $groupUpdates    whether updates of several entities that changed the same
+     *                                                          columns share one statement. Null: on MySQL only
+     * @param string                           $endedMessage    what to say when the context is used after it ended
      */
     public function __construct(
         private readonly QueryRunner $runner,
         private readonly ?Closure $onDirty,
-        private readonly bool $isolateFailures
-    ){}
+        private readonly bool $isolateFailures,
+        private readonly ?EntityContext $parent = null,
+        private readonly ?Closure $onRetry = null,
+        private readonly ?Closure $onError = null,
+        ?bool $groupUpdates = null,
+        private readonly string $endedMessage = "The database is closed"
+    ){
+        $this->groupUpdates = $groupUpdates ?? $runner->getDialect()->getType() === DialectType::MYSQL;
+    }
 
     public function getRunner() : QueryRunner{
         return $this->runner;
+    }
+
+    /** What to say when the context is used after it ended. */
+    public function getEndedMessage() : string{
+        return $this->endedMessage;
+    }
+
+    public function isGroupingUpdates() : bool{
+        return $this->groupUpdates;
     }
 
     /**
@@ -72,14 +114,30 @@ final class EntityContext{
      * @param class-string<E> $entityClass
      *
      * @return EntityRepository<E>
-     * @throws \LogicException if the class cannot be mapped, or the context has ended
+     * @throws InvalidArgumentException if the class is not an entity
+     * @throws LogicException if the class cannot be mapped, or the context has ended
      */
     public function repository(string $entityClass) : EntityRepository{
         if($this->closed){
-            throw new \LogicException("The transaction has already finished");
+            throw new LogicException($this->endedMessage);
         }
-        $this->stores[$entityClass] ??= new EntityStore(EntityMetadata::of($entityClass), $this);
-        return new EntityRepository($this->stores[$entityClass], $entityClass);
+        return new EntityRepository($this->storeOf($entityClass), $entityClass);
+    }
+
+    /**
+     * @param class-string<Entity> $entityClass
+     *
+     * @throws InvalidArgumentException
+     */
+    public function storeOf(string $entityClass) : EntityStore{
+        if(!is_subclass_of($entityClass, Entity::class)){
+            throw new InvalidArgumentException($entityClass . " must extend " . Entity::class . " to be an entity");
+        }
+        return $this->stores[$entityClass] ??= new EntityStore(
+            EntityMetadata::of($entityClass),
+            $this,
+            $this->parent?->storeOf($entityClass)
+        );
     }
 
     public function notifyDirty() : void{
@@ -97,7 +155,20 @@ final class EntityContext{
         return false;
     }
 
-    /** Detaches every entity. */
+    /**
+     * Describes what is still waiting to be written, for the error of a database that closes before it could write it.
+     *
+     * @return list<string>
+     */
+    public function describePending() : array{
+        $list = [];
+        foreach($this->stores as $store){
+            array_push($list, ...$store->describePending());
+        }
+        return $list;
+    }
+
+    /** Ends the context. A database context detaches every entity, a transaction gives them back. */
     public function close() : void{
         $this->closed = true;
         foreach($this->stores as $store){
@@ -108,107 +179,218 @@ final class EntityContext{
     /**
      * Sends the changes and the new entities of every store: INSERTs first, then UPDATEs, in one batch.
      *
+     * @param bool $explicit whether the caller asked for it: then entities whose last UPDATE was rejected are tried
+     *                       again as well. The flush of the tick and of the finders leaves them alone, so that one bad
+     *                       entity does not make every tick fail
+     *
      * @return Generator<mixed, mixed, mixed, void>
-     * @throws SqlException the first failure
+     * @throws Throwable the first failure, naming the entities that were not written
      */
-    public function flush() : Generator{
-        $errors = [];
-        $writes = [];
-        foreach($this->stores as $store){
-            array_push($writes, ...$store->collectInserts($errors));
-        }
-        foreach($this->stores as $store){
-            array_push($writes, ...$store->collectUpdates($errors));
-        }
-        yield from $this->execute($writes, $errors);
+    public function flush(bool $explicit = true) : Generator{
+        yield from $this->run(fn(FlushReport $report) : array => $this->collectAll($report, $explicit), true);
     }
 
     /**
-     * Flushes if something is waiting to be sent, so that a query sees the changes made before it.
-     *
-     * @return Generator<mixed, mixed, mixed, void>
-     * @throws SqlException
-     */
-    public function flushIfPending() : Generator{
-        if($this->hasPending()){
-            yield from $this->flush();
-        }
-    }
-
-    /**
-     * Runs the statements in one batch, one batch at a time, and tells each write how it went. Then throws the first
-     * error of `$errors` or of the statements.
-     *
-     * @param list<PendingWrite> $writes
-     * @param list<Throwable>    $errors errors from building the statements
+     * Waits for the flush that is in flight and sends what is waiting, so that a query sees the changes made before
+     * it. Finders call this before they query. A failure is passed to the error handler of the context when it has
+     * one, because the finder is not the one who wrote the entities; otherwise it is thrown.
      *
      * @return Generator<mixed, mixed, mixed, void>
      * @throws Throwable
      */
-    public function execute(array $writes, array $errors) : Generator{
-        if($writes !== []){
+    public function syncForRead() : Generator{
+        if(!$this->locked && !$this->hasPending()){
+            return;
+        }
+        $report = new FlushReport();
+        yield from $this->acquire();
+        try{
+            yield from $this->sendWrites($this->collectAll($report, false), $report, true);
+        }finally{
+            $this->release();
+        }
+        $error = $report->toThrowable();
+        if($error === null){
+            return;
+        }
+        if($this->onError === null){
+            throw $error;
+        }
+        ($this->onError)($error);
+    }
+
+    /**
+     * Waits until no flush is in flight.
+     *
+     * @return Generator<mixed, mixed, mixed, void>
+     */
+    public function awaitIdle() : Generator{
+        if($this->locked){
             yield from $this->acquire();
+            $this->release();
+        }
+    }
+
+    /**
+     * Takes the lock, collects the writes inside of it, sends them in one batch and releases the lock. Collecting
+     * inside the lock means that inserts of a flush in flight are finished first.
+     *
+     * @param Closure(FlushReport) : list<PendingWrite> $collect
+     * @param bool                                      $requeue whether temporary failures put the new entities back
+     *                                                           into the queue
+     *
+     * @return Generator<mixed, mixed, mixed, void>
+     * @throws Throwable
+     */
+    public function run(Closure $collect, bool $requeue) : Generator{
+        $report = new FlushReport();
+        yield from $this->acquire();
+        try{
+            yield from $this->sendWrites($collect($report), $report, $requeue);
+        }finally{
+            $this->release();
+        }
+        $error = $report->toThrowable();
+        if($error !== null){
+            throw $error;
+        }
+    }
+
+    /**
+     * Runs a body while no flush is running and none can start.
+     *
+     * @template T
+     *
+     * @param Closure(FlushReport) : Generator<mixed, mixed, mixed, T> $body
+     *
+     * @return Generator<mixed, mixed, mixed, T>
+     * @throws Throwable
+     */
+    public function locked(Closure $body) : Generator{
+        $report = new FlushReport();
+        yield from $this->acquire();
+        try{
+            $result = yield from $body($report);
+        }finally{
+            $this->release();
+        }
+        $error = $report->toThrowable();
+        if($error !== null){
+            throw $error;
+        }
+        return $result;
+    }
+
+    /**
+     * Builds the statements of everything that is waiting in every store.
+     *
+     * @return list<PendingWrite>
+     */
+    public function collectAll(FlushReport $report, bool $includeStuck) : array{
+        $writes = [];
+        foreach($this->stores as $store){
+            array_push($writes, ...$store->collectInserts($report, null));
+        }
+        foreach($this->stores as $store){
+            array_push($writes, ...$store->collectUpdates($report, null, $includeStuck));
+        }
+        return $writes;
+    }
+
+    /**
+     * Sends the statements in one batch, and tells each write how it went. What failed is added to the report.
+     * Must be called with the lock.
+     *
+     * @param list<PendingWrite> $writes
+     * @param bool               $requeue see {@link run()}
+     *
+     * @return Generator<mixed, mixed, mixed, void>
+     */
+    public function sendWrites(array $writes, FlushReport $report, bool $requeue) : Generator{
+        if($writes === []){
+            return;
+        }
+        try{
+            $results = yield from $this->runner->runBatch(array_map(
+                static fn(PendingWrite $write) : CompiledQuery => $write->query,
+                $writes
+            ));
+        }catch(Throwable $e){
+            yield from $this->failed($writes, $e, $report, $requeue);
+            $this->afterFailure($report);
+            return;
+        }
+        foreach($writes as $index => $write){
             try{
-                try{
-                    $results = yield from $this->runner->runBatch(array_map(
-                        static fn(PendingWrite $write) : CompiledQuery => $write->query,
-                        $writes
-                    ));
-                    foreach($writes as $index => $write){
-                        try{
-                            ($write->onSuccess)($results[$index]);
-                        }catch(Throwable $e){
-                            $errors[] = $e;
-                        }
-                    }
-                }catch(Throwable $e){
-                    if($this->isolateFailures && $e instanceof SqlException){
-                        foreach($writes as $write){
-                            yield from $this->runSeparately($write, $errors);
-                        }
-                    }else{
-                        foreach($writes as $write){
-                            ($write->onFailure)();
-                        }
-                        $errors[] = $e;
-                    }
-                }
-            }finally{
-                $this->release();
+                ($write->onSuccess)($results[$index]);
+            }catch(Throwable $e){
+                $report->error($e);
             }
         }
-        if($errors !== []){
-            throw $errors[0];
+        $this->retryTicks = 0;
+    }
+
+    /**
+     * @param list<PendingWrite> $writes
+     *
+     * @return Generator<mixed, mixed, mixed, void>
+     */
+    private function failed(array $writes, Throwable $e, FlushReport $report, bool $requeue) : Generator{
+        $kind = self::classify($e, $this->isolateFailures && $requeue);
+        if($kind !== WriteFailure::PERMANENT || !$this->isolateFailures || !$e instanceof SqlException){
+            // a temporary failure is not split: every statement would wait for the same lock again
+            foreach($writes as $write){
+                ($write->onFailure)($kind, $e, $report);
+            }
+            return;
+        }
+        foreach($writes as $write){
+            yield from $this->runSeparately($write, $report);
         }
     }
 
     /**
      * Runs one statement on its own. If it is rejected and can be split, the pieces are tried one by one.
      *
-     * @param list<Throwable> $errors
-     * @param-out list<Throwable> $errors
-     *
      * @return Generator<mixed, mixed, mixed, void>
      */
-    private function runSeparately(PendingWrite $write, array &$errors) : Generator{
+    private function runSeparately(PendingWrite $write, FlushReport $report) : Generator{
         try{
             $result = yield from $this->runner->run($write->query);
         }catch(SqlException $failure){
-            if($write->split === null){
-                ($write->onFailure)();
-                $errors[] = $failure;
+            $kind = self::classify($failure, true);
+            if($kind === WriteFailure::PERMANENT && $write->split !== null){
+                foreach(($write->split)() as $part){
+                    yield from $this->runSeparately($part, $report);
+                }
                 return;
             }
-            foreach(($write->split)() as $part){
-                yield from $this->runSeparately($part, $errors);
-            }
+            ($write->onFailure)($kind, $failure, $report);
             return;
         }
         try{
             ($write->onSuccess)($result);
         }catch(Throwable $inner){
-            $errors[] = $inner;
+            $report->error($inner);
         }
+    }
+
+    private static function classify(Throwable $e, bool $retryable) : WriteFailure{
+        if(!$e instanceof SqlException){
+            return WriteFailure::PERMANENT;
+        }
+        if($e->isOutcomeUnknown()){
+            return WriteFailure::UNKNOWN;
+        }
+        return $retryable && $e->isTransient() ? WriteFailure::TRANSIENT : WriteFailure::PERMANENT;
+    }
+
+    private function afterFailure(FlushReport $report) : void{
+        if(!$report->retry || $this->onRetry === null || $this->closed){
+            return;
+        }
+        $this->retryTicks = $this->retryTicks === 0 ? self::RETRY_TICKS : min($this->retryTicks * 2, self::RETRY_MAX_TICKS);
+        ($this->onRetry)($this->retryTicks);
     }
 
     /**
@@ -235,5 +417,58 @@ final class EntityContext{
             return;
         }
         $next(null);
+    }
+
+    /**
+     * A transaction takes an entity that is stored in the database context: from now on its changes are written by the
+     * transaction, and rolled back with it.
+     *
+     * @throws LogicException if another transaction has the entity
+     */
+    public function enlist(Entity $entity, EntityState $state, EntityStore $store) : void{
+        $current = $state->getStore();
+        if($current === $store){
+            return;
+        }
+        $owner = $store->ownerStore();
+        if($current !== $owner){
+            throw new LogicException(
+                $entity::class . " is used by another transaction that has not ended yet"
+            );
+        }
+        $this->records[spl_object_id($entity)] = new TransactionRecord($entity, $state, $owner, $state->capture(), false);
+        $owner->release($entity);
+        $state->bind($store);
+        if($state->hasUnsavedChanges()){
+            $store->markDirty($entity);
+        }
+    }
+
+    /** Notes an entity that was loaded or inserted by the transaction. */
+    public function created(Entity $entity, EntityState $state, EntityStore $store) : void{
+        if($this->parent === null){
+            return;
+        }
+        $this->records[spl_object_id($entity)] = new TransactionRecord($entity, $state, $store->ownerStore(), null, true);
+    }
+
+    /** Notes that the transaction removed an entity. */
+    public function removed(Entity $entity) : void{
+        if(isset($this->records[spl_object_id($entity)])){
+            $this->records[spl_object_id($entity)]->removed = true;
+        }
+    }
+
+    /**
+     * Ends a transaction: the entities go back to the database context. When it was rolled back, the values they had
+     * before the transaction are put back, entities that the transaction loaded or inserted are detached because the
+     * database no longer agrees with them, and removed ones are alive again.
+     */
+    public function end(bool $committed) : void{
+        foreach($this->records as $record){
+            $record->finish($committed);
+        }
+        $this->records = [];
+        $this->close();
     }
 }

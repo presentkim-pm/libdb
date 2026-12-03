@@ -27,11 +27,13 @@ declare(strict_types=1);
 namespace kim\present\libdb\entity;
 
 use InvalidArgumentException;
+use JsonException;
 use LogicException;
 
 /**
- * The values and the changes of a managed entity, whose persisted properties were unset so that PHP routes every
- * access through the magic methods of {@link Entity}.
+ * The values of one managed entity and what changed since the last flush.
+ *
+ * @phpstan-type Captured array{values: array<string, mixed>, dirty: array<string, true>, snapshots: array<string, string>, detachedBecause: ?string}
  *
  * @internal
  */
@@ -42,11 +44,13 @@ final class EntityState{
     private array $snapshots = [];
     /** @var array<string, true> properties assigned since the last flush */
     private array $dirty = [];
-    private bool $detached = false;
+    /** Whether an array was handed out by reference since the last flush, so it may have been changed in place. */
+    private bool $exposed = false;
+    private ?string $detachedBecause = null;
 
     /** @param array<string, mixed> $values */
     public function __construct(
-        private readonly EntityStore $store,
+        private EntityStore $store,
         private readonly EntityMetadata $meta,
         array $values
     ){
@@ -58,14 +62,29 @@ final class EntityState{
         return $this->store;
     }
 
-    public function isDetached() : bool{
-        return $this->detached;
+    /** Moves the entity to another store: a transaction takes it while it runs, and gives it back. */
+    public function bind(EntityStore $store) : void{
+        $this->store = $store;
     }
 
-    /** After this the entity can still be read, but not changed. */
-    public function detach() : void{
-        $this->detached = true;
+    public function isDetached() : bool{
+        return $this->detachedBecause !== null;
+    }
+
+    /**
+     * After this the entity can still be read, but not changed.
+     *
+     * @param string $reason what happened, as part of the error message: "removed", "evicted", "closed", ...
+     */
+    public function detach(string $reason) : void{
+        $this->detachedBecause = $reason;
         $this->dirty = [];
+        $this->exposed = false;
+    }
+
+    /** Makes a detached entity writable again, for a rolled back transaction that had removed it. */
+    public function reattach() : void{
+        $this->detachedBecause = null;
     }
 
     public function has(string $name) : bool{
@@ -77,8 +96,9 @@ final class EntityState{
     }
 
     /**
-     * Returns the value by reference, so that `$entity->tags[] = "x"` changes the stored array. Arrays may be changed
-     * that way, so reading one makes the entity a candidate of the next flush.
+     * Returns the value. An array of an entity that can be changed is returned by reference, so that
+     * `$entity->tags[] = "x"` changes the stored array, and then the entity is a candidate of the next flush. Every
+     * other value, and any value of a detached entity, is a copy: a reference to it cannot reach the stored value.
      *
      * @throws LogicException if the property is not persisted
      */
@@ -86,10 +106,13 @@ final class EntityState{
         if(!array_key_exists($name, $this->values)){
             throw new LogicException("Undefined or inaccessible property " . $entity::class . "::$" . $name);
         }
-        if(!$this->detached && ($this->meta->properties[$name] ?? null)?->isJson() === true){
+        if($this->detachedBecause === null && is_array($this->values[$name])){
+            $this->exposed = true;
             $this->store->markDirty($entity);
+            return $this->values[$name];
         }
-        return $this->values[$name];
+        $copy = $this->values[$name];
+        return $copy;
     }
 
     /**
@@ -103,9 +126,11 @@ final class EntityState{
         if($property->isId){
             throw new LogicException("The id " . $entity::class . "::$" . $name . " cannot be changed");
         }
-        if($this->detached){
+        if($this->detachedBecause !== null){
             throw new LogicException(
-                $entity::class . " is detached (removed, or its transaction has ended) and cannot be changed"
+                $this->detachedBecause === "closed"
+                    ? "The database is closed: " . $entity::class . " can no longer be changed"
+                    : $entity::class . " is detached (" . $this->detachedBecause . ") and cannot be changed"
             );
         }
         $value = $property->coerce($value, $entity::class);
@@ -131,25 +156,61 @@ final class EntityState{
     public function reset(array $values) : void{
         $this->values = $values;
         $this->dirty = [];
+        $this->exposed = false;
         $this->takeSnapshots();
     }
 
+    /** Whether something was assigned, or an array that was handed out may differ from what was last sent. */
+    public function hasUnsavedChanges() : bool{
+        if($this->dirty !== []){
+            return true;
+        }
+        if(!$this->exposed){
+            return false;
+        }
+        foreach($this->meta->jsonProperties as $property){
+            try{
+                if(($this->snapshots[$property->name] ?? null) !== json_encode($this->values[$property->name] ?? null, JSON_THROW_ON_ERROR)){
+                    return true;
+                }
+            }catch(JsonException){
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
-     * Hands out the changed values and marks them as sent. Arrays changed in place are found by comparing their JSON.
+     * Hands out the changed values and marks them as sent. Arrays changed in place are found by comparing their JSON,
+     * but only if one was handed out by reference since the last time.
      *
      * @return array<string, mixed> property name => value
-     * @throws \JsonException if an array cannot be encoded
+     * @throws InvalidArgumentException naming the property, if an array cannot be encoded
      */
     public function takeChanges() : array{
         $changed = $this->dirty;
+        $exposed = $this->exposed;
         foreach($this->meta->jsonProperties as $property){
-            $encoded = json_encode($this->values[$property->name] ?? null, JSON_THROW_ON_ERROR);
-            if(($this->snapshots[$property->name] ?? null) !== $encoded){
-                $changed[$property->name] = true;
-                $this->snapshots[$property->name] = $encoded;
+            $name = $property->name;
+            if(!$exposed && !isset($changed[$name])){
+                continue;
+            }
+            try{
+                $encoded = json_encode($this->values[$name] ?? null, JSON_THROW_ON_ERROR);
+            }catch(JsonException $e){
+                throw new InvalidArgumentException(
+                    "Cannot save " . $this->meta->entityClass . "::$" . $name . ": " . $e->getMessage(),
+                    0,
+                    $e
+                );
+            }
+            if(($this->snapshots[$name] ?? null) !== $encoded){
+                $changed[$name] = true;
+                $this->snapshots[$name] = $encoded;
             }
         }
         $this->dirty = [];
+        $this->exposed = false;
         $values = [];
         foreach($changed as $name => $_){
             $values[$name] = $this->values[$name] ?? null;
@@ -165,6 +226,51 @@ final class EntityState{
     public function restoreChanges(array $names) : void{
         foreach($names as $name){
             $this->dirty[$name] = true;
+        }
+    }
+
+    /**
+     * Copies the state, to put it back when a transaction is rolled back. Arrays are kept as JSON so that no
+     * reference to them can change the copy.
+     *
+     * @return Captured
+     */
+    public function capture() : array{
+        $values = $this->values;
+        foreach($this->meta->jsonProperties as $property){
+            $values[$property->name] = $this->encodeOrNull($values[$property->name] ?? null);
+        }
+        return [
+            "values" => $values,
+            "dirty" => $this->dirty,
+            "snapshots" => $this->snapshots,
+            "detachedBecause" => $this->detachedBecause
+        ];
+    }
+
+    /**
+     * Puts back what {@link capture()} copied.
+     *
+     * @param Captured $captured
+     */
+    public function restore(array $captured) : void{
+        $values = $captured["values"];
+        foreach($this->meta->jsonProperties as $property){
+            $encoded = $values[$property->name] ?? null;
+            $values[$property->name] = is_string($encoded) ? json_decode($encoded, true) : null;
+        }
+        $this->values = $values;
+        $this->dirty = $captured["dirty"];
+        $this->snapshots = $captured["snapshots"];
+        $this->exposed = false;
+        $this->detachedBecause = $captured["detachedBecause"];
+    }
+
+    private function encodeOrNull(mixed $value) : ?string{
+        try{
+            return json_encode($value, JSON_THROW_ON_ERROR);
+        }catch(JsonException){
+            return null;
         }
     }
 

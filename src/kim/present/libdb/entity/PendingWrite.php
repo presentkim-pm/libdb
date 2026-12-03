@@ -29,18 +29,20 @@ namespace kim\present\libdb\entity;
 use Closure;
 use kim\present\libdb\CompiledQuery;
 use kim\present\libdb\QueryResult;
+use Throwable;
 
 /**
- * One statement of a flush and what to do with the entities once it ran.
+ * One statement of a flush and what to do with its entities afterwards.
  *
  * @internal
  */
 final readonly class PendingWrite{
     /**
-     * @param Closure(QueryResult) : void $onSuccess
-     * @param Closure() : void            $onFailure
-     * @param (Closure() : list<PendingWrite>)|null $split builds statements that do the same work in smaller pieces,
-     *                                                     tried one by one when this one is rejected
+     * @param Closure(QueryResult) : void                         $onSuccess
+     * @param Closure(WriteFailure, Throwable, FlushReport) : void $onFailure
+     * @param (Closure() : list<PendingWrite>)|null               $split builds statements that do the same work in
+     *                                                                   smaller pieces, tried one by one when this one
+     *                                                                   is rejected for good
      */
     public function __construct(
         public CompiledQuery $query,

@@ -34,16 +34,24 @@ use LogicException;
  *
  * A new entity is a plain object. Once the repository stores it (or loads it), libdb takes over its persisted
  * properties: reading them and assigning to them works as before, but every change is noted and saved by the next
- * flush. Property names are the only API of an entity, so give your own methods any name you like.
+ * flush. Property names are the only API of an entity, so give your own methods any name you like. libdb keeps its
+ * bookkeeping outside of the object and adds no public method but the property magic and {@link __clone()}.
+ *
+ * The constructor of your class does not run when an entity is loaded from the database. Put the setup of
+ * transient fields into {@link onLoad()} instead.
  */
 abstract class Entity{
-    private ?EntityState $libdbState = null;
+    /** Set by libdb once the entity is managed, so that a clone of a managed entity is noticed. */
+    private bool $libdbManaged = false;
 
     /**
+     * Returns a persisted property. Arrays are returned by reference, so that `$entity->tags[] = "x"` changes the
+     * stored array. Every other value is returned as a copy: a reference taken to it does not reach the entity.
+     *
      * @throws LogicException if the property is not a persisted property of this entity
      */
     public function &__get(string $name) : mixed{
-        $state = $this->libdbState ?? throw new LogicException(
+        $state = EntityLink::state($this) ?? throw new LogicException(
             "Undefined or inaccessible property " . static::class . "::$" . $name
         );
         return $state->read($this, $name);
@@ -54,14 +62,14 @@ abstract class Entity{
      * @throws \InvalidArgumentException if the value does not fit the property type
      */
     public function __set(string $name, mixed $value) : void{
-        $state = $this->libdbState ?? throw new LogicException(
+        $state = EntityLink::state($this) ?? throw new LogicException(
             "Undefined or inaccessible property " . static::class . "::$" . $name
         );
         $state->write($this, $name, $value);
     }
 
     public function __isset(string $name) : bool{
-        return $this->libdbState?->has($name) ?? false;
+        return EntityLink::state($this)?->has($name) ?? false;
     }
 
     /** @throws LogicException always: persisted properties cannot be removed */
@@ -71,20 +79,19 @@ abstract class Entity{
 
     /** @throws LogicException if the entity is managed, because two objects cannot share one row */
     final public function __clone() : void{
-        if($this->libdbState !== null){
+        if($this->libdbManaged){
             throw new LogicException(
                 "A stored " . static::class . " cannot be cloned: create a new one and persist it"
             );
         }
     }
 
-    /** @internal used by libdb */
-    final public function libdbState() : ?EntityState{
-        return $this->libdbState;
-    }
-
-    /** @internal used by libdb */
-    final public function libdbAttach(?EntityState $state) : void{
-        $this->libdbState = $state;
+    /**
+     * Called after libdb loaded the entity from the database, and after {@link EntityRepository::refresh()}
+     * reloaded it. The constructor does not run for loaded entities, so use this hook to prepare fields that are not
+     * persisted (properties marked `#[Transient]`, caches, objects built from the persisted values). It does not run
+     * for entities that you created yourself.
+     */
+    protected function onLoad() : void{
     }
 }
