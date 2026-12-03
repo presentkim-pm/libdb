@@ -160,16 +160,25 @@ Behaviour worth knowing
   errors. `SqlException` messages contain an excerpt of the SQL.
 - `upsert()` on MySQL writes `ON DUPLICATE KEY UPDATE col = VALUES(col)`. MySQL deprecated `VALUES()` there in 8.0.20: the
   server answers with a warning, the statement runs, and MariaDB keeps it.
-- `migrate()` rejects a step name that is empty or longer than 64 characters with an `InvalidArgumentException`.
+- `migrate()` rejects a step name that is empty or longer than 64 characters with an `InvalidArgumentException`. Names are
+  case-sensitive: the `name` column of `libdb_migrations` is `VARCHAR(64) COLLATE utf8mb4_bin` on MySQL (`BINARY` on SQLite),
+  like every other text column that libdb creates, so `Homes` and `homes` are two owners ([format](docs/stability.md#what-libdb-writes-into-your-database)).
 - `migrate()` on MySQL runs under a named lock (`GET_LOCK('libdb_migrate_<schema>_<name>', 30)`, `RELEASE_LOCK` at the end,
   on one connection), so two servers that start together do not both apply a step. The wait is the `$lockTimeout`
   argument (30 seconds, `0` for no wait, `null` for no lock). When the lock is not free in time, or is lost because the
   connection dropped, it throws the new `MigrationLockException`. Each step also looks again, inside its transaction,
   whether another process applied it meanwhile, which makes two processes on one SQLite file safe too (`BEGIN IMMEDIATE`).
   MySQL DDL still commits at once, so a step can half-apply: write steps that can run twice
-  ([Schema](docs/schema.md#mysql-ddl-commits-at-once-so-a-step-can-half-apply)).
+  ([Schema](docs/schema.md#mysql-ddl-commits-at-once-so-a-step-can-half-apply)). The lock belongs to one MySQL server: it is
+  not shared between the nodes of a Galera cluster or the members of a Group Replication group, so point all servers at one
+  writer node or run `migrate()` from one server ([Operating on MySQL](docs/mysql.md#galera-and-group-replication)).
 - CI runs the `mysql` test group on MySQL 8.0, 8.4 and 9.7 (and 8.4 on PHP 8.5) and, in the job "MariaDB", on `mariadb:10.11`
   and `mariadb:11.4`. A weekly job runs the newest versions of the PocketMine PHP binary, the server and php-scoper.
+- The CI job "Real server (PocketMine, PHP 8.4)" also starts **two** PocketMine processes at once on one MySQL
+  (`tests/server/run.sh multi`) and checks `migrate()` on both at the same moment, `#[Counter]` deltas, a `#[Version]`
+  write of one row and a `findOrCreate` of one unique key
+  ([what it proves](docs/multi-server.md#what-the-tests-prove-and-what-they-do-not)).
+- The MariaDB jobs are part of the release checklist, and a test keeps the checklist and `ci.yml` from drifting apart.
 - `DatabaseStats` has no field for rejected UPDATEs: they are reverted, not kept.
 
 ### Documentation
@@ -181,7 +190,8 @@ The documentation is not part of the API, but a first release ships with it:
   [API reference](docs/reference.md).
 - Guides for [entities](docs/entities.md), [queries](docs/queries.md), [transactions](docs/transactions.md),
   [errors](docs/errors.md), [schema and migrations](docs/schema.md), [several servers](docs/multi-server.md),
-  [operating MySQL and SQLite](docs/mysql.md) (including backup and restore), [observability](docs/observability.md),
+  [operating MySQL and SQLite](docs/mysql.md) (including backup and restore, the SQLite backup commands and Galera or Group
+  Replication), [observability](docs/observability.md),
   [performance](docs/performance.md) and [injection-safe queries](docs/security.md).
 - [Guarantees at a glance](docs/guarantees.md) (every guarantee with the test that proves it and the known limitations),
   [Stability](docs/stability.md) (public API, persisted formats, deprecation, upgrading), [Compatibility](docs/compatibility.md)

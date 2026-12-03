@@ -119,7 +119,8 @@ three commands (after you have saved the files; `build.php` is the short script 
 [Step 1](docs/getting-started.md#step-1-build-the-phar), which you save next to the plugin folder):
 
 ```sh
-composer install --no-dev                                       # in the plugin folder: downloads libdb
+composer install --no-dev --ignore-platform-req=php --ignore-platform-req='ext-*'   # in the plugin folder: downloads libdb
+                                                                # (the flags skip the check of your computer's PHP; the server's PHP runs the plugin)
 php -d phar.readonly=0 build.php CoinsHomes CoinsHomes.phar     # build.php: from Step 1 of Getting started; packs the plugin into one file
 cp CoinsHomes.phar /path/to/server/plugins/                     # then start the server
 ```

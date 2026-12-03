@@ -8,10 +8,12 @@ libdb is built for one server per database. It also works with several, if you k
 belongs to one server. Several servers need MySQL.)
 
 > [!NOTE]
-> **How this is tested:** the guarantees of this page are checked with **two `Database` instances inside one PHP process**
-> on one MySQL schema, which stand in for two servers. No test runs two PocketMine processes. What that proves and what
-> it does not is in [the last section](#what-the-tests-prove-and-what-they-do-not). The one-page overview of every
-> guarantee is [Guarantees at a glance](guarantees.md).
+> **How this is tested:** the four claims that matter most (a stale `#[Version]` write, `#[Counter]` deltas,
+> `findOrCreate` on a unique key, `migrate()` on two servers at once) are run by **two real PocketMine processes** on one
+> MySQL in CI; the rest of this page is checked with **two `Database` instances inside one PHP process** on one MySQL
+> schema, which stand in for two servers. What each proves and what it does not is in
+> [the last section](#what-the-tests-prove-and-what-they-do-not). The one-page overview of every guarantee is
+> [Guarantees at a glance](guarantees.md).
 
 ## Loaded entities are a cache of this process
 
@@ -119,11 +121,43 @@ hold is a plain object that is no longer stored. Its changes go nowhere.
   ([Schema: MySQL, DDL commits at once](schema.md#mysql-ddl-commits-at-once-so-a-step-can-half-apply)).
 - `lockTimeout: null` turns the lock off (needed behind a proxy that does not keep one connection per session). Then start
   one server first, or rely on steps that can run twice.
+- **Galera and Group Replication:** the lock is `GET_LOCK`, a user-level lock of **one MySQL server**. It is not replicated
+  to the other nodes of a Galera cluster or the other members of a Group Replication group, so two plugin servers that are
+  connected to **different nodes** can both hold "the" lock and both apply a step. The lock only protects servers that
+  connect to the same node. Point every plugin server at **one writer node** (a single-primary setup, or one node behind the
+  proxy for writes), or run `migrate()` from **one server** (start it first, or use `lockTimeout: null` on the others).
+  Details: [Operating on MySQL](mysql.md#galera-and-group-replication).
 - `createTable()` uses `CREATE TABLE IF NOT EXISTS`, so starting two servers together is harmless.
 
 ## What the tests prove, and what they do not
 
-The guarantees above are not only text. [`tests/MultiServerTest.php`](https://github.com/presentkim-pm/libdb/blob/main/tests/MultiServerTest.php)
+There are two kinds of test, and the difference matters.
+
+### Two real server processes (CI)
+
+`tests/server/run.sh multi` (the step "Run two servers on one MySQL (multi)" of the CI job "Real server (PocketMine, PHP 8.4)")
+starts **two PocketMine-MP processes at the same time**, each with its own data folder, port, PHP process, worker threads
+and ticks, on one MySQL 8.4 schema. Each runs the plugin of `tests/server/plugin` in a role (A or B,
+[`Multi.php`](https://github.com/presentkim-pm/libdb/blob/main/tests/server/plugin/src/libdbtest/Multi.php)). The two wait for
+each other at barriers (a file per barrier and role), and for the two races they hold their server thread for a few
+milliseconds until the other one is there too, so that both statements leave at the same moment. Each writes a JSON result;
+[`assert-multi.php`](https://github.com/presentkim-pm/libdb/blob/main/tests/server/assert-multi.php) checks both and reads the
+final rows from MySQL. The job fails unless all of this holds:
+
+| Claim on this page | What the two processes do | What is asserted |
+|--------------------|---------------------------|------------------|
+| `migrate()` on two servers at once applies each step once | both call `migrate("multi", [1 => ..., 2 => ...])` at the same moment; each step takes 2 s (`SELECT SLEEP(2)`) | each step ran once in total, and both on the same server; the other server ran none and waited at least 2 s; `libdb_migrations` has each step once; both return version 2 |
+| `#[Counter]` deltas add up | both add 1 to the same row 100 times, one increment per tick, so the tick flush sends them | the row holds 200 |
+| A stale `#[Version]` write is rejected | both load the row at version 0, then both change and `save()` it at the same moment | exactly one server gets `StaleEntityException`; the row is at version 1 with the note of the other server; the refused entity was reloaded with that row |
+| `findOrCreate` races on a unique index, and the recovery above works | both find no row for the name (`findOrCreate`), then both `save()` at the same moment | exactly one server gets a unique violation (`isUniqueViolation()`) and recovers with `findOneBy()`; the table has one row; both servers hold that row's id |
+
+Which server wins is not scripted and differs from run to run, so the test asserts the outcome that must hold for **either**
+order. It does **not** choose the order in which the statements reach MySQL: the two servers leave the rendezvous within a
+fraction of a millisecond of each other (each polls for the other's file every 0.2 ms), and MySQL decides.
+
+### Two instances in one process (`mysql` group)
+
+[`tests/MultiServerTest.php`](https://github.com/presentkim-pm/libdb/blob/main/tests/MultiServerTest.php)
 opens **two independent `Database` instances** on one MySQL schema (two `Database::createDirect()` calls with the same
 config) and lets them stand in for two servers. Each has its own connection, its own identity map and its own flush queue,
 exactly like two servers. The class is in the `mysql` group, so it runs in every "MySQL" job of the
@@ -138,24 +172,29 @@ with PHP 8.5), and is skipped on SQLite.
 | `findOrCreate` races on a unique index, and the recovery above works | `testFindOrCreateRacingOnAUniqueIndexOneServerLosesAndRecovers`; the snippet itself runs in `DocsSnippetsTest::testLoadOrCreateReturnsTheRowThatTheOtherServerInsertedFirst` (SQLite, the other server's INSERT is injected between the two steps) | both find nothing and queue the same `#[Unique]` name; A's INSERT wins, B's `save()` throws `EntityFlushException` with `isUniqueViolation()`, B's entity is no longer managed, and `findOneBy()` returns A's row |
 | A transaction finder sees the other server's committed row | `testATransactionFinderSeesTheOtherServersCommittedRow` | B's entity finder in `transaction()` (which reads with `FOR UPDATE`) returns A's committed value and a row that only A inserted, and so does `select()->forUpdate()` |
 
-**What this proves:** the SQL that libdb sends (`WHERE version = ?`, `coins = coins + ?`, the unique index, the re-read of a
-transaction finder) behaves as described against a real MySQL when two clients with separate caches use it, and the flush
-code reacts correctly to what MySQL answers.
+**What the in-process tests prove:** the SQL that libdb sends (`WHERE version = ?`, `coins = coins + ?`, the unique index, the
+re-read of a transaction finder) behaves as described against a real MySQL when two clients with separate caches use it, and
+the flush code reacts correctly to what MySQL answers.
 
-**What this does not prove:**
+### What none of this proves
 
-- **Two connections in one PHP process are not two PocketMine processes.** There are no two server threads, two ticks or two
-  tick flushes that really run at the same time. The tests run the two instances one step after the other in a
-  fixed order (A flushes, then B flushes), so they show the outcome of every ordering that they list, not that
-  no other interleaving is possible. Where two statements truly overlap, MySQL decides, and that is the part the
-  [unique index and `#[Version]`](#two-servers-change-the-same-row) rely on: the database serialises them.
+- **The rows that only the in-process tests cover** (`invalidate()`, `refresh()`, `fresh: true`, the stale plain finder, the
+  transaction finder) are proven with two connections in one process, run one step after the other in a fixed order (A
+  flushes, then B flushes): they show the outcome of every ordering that they list, not that no other interleaving is
+  possible. Two server threads, two ticks and two tick flushes that really overlap are only in the two-process test, and
+  only for the four scenes above.
+- **A few runs are not a proof of every interleaving.** Where two statements truly overlap, MySQL decides, and that is the
+  part the [unique index and `#[Version]`](#two-servers-change-the-same-row) rely on: the database serialises them. The
+  two-process test shows that two real servers get the outcome that this page promises, in the runs that CI makes; it cannot
+  show that no run could differ.
 - **Row locks that block.** `FOR UPDATE` is checked for what it reads, not for making the second server *wait* (one
-  process cannot wait for itself).
-- **`migrate()` on two servers at once** is tested with two `Database` instances (`MigrateLockTest`, `mysql` group): B
-  waits for a lock that A holds. Two real processes starting in the same second are not tested; MySQL's `GET_LOCK` is what
-  serialises them, and `GET_LOCK` is not something libdb implements.
-- The real-server job (`tests/server/run.sh`) starts **one** PocketMine process on the database, not two. There is no
-  CI job with two server processes yet.
+  process cannot wait for itself), and the two-process test does not use it.
+- **`migrate()` waits for a lock that a single MySQL server holds.** `GET_LOCK` is what serialises the two servers, and
+  `GET_LOCK` is not something libdb implements. The two-process test connects both servers to the **same** MySQL server: a
+  Galera cluster or a Group Replication group (where the lock is not shared between nodes, see
+  [`migrate()` above](#schema-changes-and-migrate)) is not tested.
+- **Two servers on different machines, or over a network with latency.** Both processes of the test run on one host.
+- **Mixed libdb versions** on the two servers are not tested.
 
 If your plugin depends on a guarantee that is only argued on this page, test it with two servers (or two test
 instances like these) before you rely on it.

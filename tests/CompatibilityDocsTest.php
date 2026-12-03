@@ -68,6 +68,57 @@ final class CompatibilityDocsTest extends TestCase{
         }
     }
 
+    public function testTheReleaseChecklistNamesEveryJobThatGatesTheRelease() : void{
+        $ci = $this->read(".github/workflows/ci.yml");
+        $stability = $this->read("docs/stability.md");
+        self::assertSame(1, preg_match('/^1\. \*\*CI is green.*?(?=^2\. )/ms', $stability, $step), "step 1 of the release checklist");
+        self::assertSame([], self::jobsMissingFromChecklist($ci, $step[0]), "ci.yml has jobs that step 1 of the release checklist in docs/stability.md does not name");
+    }
+
+    public function testTheChecklistCheckSeesAJobThatIsMissingAndSkipsTheOptionalOnes() : void{
+        $ci = "jobs:\n  a:\n    name: PHP \${{ matrix.php }}\n    if: github.event_name != 'schedule'\n  b:\n    name: MariaDB \${{ matrix.mariadb }} (PHP 8.4)\n"
+            . "  c:\n    name: MySQL over TLS (PHP 8.4)\n  d:\n    name: Latest inputs\n    if: github.event_name == 'schedule'\n"
+            . "  e:\n    name: Drift\n    continue-on-error: true\n  f:\n    name: Real server (PocketMine, PHP \${{ matrix.php }})\n";
+        self::assertSame(["MariaDB"], self::jobsMissingFromChecklist($ci, "`PHP 8.4`, `MySQL over TLS`, `Real server (PocketMine)`"));
+        self::assertSame([], self::jobsMissingFromChecklist($ci, "`PHP 8.4`, `MariaDB`, `MySQL over TLS`, `Real server (PocketMine)`"));
+        //a job that starts with the same word is not the job
+        self::assertSame(["MariaDB", "Real server"], self::jobsMissingFromChecklist($ci, "`PHP 8.4`, `MariaDB Galera`, `MySQL over TLS`"));
+    }
+
+    /**
+     * The names (without the matrix values) of the jobs of a workflow that every push runs and that may not fail, and
+     * that no `code span` of the text names. A code span names a job when it is the name, or the name followed by a
+     * space and a digit or a parenthesis (`MariaDB`, `PHP 8.4`, `Real server (PocketMine)`).
+     *
+     * @return list<string>
+     */
+    private static function jobsMissingFromChecklist(string $workflow, string $text) : array{
+        preg_match_all('/`([^`]+)`/', $text, $spans);
+        $missing = [];
+        $blocks = preg_split('/^  [A-Za-z0-9_-]+:\s*$/m', substr($workflow, (int) strpos($workflow, "\njobs:")));
+        self::assertNotFalse($blocks);
+        foreach($blocks as $block){
+            if(preg_match('/^    name: (.+?)\s*$/m', $block, $name) !== 1){
+                continue;
+            }
+            if(preg_match('/^    continue-on-error: true\s*$/m', $block) === 1){
+                continue; // may fail without blocking: not a gate
+            }
+            if(preg_match('/^    if: (.+)$/m', $block, $condition) === 1 && !str_contains($condition[1], "!= 'schedule'")){
+                continue; // runs only on the weekly schedule or on request
+            }
+            $key = trim(explode(" (", explode('${{', $name[1])[0])[0]);
+            $named = false;
+            foreach($spans[1] as $span){
+                $named = $named || $span === $key || preg_match('/^' . preg_quote($key, "/") . ' [0-9(]/', $span) === 1;
+            }
+            if(!$named){
+                $missing[] = $key;
+            }
+        }
+        return $missing;
+    }
+
     public function testThePageHasNoDates() : void{
         self::assertSame(0, preg_match('/\b20\d\d-\d\d-\d\d\b/', $this->page), "a date on the page will rot");
         self::assertSame(0, preg_match('/\b(January|February|March|April|May|June|July|August|September|October|November|December) 20\d\d\b/', $this->page));

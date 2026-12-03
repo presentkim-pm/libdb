@@ -74,12 +74,12 @@ change to one of them is a breaking change and is announced in the Changelog wit
 |--------|----------|
 | Table and column names of entities | `#[TableName]`, or the class name in snake case; the property name, or `#[ColumnName]` |
 | Type mapping | the tables in [Entities](entities.md#types): `int` as `INTEGER` / `INT`, `#[Long]` as `BIGINT`, `float` as `REAL` / `DOUBLE`, `bool` as 0 and 1, an array as JSON text, an enum as its value, `DateTimeImmutable` as unix **milliseconds** in a `BIGINT` |
-| Text collation | case-sensitive on both databases (MySQL `utf8mb4_bin`), `#[CaseInsensitive]` as `NOCASE` / `utf8mb4_unicode_ci`. Existing tables are never altered |
+| Text collation | case-sensitive on both databases (MySQL `utf8mb4_bin`), `#[CaseInsensitive]` as `NOCASE` / `utf8mb4_unicode_ci`. Existing tables are never altered. The only table that libdb creates itself, `libdb_migrations`, follows the same rule (next row) |
 | Indexes | `idx_<table>_<columns>` and, for unique ones, `uq_<table>_<columns>` (columns joined by `_`). A name longer than 64 characters (MySQL's limit) is cut to its first 55 characters plus `_` and the first 8 hex digits of its SHA-1, on both databases. The group name of `#[Index("group")]` is only used to collect the columns, it is not part of the index name. Example: the 72 characters of `idx_player_inventory_snapshot_history_last_modified_timestamp_in_seconds` become `idx_player_inventory_snapshot_history_last_modified_tim_fe7a3822` (55 characters of the name, `_`, 8 hex digits of the SHA-1 of the whole name; `CompileTest` pins this example) |
-| `libdb_migrations` | the table that `migrate()` keeps: `name` `VARCHAR(64)`, `version` `INT` (`INTEGER` on SQLite), `applied_at` the unix time **in seconds** (`BIGINT` on MySQL, `INTEGER` on SQLite), primary key `(name, version)`. It is created on the first `migrate()` |
+| `libdb_migrations` | the table that `migrate()` keeps: `name` `VARCHAR(64)` with the **case-sensitive collation** `utf8mb4_bin` on MySQL (`BINARY`, the default, on SQLite), so the migration names `Homes` and `homes` are two different owners on both databases, `version` `INT` (`INTEGER` on SQLite), `applied_at` the unix time **in seconds** (`BIGINT` on MySQL, `INTEGER` on SQLite), primary key `(name, version)`. It is created on the first `migrate()` |
 | Query files (PSF) | the libasynql-compatible syntax that `loadQueries()` reads: `-- #!` dialect header, `-- #{` groups, `-- #&` separators, typed `:variables`. What is accepted today stays accepted. A file that was rejected may be accepted later, never the other way round |
 | Migration lock | on MySQL, `migrate()` holds the named lock `libdb_migrate_<schema>_<name>`, or `libdb_migrate_` and 40 hex digits of a SHA-1 when that is longer than 64 characters. Servers of different libdb versions must agree on the name to exclude each other, so it is part of the contract |
-| SQLite file | opened in WAL mode (the mode stays in the file). libdb adds no tables of its own besides `libdb_migrations` |
+| SQLite file | opened in WAL mode (the mode stays in the file). libdb adds no tables of its own besides `libdb_migrations`. On MySQL the same holds: `libdb_migrations` is the only table libdb creates by itself; the migration lock is a named lock of the server (`GET_LOCK`), not a table |
 | Config keys | every key of [Configuration](configuration.md): a key is not removed or renamed without a deprecation. A default **never** changes in a patch version, and in a minor version only with a `Breaking:` entry in the Changelog |
 
 Not covered: the SQL text that libdb sends (a statement may be shaped differently in the next release), the order of
@@ -112,6 +112,11 @@ are supported, and the end of support of a major is announced in the Changelog o
 The minimum PHP, PocketMine-MP, SQLite or MySQL version, and dropping a database such as MariaDB, are part of the
 contract (see [Compatibility](compatibility.md)):
 
+- **"Minimum" means the tested floor, not the Composer constraint.** For PocketMine-MP the floor is axolotl-pm 5.51; the
+  constraint in `composer.json` is `pocketmine/pocketmine-mp ^5.0` on purpose and Composer enforces nothing above it, so a
+  PocketMine-MP 5.0 to 5.50 installs without a complaint and is simply not tested. Raising the floor (5.51 to 5.60) is
+  announced in the same way as any other minimum, with a `Breaking:` entry in the Changelog, even though `composer.json`
+  does not change: the Changelog is the only notice. The PHP floor is enforced (`php ^8.4`);
 - raising a minimum, dropping a platform or changing the worker model is a **minor** version while pre-1.0 and a **major**
   one from 1.0 on, and always has a `Breaking:` entry in the Changelog that names the old and the new minimum;
 - a patch version never raises a minimum;
@@ -188,9 +193,13 @@ a while two versions of libdb write the same tables.
 
 Whoever tags goes through this list, in order. Nothing is skipped because "it is only a patch".
 
-1. **CI is green on every job** of the commit to be tagged: `PHP 8.4` and `PHP 8.5`, all `MySQL` jobs (8.0, 8.4, 9.7, and 8.4
-   on PHP 8.5), `MySQL over TLS`, and both `Real server (PocketMine)` jobs. A red weekly "Latest inputs" job is not a gate, but do
-   not tag over one without a reason written in the Changelog ([Compatibility](compatibility.md#the-floating-versions-job)).
+1. **CI is green on every job** of the commit to be tagged that is not marked as optional: `PHP 8.4` and `PHP 8.5`, all
+   `MySQL` jobs (8.0, 8.4, 9.7, and 8.4 on PHP 8.5), both `MariaDB` jobs (10.11 and 11.4), `MySQL over TLS`, and both
+   `Real server (PocketMine)` jobs (the PHP 8.4 one also runs the two-process test of [Several servers](multi-server.md#what-the-tests-prove-and-what-they-do-not)).
+   A red weekly "Latest inputs" job is not a gate, but do not tag over one without a reason written in the Changelog
+   ([Compatibility](compatibility.md#the-floating-versions-job)). A test (`CompatibilityDocsTest`) fails when `ci.yml` has a
+   job that gates a push (no `continue-on-error`, not only for the schedule) that this step does not name, so the list
+   cannot fall behind the workflow.
 2. **The Changelog is ready.** Everything under `Unreleased` (or `0.1.0 (unreleased)` for the first release) moves under a
    heading `## <version> (YYYY-MM-DD)` and a new empty `Unreleased` section is added above it. Every breaking change has a
    `Breaking:` entry, every deprecation a "Deprecated" entry, a data-loss fix starts with `Data loss:`.

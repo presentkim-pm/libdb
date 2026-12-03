@@ -85,10 +85,14 @@ changed entities, and measures the round trip of an awaited `SELECT`, idle and o
 tick ([Performance](performance.md#on-a-real-server-threaded)). Then it writes a JSON file, stops the server and the job
 fails unless every check passed.
 
+The PHP 8.4 job has one more step, `tests/server/run.sh multi`: it starts **two** such servers at the same moment (own data
+folders, ports 19132 and 19142) on the same MySQL 8.4 schema, and a second script checks both results and the final
+rows. What the two processes do, and what that proves, is in
+[Several servers](multi-server.md#what-the-tests-prove-and-what-they-do-not). It runs on PHP 8.4 only, not on 8.5.
+
 Not covered by that job: a player on the server (no client connects, so event handlers and commands are not run), more
-than one plugin using libdb at the same time, **more than one server process on one database** (two `Database` instances in
-one process do that part, see [Several servers](multi-server.md#what-the-tests-prove-and-what-they-do-not)), MariaDB (the
-`mysql` group runs on it in its own job, not the real server), and stock PocketMine-MP.
+than one plugin using libdb at the same time, a Galera or Group Replication cluster (the two servers use one MySQL
+server), MariaDB (the `mysql` group runs on it in its own job, not the real server), and stock PocketMine-MP.
 
 ## Which PocketMine-MP versions a libdb version follows
 
@@ -96,6 +100,10 @@ libdb `0.x` is built for axolotl-pm/PocketMine-MP 5.51 and newer (that is the do
 cannot follow (a removed class, a different thread API) is handled like a new minimum: libdb raises its minimum in a
 minor version with a `Breaking:` entry in the Changelog, never in a patch ([Stability](stability.md#platform-versions)).
 Until then libdb is not promised to work on a newer PocketMine-MP than the ones above.
+
+"Minimum" on this page and in [Stability](stability.md#platform-versions) means this **tested floor**, 5.51. It is not what
+Composer enforces (`^5.0`, so an older 5.x installs and is simply untested), and raising it, say to 5.60, is announced with a
+`Breaking:` entry although `composer.json` stays as it is.
 
 ## Raising the minimums
 

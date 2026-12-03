@@ -223,7 +223,8 @@ connection); if SQLite becomes the bottleneck, move to MySQL rather than adding 
 ## Batch sizes
 
 - **Entity flush:** inserts of the same shape share one multi-row INSERT, up to 500 rows and 30 000 parameters per
-  statement (999 on SQLite before 3.32, see below); updates of entities that changed the same columns are grouped (on MySQL) in groups of 200. You do not
+  statement (999 on SQLite before 3.32, see below). **On MySQL this does not apply to entities with a generated id**
+  (`#[AutoIncrement]` left unset): each is one INSERT, in the same batch; updates of entities that changed the same columns are grouped (on MySQL) in groups of 200. You do not
   choose these numbers.
 - **`batchInsert()` (DSL):** the same limit, 500 rows per statement. Pass any number of items; it splits them. All
   rows must set the same columns.

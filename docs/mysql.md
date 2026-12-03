@@ -81,10 +81,20 @@ the server a certificate for its address).
 
 ## `max_allowed_packet` and big batches
 
-libdb groups work by **count**, not by size: an entity flush and `batchInsert()` send up to **500 rows and 30 000
-parameters** in one statement (and update groups of up to 200 rows), whatever the rows weigh. A statement larger than the
-server's `max_allowed_packet` is refused (error 1153) or the connection is dropped, and then the whole statement fails,
-not just the big row. MySQL 8 defaults to 64 MiB, MariaDB to 16 MiB, and some hosts set 1 to 4 MiB.
+libdb groups work by **count**, not by size, whatever the rows weigh. How many rows one statement holds depends on the
+write:
+
+- `batchInsert()`, and an entity flush of **new entities whose id you set yourself** (no unset `#[AutoIncrement]` property):
+  up to **500 rows and 30 000 parameters** in one multi-row `INSERT`.
+- A new entity **with a generated id** (an `#[AutoIncrement]` id that you left unset): on **MySQL it is one `INSERT` of its
+  own**, so 1000 such `persist()` calls are 1000 statements (they still travel in one batch). MySQL may skip ids inside one
+  multi-row `INSERT`, so libdb does not group them. On SQLite, entities with generated ids are grouped in up to 500 rows too.
+  ([Performance](performance.md#results) has the cost.)
+- Updates of entities that changed the same columns are grouped on MySQL in groups of up to **200 rows**.
+
+A statement larger than the server's `max_allowed_packet` is refused (error 1153) or the connection is dropped. For a
+multi-row statement that is the whole statement, not just the big row; for a MySQL entity with a generated id it is that
+one entity's `INSERT`. MySQL 8 defaults to 64 MiB, MariaDB to 16 MiB, and some hosts set 1 to 4 MiB.
 
 - 500 rows of 1 KB are 0.5 MB, harmless. 500 rows with a large `TEXT`, `BLOB` or `#[Json]` value (100 KB each) are 50 MB:
   too much for a small limit.
@@ -195,6 +205,25 @@ libdb opens its connections to the one host and port you configure and sends **e
 - **Failover and the identity map.** After a failover that lost writes, the entities in memory can differ from what the new
   primary holds. `refresh()` an entity you care about, see [Several servers](multi-server.md).
 
+## Galera and Group Replication
+
+libdb assumes **one** MySQL server that all its statements reach, and says so for replicas above. A multi-primary cluster
+(Galera, Percona XtraDB Cluster, MariaDB Galera, MySQL Group Replication in multi-primary mode) changes one thing that
+libdb relies on, and it is not tested (the CI jobs use one server):
+
+- **`GET_LOCK` is local to the node.** `migrate()` takes a named lock (`GET_LOCK`, [Schema: Two servers at
+  once](schema.md#two-servers-at-once)) so that two plugin servers do not both apply a step. A user-level lock is a feature of
+  the **one MySQL server** that holds the connection: Galera does not replicate it to the other nodes, and Group
+  Replication does not replicate it to the other members. Two plugin servers that connect to **different nodes** can both get
+  "the" lock and both run the same step. The lock only protects servers that connect to the **same node**.
+- **What to do:** point **every** plugin server at **one writer node** (a single-primary group, or a proxy or virtual
+  address that sends all libdb connections to one node and moves them on failover), or run `migrate()` from **one** plugin
+  server (start that one first and the others after it has finished, or pass `lockTimeout: null` on the others).
+  Steps that can run twice ([Schema](schema.md#mysql-ddl-commits-at-once-so-a-step-can-half-apply)) make a mistake harmless.
+- Everything else (the identity map, `#[Version]`, `#[Counter]`) is described for one server in
+  [Several servers](multi-server.md). How a cluster treats two conflicting writes on different nodes is the cluster's rule
+  (Galera answers the loser with a deadlock error, 1213, which libdb treats as transient), and none of it is tested here.
+
 ## Connections and `max_connections`
 
 The sum of `worker-limit` over every plugin and every server is the number of connections: keep it well below
@@ -267,9 +296,29 @@ everything when the server stops.
 
 Files and backups:
 
-- A WAL database is the file **plus** `data.sqlite-wal` and `data.sqlite-shm` next to it. Copying only the main file of
-  a database that is in use gives you an old or inconsistent copy. Back up with the `sqlite3` tool's `.backup`, with
-  `VACUUM INTO 'copy.sqlite'`, or stop the server first.
+- A WAL database is the file **plus** `data.sqlite-wal` and `data.sqlite-shm` next to it. **Never copy a live WAL database
+  with `cp` alone**: the main file is missing what is still in the `-wal` file (a copy of only the main file of a small new
+  database can even lack its tables), so you get an old or inconsistent copy. How to back it up:
+  - **While the server runs:** use SQLite's own online backup, which reads a consistent snapshot while libdb keeps writing.
+    Both commands are run with the `sqlite3` command-line tool, outside the server:
+
+    ```sh
+    sqlite3 plugin_data/MyPlugin/data.sqlite ".backup 'copy.sqlite'"
+    sqlite3 plugin_data/MyPlugin/data.sqlite "VACUUM INTO 'copy2.sqlite'"
+    ```
+
+    `VACUUM INTO` needs **SQLite 3.27** or newer (the tool's, not libdb's: libdb itself runs on 3.24) and fails if the
+    target file exists already; it also writes a compacted copy. `.backup` has no such limits. Either way the copy is one
+    plain file that needs no `-wal` or `-shm`.
+  - **Flush first** if the copy must hold what the plugin knows: entity changes wait for the tick flush and are not in the
+    file before it. From a command or a task, `yield from $db->flush()` (the same as for MySQL, see
+    [Backup and restore](#backup-and-restore-mysql)), then start the backup command; changes after the flush are not in it.
+  - **With the server stopped:** copy `data.sqlite` **together with** `data.sqlite-wal` and `data.sqlite-shm` if they exist
+    (all three or none), to one folder; do not copy the main file alone. A clean shutdown normally
+    checkpoints the WAL into the main file, but do not depend on it.
+  - **Test the restore.** Open the copy (`sqlite3 copy.sqlite "PRAGMA integrity_check"` answers `ok`; a count of the rows of
+    your main table shows that it is not empty) before you rely on it, and on a restore stop the server, replace the
+    file and **delete** its old `-wal` and `-shm` files: SQLite could apply a `-wal` of the old database to the restored one.
 - Do not put the file on a network file system (NFS, SMB): WAL needs shared memory that they do not provide.
 - A MySQL schema has its own recipe: [Backup and restore (MySQL)](#backup-and-restore-mysql).
 - Only one process should write the file. A second one waits up to 5 seconds for the lock and then fails with a transient

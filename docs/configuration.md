@@ -123,7 +123,7 @@ There is **no timeout for a whole transaction**: only each statement (`read-time
 [How long can a transaction last?](transactions.md#how-long-can-a-transaction-last).
 
 The server has timeouts of its own that interact with these: `wait_timeout` (idle connections), `innodb_lock_wait_timeout`
-(50 s, shorter than the default `read-timeout` of 60 s) and `max_allowed_packet` (against the 500-row batches). They, and
+(50 s, shorter than the default `read-timeout` of 60 s) and `max_allowed_packet` (against big statements: multi-row inserts of up to 500 rows, see [the packet size](mysql.md#max_allowed_packet-and-big-batches)). They, and
 failover and proxies, are in [Operating on MySQL and SQLite](mysql.md).
 
 ## TLS to MySQL

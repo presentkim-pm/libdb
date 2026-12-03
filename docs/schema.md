@@ -204,7 +204,8 @@ $version = yield from $db->migrate("myplugin", [
 Rules:
 
 - `name` identifies the owner of the steps, normally your plugin name. 1 to 64 characters; an empty or longer name throws `InvalidArgumentException` naming it,
-  before anything runs.
+  before anything runs. Names are **case-sensitive** on both databases (the `name` column of `libdb_migrations` is
+  `utf8mb4_bin` on MySQL, `BINARY` on SQLite): `Homes` and `homes` are two owners.
 - Versions are integers from 1 up. **Gaps are allowed** (`1, 2, 10`). A version below 1 throws `InvalidArgumentException`.
   Steps run in ascending order whatever the order of the array.
 - A step is recorded as applied in the same transaction, as its last statement. If the step throws, its transaction rolls
@@ -278,6 +279,13 @@ reads the applied versions, finds them all applied and does nothing.
   connection dropped meanwhile, the lock is gone with it: `migrate()` stops with `MigrationLockException` ("was lost")
   and the steps that were done stay done.
 - Different names do not block each other: two plugins that use one schema migrate at the same time.
+- **Galera and Group Replication: the lock is not shared between nodes.** `GET_LOCK` is a user-level lock of the one MySQL
+  server that the connection is on. A Galera cluster does not replicate it to the other nodes, and neither does a Group
+  Replication group to the other members. Two plugin servers that are connected to **different nodes** can both get the
+  lock and both start the same step. So `migrate()`'s lock only protects servers that connect to the **same node**:
+  point every plugin server at one writer node (a single-primary group, or one node for writes behind your proxy), or run
+  `migrate()` from **one** server (start it first and let the others start after it is done, or pass `lockTimeout: null`
+  on them). More in [Operating on MySQL](mysql.md#galera-and-group-replication).
 - Locks are a feature of the server, so they need no privilege and no table. A proxy that hands each statement to another
   backend connection (a pooling mode of some proxies) breaks session locks, and so it breaks this; then pass
   `lockTimeout: null` and start one server first.
@@ -290,7 +298,10 @@ the one that waits longer than 5 seconds fails with a "database is locked" error
 The lock is tested: `MigrateLockTest` checks the SQL it sends (the lock around the steps on one connection, the timeout, the
 name, a lost lock) with a scripted driver and, in the `mysql` group, with two real `Database` instances on one schema, where
 B waits for a lock that A holds, fails with `MigrationLockException` after its timeout, and succeeds after A lets go.
-Two real PocketMine processes are not tested ([Several servers](multi-server.md#what-the-tests-prove-and-what-they-do-not)).
+Two real PocketMine processes on one MySQL server are tested in CI: both call `migrate()` at the same moment and the test
+asserts that one applied both steps once while the other waited and applied none
+([Several servers](multi-server.md#what-the-tests-prove-and-what-they-do-not)). A Galera or Group Replication cluster is not tested, and the lock does not work
+across its nodes (next point).
 
 **Fresh installs.** `migrate()` runs every step on a database that has none of them recorded, including a brand-new one.
 A pattern that works for both: let step 1 create the original table (`CREATE TABLE IF NOT EXISTS`), let later steps alter
