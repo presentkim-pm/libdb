@@ -1,11 +1,5 @@
 # Performance
 
-> [!NOTE]
-> **The numbers below were measured locally on PHP 8.3.6**, which libdb does not support, without opcache, and only on
-> SQLite. They are kept as an indication of how the scenarios compare. The CI runs `php tools/benchmark.php` on PHP 8.4
-> (step "Benchmark (SQLite)") and `php tools/benchmark.php --mysql --quick` against `mysql:8.4` (step "Benchmark
-> (MySQL)"); their log holds the same markdown tables, to be pasted here to **replace** these numbers.
-
 What libdb costs, measured, and how to size it. The numbers come from `tools/benchmark.php`, which you can run yourself
 (`php tools/benchmark.php`). They are **indicative**: they show the cost of libdb on top of SQLite on one machine, and
 how scenarios compare with each other. They are not a promise, and they do not include the things that dominate on a
@@ -13,51 +7,60 @@ real server: the hand-over between the main thread and a worker thread, and on M
 
 ## How it was measured
 
-- Machine: Intel Xeon @ 2.30 GHz (a virtual machine), Linux 6.18, PHP 8.3.6 CLI without opcache or JIT, SQLite 3.45.1.
-  This is PHP 8.3, which is not a supported version: the numbers have not been re-measured on 8.4 yet (see the note at
-  the top). Do not read "a real server is faster" into them.
-- `Database::createDirect()`: queries run in the calling thread, so the numbers are the library plus SQLite, with no
-  thread hand-over.
-- A table of 10 000 rows (`id` primary key, `name` unique, `coins` indexed, `score` not indexed). Each scenario runs 7 times;
-  the table shows the median.
-- Two SQLite setups: `:memory:` and a file. A file database runs in WAL mode with `synchronous = NORMAL`, which libdb sets
-  for you.
+The numbers are copied from the CI log of the commit that added them (steps "Benchmark (SQLite)" and "Benchmark (MySQL)"
+of `.github/workflows/ci.yml`), on GitHub-hosted runners:
+
+- SQLite: AMD EPYC 7763, Linux, PHP 8.4.28 CLI without opcache or JIT, SQLite 3.46.1. `php tools/benchmark.php`:
+  a table of 10 000 rows (`id` primary key, `name` unique, `coins` indexed, `score` not indexed), each scenario run
+  7 times, median shown. Two setups: `:memory:` and a file in WAL mode with `synchronous = NORMAL` (which libdb sets).
+- MySQL: Intel Xeon Platinum 8573C, PHP 8.4.28, MySQL 8.4.13 in a Docker service on the same runner, one connection.
+  `php tools/benchmark.php --mysql --quick`: the same scenarios on a 1000-row table.
+- `Database::createDirect()`: queries run in the calling thread, so the numbers are the library plus the database, with
+  no thread hand-over. On a real server the main thread does not wait for them (the work runs on worker threads), but
+  each awaited result arrives one tick hand-over later.
 
 ## Results
 
-| Scenario | SQLite `:memory:` | SQLite file (WAL) |
-|---|---|---|
-| `findById`, entity already loaded (identity map hit) | 1.3 us | 1.7 us |
-| `findById`, row not loaded (query and hydrate) | 11.0 us | 14.4 us |
-| `findById`, no such row | 7.2 us | 10.4 us |
-| 1000 entities changed, one flush | 5.4 ms (5.4 us each) | 10.4 ms (10.4 us each) |
-| 1000 `persist()` calls, one flush (multi-row INSERT) | 4.4 ms (4.4 us each) | 8.9 ms (8.9 us each) |
-| DSL `select` by an indexed column, 20 rows | 22.5 us | 31.2 us |
-| `raw()` select by an indexed column, 20 rows | 26.1 us | 28.1 us |
-| `findBy` on an indexed property, 20 entities | 83.1 us | 83.2 us |
-| `findBy` on a property without an index, 10 000 rows | 596 us | 500 us |
-| `findAll()`, 10 000 rows into entities | 103 ms (10.3 us each) | 80 ms (8.0 us each) |
+| Scenario | SQLite `:memory:` | SQLite file (WAL) | MySQL 8.4 (1000 rows) |
+|---|---|---|---|
+| `findById`, entity already loaded (identity map hit) | 2.1 us | 2.1 us | 1.7 us |
+| `findById`, row not loaded (query and hydrate) | 17.7 us | 23.8 us | 219 us |
+| `findById`, no such row | 10.3 us | 15.1 us | 201 us |
+| 1000 entities changed, one flush | 6.2 ms (6.2 us each) | 6.3 ms (6.3 us each) | 13.6 ms (13.6 us each) |
+| 1000 `persist()` calls, one flush | 6.2 ms (6.2 us each) | 6.4 ms (6.4 us each) | 217 ms (217 us each) |
+| DSL `select` by an indexed column, 20 rows | 36.7 us | 42.4 us | 243 us |
+| `raw()` select by an indexed column, 20 rows | 42.1 us | 47.6 us | 222 us |
+| `findBy` on an indexed property, 20 entities | 103 us | 109 us | 269 us |
+| `findBy` on a property without an index (full scan) | 777 us (10 000 rows) | 795 us (10 000 rows) | 729 us (1000 rows) |
+| `findAll()` into entities | 68 ms (10 000 rows, 6.8 us each) | 67 ms (10 000 rows, 6.7 us each) | 16.9 ms (1000 rows, 16.9 us each) |
 
-Memory: 10 000 loaded entities that you hold take about 12.4 MB (about 1300 bytes each, with 4 properties). When nothing
-refers to them any more they cost nothing: the run above ended at the same memory as before the load.
+Memory: 10 000 loaded entities that you hold take about 12.5 MB (about 1300 bytes each, with 4 properties). When nothing
+refers to them any more they cost nothing: the run ended at the same memory as before the load (+0.02 MB).
 
-The same run in the repository's smoke mode (`--quick`) gives the same picture with a 1000-row table. Re-run the script on
-your own hardware before you decide anything close.
+Why `persist()` is so much slower on MySQL: on SQLite new entities of the same shape share one multi-row INSERT, but on
+MySQL each auto-increment entity is its own INSERT inside the same batch, because MySQL 8's default
+`innodb_autoinc_lock_mode = 2` does not promise consecutive ids for a multi-row INSERT, and libdb has to know each new id.
+It is still one round trip to the worker and one transaction; the cost is the server executing 1000 statements. For a bulk
+import on MySQL, use `$db->batchInsert()` (DSL) and read the ids back afterwards if you need them.
+
+Runner machines differ from run to run and these are shared VMs: re-run `php tools/benchmark.php` (and `--mysql` with
+the `LIBDB_MYSQL_*` variables set) on your own hardware before you decide anything close.
 
 ## What the numbers say
 
 - **Hits are almost free, queries are not.** An entity that is loaded answers `findById` in about a microsecond. Anything
-  that has to ask the database costs ten times as much on SQLite, and on MySQL it costs one network round trip (usually
-  0.2 to 1 ms) plus the thread hand-over. Keep what you read often in a variable or let the identity map hold it (see
+  that has to ask the database costs ten times as much on SQLite, and on MySQL about 0.2 ms here (one round trip on the same
+  machine; more over a network) plus the thread hand-over. Keep what you read often in a variable or let the identity map hold it (see
   below), and query for the rest.
-- **Writes are batched for you.** A thousand changed entities are one flush: one batch, one transaction, 5 to 10 ms
-  here. A thousand `persist()` calls become multi-row INSERTs (500 rows per statement at most). Do not `save()` in a loop
+- **Writes are batched for you.** A thousand changed entities are one flush: one batch, one transaction, about 6 ms
+  here. A thousand `persist()` calls become multi-row INSERTs on SQLite (500 rows per statement at most) and one INSERT per
+  entity in the same batch on MySQL (see above). Do not `save()` in a loop
   and wait for each result: change or persist the entities, then yield once (`$repo->flush()` or let the end of the tick do it).
   Waiting per entity costs one round trip each.
 - **An index is the difference between microseconds and a scan.** `findBy` on an indexed property returns in tens of
-  microseconds; on a property without an index it reads every row (0.5 to 0.6 ms for 10 000 rows here, and growing
+  microseconds; on a property without an index it reads every row (about 0.8 ms for 10 000 rows on SQLite here, and growing
   with the table). Put `#[Index]` on every property you search by, or search through the DSL on columns that have one.
-- **`findAll()` loads the whole table.** About 8 to 10 us per row, and memory for every entity you keep. Use it for
+- **`findAll()` loads the whole table.** About 7 us per row on SQLite (17 us on MySQL), and memory for every entity you keep. Use it for
   small tables (settings, ranks), and `findBy(..., limit: N)`, `where(...)->limit()` or an aggregate for the rest.
 - **The DSL and raw SQL cost about the same.** The builders add a few microseconds to compile the statement; the
   database does the rest. Pick by readability. Raw SQL has no entity overhead, so for a read that you only
