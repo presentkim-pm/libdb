@@ -281,6 +281,15 @@ jobs:
       - name: Build and start the plugin of the getting-started page
         run: tests/server/run.sh docs
 
+      # TWO PocketMine processes at the same time (data folders data-A and data-B, ports 19132 and 19142) on this one MySQL:
+      # migrate() started on both at once, #[Counter] deltas of both, a #[Version] write of the same row from both, a
+      # findOrCreate of one unique key from both. tests/server/assert-multi.php checks both results and the final rows.
+      # It is the evidence behind the "two-process" rows of docs/guarantees.md; PHP 8.4 only, the scenes do not depend on
+      # the PHP version and the job is long enough
+      - name: Run two servers on one MySQL (multi)
+        if: matrix.php == '8.4'
+        run: tests/server/run.sh multi
+
       - name: Upload the results and the server logs
         if: always()
         uses: actions/upload-artifact@v4

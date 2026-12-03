@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # Runs libdb on a real PocketMine-MP server (CI job "Real server (PocketMine)" runs exactly this).
 #
-#   tests/server/run.sh [quick|shaded|docs]     default: shaded
+#   tests/server/run.sh [quick|shaded|docs|multi]     default: shaded
 #
 # "docs" does not run the checks: it builds tests/docs/coinshomes (the plugin of docs/getting-started.md) with the exact
 # commands of "Publishing your plugin", B and starts it, to prove that the packaging steps of the docs work.
+#
+# "multi" needs LIBDB_MYSQL_*. It builds the shaded plugin and starts TWO server processes at once (data folders data-A and
+# data-B, ports 19132 and 19142), against the same MySQL schema. Each runs tests/server/plugin/src/libdbtest/Multi.php in its
+# role and writes its own JSON; tests/server/assert-multi.php checks both and the final rows. This is the evidence for the
+# multi-server rows of docs/guarantees.md that name the two-process test.
 #
 # 1. downloads (and caches) the PocketMine PHP binary, the Axolotl-PM server phar and, for "shaded", php-scoper. The
 #    versions are PINNED (see "Pinned inputs" below), so that a green run says the same thing every time
@@ -29,7 +34,11 @@
 set -euo pipefail
 
 MODE="${1:-shaded}"
-case "$MODE" in quick|shaded|docs) ;; *) echo "Usage: $0 [quick|shaded|docs]" >&2; exit 2 ;; esac
+case "$MODE" in quick|shaded|docs|multi) ;; *) echo "Usage: $0 [quick|shaded|docs|multi]" >&2; exit 2 ;; esac
+if [ "$MODE" = multi ] && [ -z "${LIBDB_MYSQL_HOST:-}" ]; then
+    echo "multi needs a MySQL server: set LIBDB_MYSQL_HOST (and the other LIBDB_MYSQL_* variables)" >&2
+    exit 2
+fi
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -164,7 +173,7 @@ fi
 # 2. the plugin ----------------------------------------------------------------------------------------------------
 # a clean copy of libdb (src/ only), so that Composer does not mirror vendor/ and tests/ into the plugin
 LIB="$WORK/libdb"
-rm -rf "$LIB" "$WORK/build" "$WORK/scoped" "$WORK/plugins" "$WORK/data"
+rm -rf "$LIB" "$WORK/build" "$WORK/scoped" "$WORK/plugins" "$WORK/data" "$WORK/data-A" "$WORK/data-B" "$WORK/sync"
 mkdir -p "$LIB" "$WORK/plugins" "$WORK/data"
 cp -r "$ROOT/src" "$ROOT/composer.json" "$LIB/"
 cp -r "$HERE/plugin" "$WORK/build"
@@ -183,13 +192,53 @@ composer(){ "$PHP" "$COMPOSER" "$@"; }
 composer install --no-dev --ignore-platform-req='ext-*' --working-dir="$WORK/build" --no-progress
 
 PHAR="$WORK/plugins/LibdbServerTest.phar"
-if [ "$MODE" = shaded ]; then
+if [ "$MODE" != quick ]; then
     cp "$HERE/scoper.inc.php" "$WORK/build/"
     (cd "$WORK/build" && "$PHP" "$SCOPER_PHAR" add-prefix --output-dir="$WORK/scoped" --force --quiet)
     composer dump-autoload --working-dir="$WORK/scoped" --classmap-authoritative --no-dev
     "$PHP" -d phar.readonly=0 "$ROOT/tests/docs/packaging/build.php" "$WORK/scoped" "$PHAR"
 else
     "$PHP" -d phar.readonly=0 "$ROOT/tests/docs/packaging/build.php" "$WORK/build" "$PHAR"
+fi
+
+# 3b. two servers at once (multi) ----------------------------------------------------------------------------------
+if [ "$MODE" = multi ]; then
+    mkdir -p "$WORK/sync"
+    export LIBDB_MULTI_SYNC="$WORK/sync"
+    PIDS=()
+    for ROLE in A B; do
+        # a server of its own: data folder, plugin folder and ports (the two share the phar and the MySQL schema)
+        PORT=19132
+        [ "$ROLE" = B ] && PORT=19142
+        mkdir -p "$WORK/data-$ROLE" "$WORK/plugins-$ROLE"
+        cp "$PHAR" "$WORK/plugins-$ROLE/"
+        printf 'motd=libdb multi %s\nserver-port=%s\nserver-portv6=%s\nenable-ipv6=off\nmax-players=2\n' \
+            "$ROLE" "$PORT" "$((PORT + 1))" > "$WORK/data-$ROLE/server.properties"
+        rm -f "$WORK/result-multi-$ROLE.json"
+        LIBDB_MULTI_ROLE="$ROLE" LIBDB_RESULT="$WORK/result-multi-$ROLE.json" \
+            timeout "$TIMEOUT" "$PHP" "$SERVER_PHAR" --no-wizard --disable-ansi --data="$WORK/data-$ROLE" \
+            --plugins="$WORK/plugins-$ROLE" < /dev/null > "$WORK/server-multi-$ROLE.log" 2>&1 &
+        PIDS+=($!)
+    done
+    STATUS=0
+    for PID in "${PIDS[@]}"; do
+        wait "$PID" || STATUS=1
+    done
+    for ROLE in A B; do
+        echo "=== server $ROLE (log) ==="
+        cat "$WORK/server-multi-$ROLE.log"
+        grep -q "Enabling LibdbServerTest" "$WORK/server-multi-$ROLE.log" || { echo "The plugin was not enabled on server $ROLE" >&2; exit 1; }
+    done
+    echo "server exit status: $STATUS"
+    {
+        echo "Inputs ($INPUTS): PHP binary \`$PHP_TAG\` ($PHP_MINOR), server \`$SERVER_VERSION\`, php-scoper \`$SCOPER_VERSION\`"
+        echo
+        "$PHP" "$HERE/assert-multi.php" "$WORK/result-multi-A.json" "$WORK/result-multi-B.json"
+    } | tee "$WORK/result-multi.md"
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        cat "$WORK/result-multi.md" >> "$GITHUB_STEP_SUMMARY"
+    fi
+    exit 0
 fi
 
 # 3. the server ----------------------------------------------------------------------------------------------------

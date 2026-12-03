@@ -55,27 +55,58 @@ final class Main extends PluginBase{
             $this->report->check("finished before the 150 s timeout", false);
             $this->finish();
         }), 20 * 150);
+        $role = $this->env("LIBDB_MULTI_ROLE", "");
+        if($role !== ""){
+            $this->runMulti($role);
+            return;
+        }
         Await::f2c(function() : Generator{
             try{
                 $this->checkClassLoading();
                 yield from $this->runDialect("sqlite", ["type" => "sqlite", "sqlite" => ["file" => "data.sqlite"]], 1);
-                $host = $this->env("LIBDB_MYSQL_HOST", "");
-                if($host !== ""){
+                if($this->env("LIBDB_MYSQL_HOST", "") !== ""){
                     // the same section as the "database:" part of a plugin's config.yml
-                    yield from $this->runDialect("mysql", [
-                        "type" => "mysql",
-                        "mysql" => [
-                            "host" => $host,
-                            "port" => (int) $this->env("LIBDB_MYSQL_PORT", "3306"),
-                            "username" => $this->env("LIBDB_MYSQL_USER", "root"),
-                            "password" => $this->env("LIBDB_MYSQL_PASSWORD", ""),
-                            "schema" => $this->env("LIBDB_MYSQL_SCHEMA", "libdb_test")
-                        ],
-                        "worker-limit" => 3
-                    ], 3);
+                    yield from $this->runDialect("mysql", $this->mysqlConfig(), 3);
                 }else{
                     $this->getLogger()->notice("LIBDB_MYSQL_HOST is not set: the MySQL part is skipped");
                 }
+            }catch(Throwable $e){
+                $this->report->check("run did not throw", false, $e::class . ": " . $e->getMessage() . "\n" . $e->getTraceAsString());
+            }
+            $this->finish();
+        });
+    }
+
+    /** @return array<string, mixed> the "database:" section for the MySQL server of the LIBDB_MYSQL_* variables */
+    private function mysqlConfig() : array{
+        return [
+            "type" => "mysql",
+            "mysql" => [
+                "host" => $this->env("LIBDB_MYSQL_HOST", ""),
+                "port" => (int) $this->env("LIBDB_MYSQL_PORT", "3306"),
+                "username" => $this->env("LIBDB_MYSQL_USER", "root"),
+                "password" => $this->env("LIBDB_MYSQL_PASSWORD", ""),
+                "schema" => $this->env("LIBDB_MYSQL_SCHEMA", "libdb_test")
+            ],
+            "worker-limit" => 3
+        ];
+    }
+
+    /**
+     * One of the two server processes of "tests/server/run.sh multi": the scenes of {@link Multi} instead of the checks of
+     * runDialect(). The checks of a server that failed to start are missing in its JSON, which assert-multi.php reports.
+     */
+    private function runMulti(string $role) : void{
+        Await::f2c(function() use ($role) : Generator{
+            try{
+                $this->checkClassLoading();
+                $dir = $this->env("LIBDB_MULTI_SYNC", "");
+                if($dir === "" || $this->env("LIBDB_MYSQL_HOST", "") === ""){
+                    throw new \RuntimeException("LIBDB_MULTI_SYNC and LIBDB_MYSQL_HOST are needed for LIBDB_MULTI_ROLE");
+                }
+                $db = Database::create($this, $this->mysqlConfig());
+                $this->databases[] = $db;
+                yield from (new Multi($this, $db, $this->report, $role, $dir))->run();
             }catch(Throwable $e){
                 $this->report->check("run did not throw", false, $e::class . ": " . $e->getMessage() . "\n" . $e->getTraceAsString());
             }
