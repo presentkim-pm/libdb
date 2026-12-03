@@ -26,21 +26,32 @@ declare(strict_types=1);
 
 namespace kim\present\libdb\tests\dsl;
 
+use kim\present\libdb\Database;
 use kim\present\libdb\dialect\SqliteDialect;
 use kim\present\libdb\expr\Op;
 use kim\present\libdb\query\InsertRow;
 use kim\present\libdb\SqlException;
+use kim\present\libdb\tests\TestDatabase;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use SQLite3;
 
-/** Runs the DSL on an in-memory SQLite database. */
+/** Runs the DSL on an in-memory SQLite database, or on MySQL when LIBDB_TEST_DIALECT=mysql (see TestDatabase). */
+#[Group("mysql")]
 final class IntegrationTest extends TestCase{
-    private TestRunner $db;
+    private TestRunner|Database $db;
     private Users $users;
     private Posts $posts;
 
+    protected function tearDown() : void{
+        if($this->db instanceof Database){
+            $this->db->close();
+        }
+    }
+
     protected function setUp() : void{
-        $this->db = new TestRunner(new SqliteDialect(), new SQLite3(":memory:"));
+        //the default run keeps the runner of the DSL tests; a MySQL run goes through the real database and driver
+        $this->db = TestDatabase::isMysql() ? TestDatabase::open() : new TestRunner(new SqliteDialect(), new SQLite3(":memory:"));
         $this->users = new Users();
         $this->posts = new Posts($this->users);
         Sync::run($this->db->createMissing($this->users, $this->posts, new Scores()));
@@ -218,7 +229,8 @@ final class IntegrationTest extends TestCase{
             $this->insertUser("a");
             self::fail("Expected a SqlException");
         }catch(SqlException $e){
-            self::assertStringContainsString('INSERT INTO "users"', $e->getSql());
+            self::assertStringContainsString("INSERT INTO", $e->getSql());
+            self::assertStringContainsString("users", $e->getSql());
         }
     }
 }

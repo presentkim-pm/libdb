@@ -28,21 +28,25 @@ namespace kim\present\libdb\tests;
 
 use kim\present\libdb\CompiledQuery;
 use kim\present\libdb\Database;
-use kim\present\libdb\DatabaseConfig;
 use kim\present\libdb\driver\StatementCache;
 use kim\present\libdb\QueryMode;
 use kim\present\libdb\SqlException;
 use kim\present\libdb\thread\JobCodec;
 use kim\present\libdb\QueryResult;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
-/** Batches and the prepared statement cache, on in-memory SQLite in direct mode. */
+/** Batches and the prepared statement cache, in direct mode on SQLite (or MySQL, see {@link TestDatabase}). */
+#[Group("mysql")]
 final class BatchTest extends TestCase{
     private Database $db;
 
     protected function setUp() : void{
-        $this->db = Database::createDirect(DatabaseConfig::sqlite(":memory:"));
-        GeneratorRunner::await($this->db->raw("CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)")->run());
+        $this->db = TestDatabase::open();
+        GeneratorRunner::await($this->db->raw([
+            "sqlite" => "CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)",
+            "mysql" => "CREATE TABLE t (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(64) NOT NULL UNIQUE) ENGINE=InnoDB"
+        ])->run());
     }
 
     protected function tearDown() : void{

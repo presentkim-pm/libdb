@@ -49,6 +49,8 @@ jobs:
           --health-timeout=5s
           --health-retries=20
     env:
+      # makes tests/TestDatabase.php open MySQL instead of in-memory SQLite
+      LIBDB_TEST_DIALECT: mysql
       LIBDB_MYSQL_HOST: 127.0.0.1
       LIBDB_MYSQL_USER: root
       LIBDB_MYSQL_PASSWORD: root
@@ -66,5 +68,6 @@ jobs:
       - name: Install dependencies
         run: composer install --no-interaction --no-progress --ignore-platform-req='ext-*'
 
-      - name: Run MySQL tests
-        run: composer test -- tests/MysqlDatabaseTest.php
+      # the classes tagged #[Group("mysql")]: the MySQL driver tests, the DSL, the batches and the entities
+      - name: Run tests on MySQL
+        run: composer test -- --group mysql

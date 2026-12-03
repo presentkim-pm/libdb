@@ -28,7 +28,6 @@ namespace kim\present\libdb\tests;
 
 use Generator;
 use kim\present\libdb\Database;
-use kim\present\libdb\DatabaseConfig;
 use kim\present\libdb\expr\Op;
 use kim\present\libdb\query\InsertRow;
 use kim\present\libdb\query\ResultRow;
@@ -36,17 +35,19 @@ use kim\present\libdb\tests\dsl\Posts;
 use kim\present\libdb\tests\dsl\Scores;
 use kim\present\libdb\tests\dsl\Users;
 use kim\present\libdb\Transaction;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
-/** Runs the typed DSL end to end through {@link Database} in direct mode on in-memory SQLite. */
+/** Runs the typed DSL end to end through {@link Database} in direct mode on in-memory SQLite, or on MySQL (see {@link TestDatabase}). */
+#[Group("mysql")]
 final class DatabaseDslTest extends TestCase{
     private Database $db;
     private Users $users;
     private Posts $posts;
 
     protected function setUp() : void{
-        $this->db = Database::createDirect(DatabaseConfig::sqlite(":memory:"));
+        $this->db = TestDatabase::open();
         $this->users = new Users();
         $this->posts = new Posts($this->users);
         GeneratorRunner::await($this->db->createMissing($this->users, $this->posts, new Scores()));
@@ -86,6 +87,31 @@ final class DatabaseDslTest extends TestCase{
         self::assertSame(16, $this->coinsOf("alice"));
         self::assertSame(7, $this->coinsOf("bob"));
         self::assertSame(2, GeneratorRunner::await($this->db->select($u)->count()));
+    }
+
+    public function testLikeWithEscapedUserText() : void{
+        $u = $this->users;
+        foreach(["100%_sure", "100xxsure", "a\\b"] as $name){
+            $this->insertUser($name, 1);
+        }
+        /** @return list<string> */
+        $names = function(string $prefix) use ($u) : array{
+            $rows = GeneratorRunner::await(
+                $this->db->select($u)->where($u->name->like(Op::escapeLike($prefix) . "%", escape: "\\"))->fetchAll()
+            );
+            self::assertIsArray($rows);
+            $out = [];
+            foreach($rows as $row){
+                self::assertInstanceOf(ResultRow::class, $row);
+                $out[] = $row->get($u->name);
+            }
+            return $out;
+        };
+        self::assertSame(["100%_sure"], $names("100%_"));
+        self::assertSame(["a\\b"], $names("a\\"));
+        $all = GeneratorRunner::await($this->db->select($u)->where($u->name->like("100%"))->fetchAll());
+        self::assertIsArray($all);
+        self::assertCount(2, $all);
     }
 
     public function testBatchInsert() : void{

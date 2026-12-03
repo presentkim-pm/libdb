@@ -30,10 +30,12 @@ use kim\present\libdb\Database;
 use kim\present\libdb\DatabaseConfig;
 use kim\present\libdb\SqlException;
 use kim\present\libdb\Transaction;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
 /** Runs against a real MySQL server, configured by the LIBDB_MYSQL_* environment variables. */
+#[Group("mysql")]
 final class MysqlDatabaseTest extends TestCase{
     private Database $db;
 
