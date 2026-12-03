@@ -60,6 +60,34 @@ final class RawQueryTest extends TestCase{
         };
     }
 
+    public function testTheStyleOfTheParametersMustMatchThePlaceholders() : void{
+        $runner = self::runner(new SqliteDialect());
+        try{
+            new RawQuery($runner, "SELECT ?", ["a" => 1]);
+            self::fail("A map for ? placeholders must be rejected");
+        }catch(InvalidArgumentException $e){
+            self::assertStringContainsString("pass a list", $e->getMessage());
+            self::assertStringContainsString("not a map", $e->getMessage());
+            self::assertStringContainsString("a", $e->getMessage());
+        }
+        try{
+            new RawQuery($runner, "SELECT :a, :b", [1, 2]);
+            self::fail("A list for named placeholders must be rejected");
+        }catch(InvalidArgumentException $e){
+            self::assertStringContainsString("named placeholders (:a, :b)", $e->getMessage());
+            self::assertStringContainsString("not a list", $e->getMessage());
+        }
+        try{
+            new RawQuery($runner, "SELECT 1", ["a" => 1]);
+            self::fail("Parameters without placeholders must be rejected");
+        }catch(InvalidArgumentException $e){
+            self::assertStringContainsString("no placeholders", $e->getMessage());
+        }
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage("Expected a list of 2 values");
+        new RawQuery($runner, "SELECT ?, ?", [1]);
+    }
+
     public function testNamedParametersBecomeQuestionMarksInOrder() : void{
         $query = new RawQuery(
             self::runner(new SqliteDialect()),

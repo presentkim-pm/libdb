@@ -183,6 +183,12 @@ final class RawQuery{
 
         $bound = [];
         if(count($names) > 0){
+            if(array_is_list($params) && count($params) > 0){
+                throw new InvalidArgumentException(
+                    "The SQL uses named placeholders (" . implode(", ", array_map(static fn(string $name) : string => ":" . $name, array_values(array_unique($names))))
+                    . "), so pass a map such as [\"" . $names[0] . "\" => value], not a list"
+                );
+            }
             foreach($names as $name){
                 $value = array_key_exists($name, $params) ? $params[$name] : (
                     array_key_exists(":$name", $params) ? $params[":$name"] : throw new InvalidArgumentException(
@@ -192,7 +198,16 @@ final class RawQuery{
                 $bound[] = self::toScalar($value);
             }
         }else{
-            if(count($params) !== $positional || !array_is_list($params)){
+            if(!array_is_list($params)){
+                throw new InvalidArgumentException(
+                    ($positional > 0
+                        ? "The SQL uses ? placeholders, so pass a list of $positional values"
+                        : "The SQL has no placeholders, so pass no parameters")
+                    . ", not a map (keys: " . implode(", ", array_map(strval(...), array_slice(array_keys($params), 0, 5))) . ")"
+                    . ($positional === 0 ? "; did you mean :name placeholders?" : "")
+                );
+            }
+            if(count($params) !== $positional){
                 throw new InvalidArgumentException(
                     "Expected a list of $positional values for the ? placeholders, got " . count($params)
                 );
