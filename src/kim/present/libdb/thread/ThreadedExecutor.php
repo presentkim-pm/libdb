@@ -46,8 +46,10 @@ use Throwable;
 final class ThreadedExecutor implements Executor{
     /** How long waitAll() sleeps on the output array before it checks the workers again, in microseconds. */
     private const int WAIT_MICROSECONDS = 50_000;
-    /** How many times the worker of one slot is replaced before the slot is given up. */
+    /** How many times the worker of one slot is replaced in a row before the slot is given up. */
     private const int MAX_RESTARTS = 3;
+    /** A replacement that survives this long, in seconds, gives the slot its restarts back. */
+    private const float HEALTHY_SECONDS = 600.0;
 
     /** @var array<int, SqlWorker> slot => worker */
     private array $workers = [];
@@ -61,8 +63,7 @@ final class ThreadedExecutor implements Executor{
     private array $broken = [];
     /** @var array<int, bool> slot => given up after too many crashes */
     private array $dead = [];
-    /** @var array<int, int> slot => how often its worker was replaced */
-    private array $restarts = [];
+    private readonly RestartBudget $restarts;
     /** @var array<int, int> slot => queries sent to the worker that have not come back yet */
     private array $load = [];
     /** @var array<int, array{int, string, Closure(QueryResult|list<QueryResult>) : void, Closure(SqlException) : void}> id => slot, sql, callbacks */
@@ -84,6 +85,7 @@ final class ThreadedExecutor implements Executor{
         private readonly DatabaseConfig $config,
         private readonly ?Closure $logger = null
     ){
+        $this->restarts = new RestartBudget(self::MAX_RESTARTS, self::HEALTHY_SECONDS);
         $this->output = new ThreadSafeArray();
         $this->sleeperEntry = Server::getInstance()->getTickSleeper()->addNotifier(fn() => $this->collect());
         $this->serializedConfig = $config->toSerialized();
@@ -97,7 +99,6 @@ final class ThreadedExecutor implements Executor{
             $this->reserved[$slot] = false;
             $this->broken[$slot] = false;
             $this->dead[$slot] = false;
-            $this->restarts[$slot] = 0;
             $this->load[$slot] = 0;
         }
     }
@@ -270,11 +271,10 @@ final class ThreadedExecutor implements Executor{
             //that transaction as separate statements, so the slot refuses queries until the transaction is released
             $this->broken[$slot] = true;
         }
-        if($this->restarts[$slot] < self::MAX_RESTARTS){
-            ++$this->restarts[$slot];
+        if($this->restarts->tryRestart($slot, hrtime(true) / 1e9)){
             try{
                 $this->workers[$slot] = $this->startWorker();
-                $this->log("SQL worker $slot died and was restarted (" . $this->restarts[$slot] . "/" . self::MAX_RESTARTS . ")");
+                $this->log("SQL worker $slot died and was restarted (" . $this->restarts->used($slot) . "/" . self::MAX_RESTARTS . ")");
             }catch(Throwable $e){
                 $this->dead[$slot] = true;
                 $this->log("SQL worker $slot died and could not be restarted: " . $e->getMessage(), $e);

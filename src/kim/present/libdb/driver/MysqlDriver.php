@@ -42,8 +42,8 @@ final class MysqlDriver implements Driver{
     private const array CONNECTION_LOST = [2006, 2013];
 
     private ?mysqli $mysqli = null;
-    /** Whether a transaction is open on the current connection, tracked from the statements that were run. */
-    private bool $inTransaction = false;
+    /** The transaction of the connection, tracked from the statements that were run. */
+    private readonly TransactionTracker $transaction;
     /** @var StatementCache<mysqli_stmt> prepared statements of the current connection */
     private StatementCache $cache;
 
@@ -52,6 +52,7 @@ final class MysqlDriver implements Driver{
      */
     public function __construct(private readonly DatabaseConfig $config){
         mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+        $this->transaction = new TransactionTracker();
         $this->cache = new StatementCache(static function(mysqli_stmt $statement) : void{
             try{
                 $statement->close();
@@ -63,6 +64,10 @@ final class MysqlDriver implements Driver{
     }
 
     public function execute(CompiledQuery $query) : QueryResult{
+        if($this->transaction->beforeStatement($query->sql)){
+            // the ROLLBACK of a transaction that was lost with its connection: there is nothing left to roll back
+            return new QueryResult();
+        }
         $retried = false;
         while(true){
             try{
@@ -72,9 +77,10 @@ final class MysqlDriver implements Driver{
                 if(!in_array($code, self::CONNECTION_LOST, true)){
                     throw SqlException::fromMysql($e->getMessage(), $query->sql, $code, $e);
                 }
-                //the server dropped us, so whatever transaction was open is gone and the next statement reconnects
-                $wasInTransaction = $this->inTransaction;
-                $this->inTransaction = false;
+                //the server dropped us, so whatever transaction was open is gone and the next statement reconnects.
+                //That transaction is poisoned: its next statements fail instead of running one by one on the new
+                //connection outside of any transaction, and its COMMIT fails
+                $wasInTransaction = $this->transaction->connectionLost();
                 $this->mysqli = null;
                 //statements belong to the dead connection
                 $this->cache->clear();
@@ -85,7 +91,7 @@ final class MysqlDriver implements Driver{
                     $retried = true;
                     continue;
                 }
-                $lostCommit = $this->isCommit($query->sql);
+                $lostCommit = TransactionTracker::isCommitStatement($query->sql);
                 $unknown = $code === 2013 && ($lostCommit || (!$wasInTransaction && $query->mode !== QueryMode::SELECT));
                 throw SqlException::fromMysql(
                     $unknown ? "Outcome unknown, the connection was lost: " . $e->getMessage() : $e->getMessage(),
@@ -96,10 +102,6 @@ final class MysqlDriver implements Driver{
                 );
             }
         }
-    }
-
-    private function isCommit(string $sql) : bool{
-        return str_starts_with(strtoupper(substr(ltrim($sql), 0, 6)), "COMMIT");
     }
 
     public function executeBatch(array $queries, bool $wrap) : array{
@@ -147,7 +149,6 @@ final class MysqlDriver implements Driver{
         }
         $this->cache->clear();
         $this->mysqli = $mysqli;
-        $this->inTransaction = false;
     }
 
     /**
@@ -159,7 +160,7 @@ final class MysqlDriver implements Driver{
             if($result instanceof mysqli_result){
                 $result->free();
             }
-            $this->trackTransaction($query->sql);
+            $this->transaction->afterStatement($query->sql);
             return new QueryResult();
         }
 
@@ -201,7 +202,7 @@ final class MysqlDriver implements Driver{
                 $statement->close();
             }
         }
-        $this->trackTransaction($query->sql);
+        $this->transaction->afterStatement($query->sql);
         return $queryResult;
     }
 
@@ -231,17 +232,5 @@ final class MysqlDriver implements Driver{
             };
         }
         return $types;
-    }
-
-    private function trackTransaction(string $sql) : void{
-        $head = strtoupper(substr(ltrim($sql), 0, 20));
-        if(str_starts_with($head, "BEGIN") || str_starts_with($head, "START TRANSACTION")){
-            $this->inTransaction = true;
-        }elseif(
-            str_starts_with($head, "COMMIT") ||
-            (str_starts_with($head, "ROLLBACK") && !str_starts_with($head, "ROLLBACK TO"))
-        ){
-            $this->inTransaction = false;
-        }
     }
 }
