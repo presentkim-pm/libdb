@@ -73,6 +73,32 @@ final class DatabaseLifecycleTest extends TestCase{
         }));
     }
 
+    public function testNestedTransactionThrowsEvenWhenAnotherConnectionIsFree() : void{
+        $file = tempnam(sys_get_temp_dir(), "libdb");
+        self::assertNotFalse($file);
+        try{
+            $executor = new StepExecutor($file);
+            $db = StepExecutor::database($executor);
+            $inner = false;
+            [$done, , $error] = GeneratorRunner::start($db->transaction(function(Transaction $tx) use ($db, &$inner) : Generator{
+                yield from $db->transaction(function(Transaction $nested) use (&$inner) : Generator{
+                    $inner = true;
+                    yield from [];
+                });
+            }));
+            $executor->drain([0, 1]);
+            self::assertTrue($done());
+            $e = $error();
+            self::assertInstanceOf(LogicException::class, $e);
+            self::assertStringContainsString("another transaction", $e->getMessage());
+            self::assertFalse($inner);
+            //both connections are free again
+            self::assertTrue($executor->hasFreeSlot());
+        }finally{
+            @unlink($file);
+        }
+    }
+
     public function testBatchOnTheDatabaseInsideATransactionBodyThrows() : void{
         $this->expectException(LogicException::class);
         GeneratorRunner::await($this->db->transaction(function(Transaction $tx) : Generator{

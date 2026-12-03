@@ -29,10 +29,12 @@ namespace kim\present\libdb\tests;
 use DateTimeImmutable;
 use Generator;
 use kim\present\libdb\Database;
+use kim\present\libdb\entity\EntityContext;
 use kim\present\libdb\entity\EntityFlushException;
 use kim\present\libdb\entity\EntityRepository;
 use kim\present\libdb\entity\EntityRowMissingException;
 use kim\present\libdb\entity\StaleEntityException;
+use kim\present\libdb\SqlException;
 use kim\present\libdb\tests\dsl\Profile;
 use kim\present\libdb\tests\dsl\User;
 use kim\present\libdb\tests\dsl\Wallet;
@@ -204,6 +206,66 @@ final class EntityFeatureTest extends TestCase{
         $w->note = "again";
         GeneratorRunner::await($this->wallets->flush());
         self::assertSame(6, $w->version);
+    }
+
+    public function testAFailureOfTheBatchBeforeCommitIsThrownFromTransactionNotIntoTheBody() : void{
+        $w = $this->wallet("o");
+        $this->exec("UPDATE wallets SET note = 'x' WHERE owner = 'o'");
+        $bodyEnded = false;
+        $bodyCaught = null;
+        try{
+            GeneratorRunner::await($this->db->transaction(function(Transaction $tx) use ($w, &$bodyEnded, &$bodyCaught) : Generator{
+                try{
+                    $found = yield from $tx->entities(Wallet::class)->findById("o");
+                    self::assertSame($w, $found);
+                    //someone else bumps the version after the transaction read the row
+                    yield from $tx->raw("UPDATE wallets SET version = 9 WHERE owner = 'o'")->execute();
+                    $w->note = "mine";
+                }catch(\Throwable $e){
+                    $bodyCaught = $e;
+                }
+                $bodyEnded = true;
+            }));
+            self::fail("expected StaleEntityException");
+        }catch(StaleEntityException $e){
+            self::assertSame($w, $e->getEntity());
+        }
+        //the body had finished and saw nothing; the transaction was rolled back
+        self::assertTrue($bodyEnded);
+        self::assertNull($bodyCaught);
+        self::assertSame("x", $this->sqlNote("o"));
+    }
+
+    private function sqlNote(string $owner) : mixed{
+        $row = GeneratorRunner::await($this->db->raw("SELECT note FROM wallets WHERE owner = ?", [$owner])->fetchOne());
+        return is_array($row) ? $row["note"] : null;
+    }
+
+    public function testAnUpdateOfACounterWithAnUnknownOutcomeIsRevertedAndNotSentAgain() : void{
+        $this->wallet("o");
+        $flaky = new FlakyRunner($this->db);
+        $context = new EntityContext($flaky, null, true);
+        $repo = $context->repository(Wallet::class);
+        $w = GeneratorRunner::await($repo->findById("o"));
+        self::assertInstanceOf(Wallet::class, $w);
+        $w->coins += 5;
+        $singles = $flaky->singles;
+        $flaky->failNext(new SqlException("lost connection", "", null, 2013, true, true));
+        try{
+            GeneratorRunner::await($context->flush());
+            self::fail("expected the failure to be reported");
+        }catch(EntityFlushException $e){
+            //in memory the counter is back at the last saved value, and the cause says that the outcome is unknown
+            self::assertSame([$w], $e->getRevertedEntities());
+            $cause = $e->getPrevious();
+            self::assertInstanceOf(SqlException::class, $cause);
+            self::assertTrue($cause->isOutcomeUnknown());
+        }
+        self::assertSame(0, $w->coins);
+        //the batch was tried once, and nothing was sent one by one afterwards: a counter delta is never repeated
+        self::assertCount(1, $flaky->batches);
+        self::assertSame($singles, $flaky->singles);
+        self::assertFalse($context->hasPending());
     }
 
     public function testCountersSendDeltas() : void{

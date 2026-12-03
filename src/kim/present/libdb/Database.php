@@ -38,6 +38,7 @@ use kim\present\libdb\entity\EntityContext;
 use kim\present\libdb\entity\EntityFlushException;
 use kim\present\libdb\entity\EntityRepository;
 use kim\present\libdb\entity\FlushScheduler;
+use kim\present\libdb\entity\StaleEntityException;
 use kim\present\libdb\migration\Migrator;
 use kim\present\libdb\query\QueryBuilderTrait;
 use kim\present\libdb\psf\NamedQueries;
@@ -336,8 +337,10 @@ final class Database implements QueryRunner{
     /**
      * Runs the body in a transaction on one connection. The transaction commits when the body returns and rolls back
      * when it throws, and then the exception is rethrown. The body must run its queries through the given
-     * {@link Transaction}. A query (or a nested transaction) sent to this database from inside the body would have to
-     * wait for the very transaction that is waiting for it, so it throws a LogicException instead of hanging.
+     * {@link Transaction}. A transaction started with this method from inside the body of another one always throws
+     * a LogicException, whether or not a connection is free (it would be a second, unrelated transaction on another
+     * connection, or wait for the first one forever). A plain query sent to this database from inside the body throws
+     * only when it would have to wait for a connection; if one is free it runs outside the transaction.
      *
      * The body runs on the server thread between yields. SQLite takes the write lock when the transaction begins
      * (`BEGIN IMMEDIATE`), so other connections wait until it ends; MySQL uses `BEGIN` and the isolation level of the
@@ -352,12 +355,20 @@ final class Database implements QueryRunner{
      *
      * @return Generator<mixed, mixed, mixed, T> the value returned by the body
      * @throws SqlException when BEGIN or COMMIT fails
+     * @throws EntityFlushException if the entity changes that are sent before the COMMIT could not be written
+     * @throws StaleEntityException if an entity of that batch was changed by someone else (see {@link entity\attribute\Version})
      * @throws DatabaseClosedException if the database is closed
      * @throws LogicException if this is called from the body of a transaction
      * @throws \Throwable whatever the body throws, after the rollback
      */
     public function transaction(Closure $body) : Generator{
         $this->assertOpen();
+        if($this->bodySlot !== null){
+            throw new LogicException(
+                "A transaction cannot be started from the body of another transaction: "
+                . "run the statements on the Transaction that was given to transaction() inside its body"
+            );
+        }
         while(true){
             // the transaction sees everything that was queued before it: the writes of the entities are sent first
             yield from $this->entityContext->syncForRead();
@@ -528,7 +539,9 @@ final class Database implements QueryRunner{
      * first. Only for shutdown or tests: the server does not tick while it waits. There is no timeout, so it waits
      * as long as the queries take (a worker that dies fails its queries and does not block it forever).
      *
-     * @throws EntityFlushException if saving an entity failed, after everything else has finished
+     * @throws DatabaseException the failure that stopped the last flush of the entities (an
+     *                           {@link EntityFlushException}, or an exception of the connection), after everything else
+     *                           has finished
      */
     public function waitAll() : void{
         $error = $this->startFlush();
@@ -541,13 +554,14 @@ final class Database implements QueryRunner{
     /**
      * Saves the unsaved entity changes, waits for the pending queries and closes the connections. Call it in
      * `onDisable()`. It blocks the server thread like {@link waitAll()} (no timeout) and may throw, so catch and log
-     * the {@link EntityFlushException}. Safe to call twice; sending a query afterwards throws a
+     * the {@link DatabaseException}. Safe to call twice; sending a query afterwards throws a
      * {@link DatabaseClosedException}, and so do transactions that still waited for a connection.
      *
      * After this, the loaded entities can still be read, but changing, persisting or saving one throws a
      * {@link DatabaseClosedException}.
      *
-     * @throws EntityFlushException if entities could not be saved, naming them; the database is closed anyway
+     * @throws DatabaseException an {@link EntityFlushException} if entities could not be saved (it names them), or the
+     *                           failure that stopped the last flush; the database is closed anyway
      */
     public function close() : void{
         if($this->closed){
