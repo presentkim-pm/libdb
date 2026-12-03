@@ -49,7 +49,7 @@ final class DatabaseConfigTest extends TestCase{
     public function testMysqlSection() : void{
         $config = DatabaseConfig::fromArray([
             "type" => "mysql",
-            "mysql" => ["host" => "db", "username" => "u", "password" => 1234, "schema" => "s", "port" => 3307],
+            "mysql" => ["host" => "db", "username" => "u", "password" => "1234", "schema" => "s", "port" => 3307],
             "worker-limit" => 4
         ], "/data");
         self::assertSame(DialectType::MYSQL, $config->type);
@@ -57,6 +57,35 @@ final class DatabaseConfigTest extends TestCase{
         self::assertSame("1234", $config->password);
         self::assertSame(3307, $config->port);
         self::assertSame(4, $config->workers);
+    }
+
+    public function testPasswordIsHiddenFromDebugOutput() : void{
+        $config = DatabaseConfig::mysql("h", "u", "hunter2", "s");
+        self::assertStringNotContainsString("hunter2", print_r($config, true));
+        self::assertStringNotContainsString("hunter2", var_export($config->__debugInfo(), true));
+    }
+
+    public function testQueueLimit() : void{
+        self::assertSame(10000, DatabaseConfig::sqlite("x.db")->queueLimit);
+        $config = DatabaseConfig::fromArray(["type" => "sqlite", "queue-limit" => 5], "/data");
+        self::assertSame(5, $config->queueLimit);
+        self::assertSame(5, DatabaseConfig::fromSerialized($config->toSerialized())->queueLimit);
+    }
+
+    public function testSqliteFileCannotEscapeTheDataFolder() : void{
+        self::assertSame(
+            "/data" . DIRECTORY_SEPARATOR . "a/../b.db",
+            DatabaseConfig::fromArray(["type" => "sqlite", "sqlite" => ["file" => "a/../b.db"]], "/data")->file
+        );
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage("sqlite.file must stay inside");
+        DatabaseConfig::fromArray(["type" => "sqlite", "sqlite" => ["file" => "x/../../b.db"]], "/data");
+    }
+
+    public function testMissingSectionNamesTheSection() : void{
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage("database section");
+        DatabaseConfig::fromArray(null, "/data");
     }
 
     public function testSerializationRoundTrip() : void{
@@ -75,6 +104,12 @@ final class DatabaseConfigTest extends TestCase{
 
     /** @return iterable<string, array{array<mixed>, string}> */
     public static function invalidConfigs() : iterable{
+        yield "numeric password" => [
+            ["type" => "mysql", "mysql" => ["schema" => "s", "password" => 1234]],
+            "mysql.password is a number"
+        ];
+        yield "too many workers" => [["type" => "mysql", "mysql" => ["schema" => "s"], "worker-limit" => 17], "between 1 and 16"];
+        yield "bad queue limit" => [["type" => "sqlite", "queue-limit" => 0], "queue-limit must be at least 1"];
         yield "missing type" => [[], "type is required"];
         yield "unknown type" => [["type" => "oracle"], "type must be one of"];
         yield "bad file" => [["type" => "sqlite", "sqlite" => ["file" => 5]], "sqlite.file must be a string"];

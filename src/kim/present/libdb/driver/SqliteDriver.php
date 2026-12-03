@@ -51,8 +51,12 @@ final class SqliteDriver implements Driver{
             $this->db->enableExceptions(true);
             $this->db->busyTimeout(5000);
             $this->db->exec("PRAGMA foreign_keys = ON");
+            $this->db->exec("PRAGMA temp_store = MEMORY");
+            $this->db->exec("PRAGMA cache_size = -16000");
             if($file !== ":memory:"){
                 $this->db->exec("PRAGMA journal_mode = WAL");
+                //with WAL, NORMAL only risks the last commits on a power loss, never the integrity of the file
+                $this->db->exec("PRAGMA synchronous = NORMAL");
             }
         }catch(\Throwable $e){
             throw new SqlException("Failed to open SQLite database \"$file\": " . $e->getMessage(), "", $e);
@@ -86,7 +90,7 @@ final class SqliteDriver implements Driver{
                 $result->finalize();
             }
         }catch(\Throwable $e){
-            throw new SqlException($e->getMessage(), $query->sql, $e);
+            throw SqlException::fromSqlite($e->getMessage(), $query->sql, $this->errorCodeOf($e), $e);
         }finally{
             if($statement instanceof SQLite3Stmt){
                 if($cacheable){
@@ -130,6 +134,11 @@ final class SqliteDriver implements Driver{
                 //SQLite3Stmt::execute() already ran the statement to completion
                 return new QueryResult();
         }
+    }
+
+    private function errorCodeOf(\Throwable $e) : int{
+        $code = (int) $e->getCode();
+        return $code !== 0 ? $code : $this->db->lastErrorCode();
     }
 
     private static function typeOf(int|float|string|null $value) : int{

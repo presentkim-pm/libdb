@@ -52,7 +52,8 @@ final class StatementCache{
 
     /** Whether statements of this SQL may be cached. */
     public static function isCacheable(string $sql) : bool{
-        $head = strtoupper(ltrim($sql));
+        //only the first word matters, so do not upper-case the whole (possibly huge) statement
+        $head = strtoupper(substr(ltrim($sql), 0, 10));
         foreach(self::UNCACHED_PREFIXES as $prefix){
             if(str_starts_with($head, $prefix)){
                 return false;

@@ -37,7 +37,7 @@ use kim\present\libdb\SqlException;
  */
 final class DirectExecutor implements Executor{
     private bool $reserved = false;
-    /** @var list<Closure() : void> queries that arrived while the only slot was reserved */
+    /** @var list<array{Closure() : void, Closure(SqlException) : void}> queries that arrived while the only slot was reserved: run, fail */
     private array $waiting = [];
     private bool $closed = false;
 
@@ -45,10 +45,11 @@ final class DirectExecutor implements Executor{
 
     public function submit(CompiledQuery $query, ?int $slot, Closure $onSuccess, Closure $onError) : void{
         if($this->closed){
-            throw new \LogicException("Executor is closed");
+            $onError(new SqlException("The database is closed", $query->sql, null, "closed"));
+            return;
         }
         if($slot === null && $this->reserved){
-            $this->waiting[] = fn() => $this->submit($query, null, $onSuccess, $onError);
+            $this->waiting[] = [fn() => $this->submit($query, null, $onSuccess, $onError), $onError];
             return;
         }
         try{
@@ -62,10 +63,11 @@ final class DirectExecutor implements Executor{
 
     public function submitBatch(array $queries, bool $wrap, ?int $slot, Closure $onSuccess, Closure $onError) : void{
         if($this->closed){
-            throw new \LogicException("Executor is closed");
+            $onError(new SqlException("The database is closed", $queries[0]->sql ?? "", null, "closed"));
+            return;
         }
         if($slot === null && $this->reserved){
-            $this->waiting[] = fn() => $this->submitBatch($queries, $wrap, null, $onSuccess, $onError);
+            $this->waiting[] = [fn() => $this->submitBatch($queries, $wrap, null, $onSuccess, $onError), $onError];
             return;
         }
         try{
@@ -85,10 +87,18 @@ final class DirectExecutor implements Executor{
         return 0;
     }
 
+    public function hasFreeSlot() : bool{
+        return !$this->reserved;
+    }
+
+    public function poll() : void{
+        //everything runs synchronously, there is nothing to collect
+    }
+
     public function release(int $slot) : void{
         $this->reserved = false;
-        while(!$this->reserved && ($next = array_shift($this->waiting)) !== null){
-            $next();
+        while(!$this->closed && !$this->reserved && ($next = array_shift($this->waiting)) !== null){
+            $next[0]();
         }
     }
 
@@ -101,6 +111,11 @@ final class DirectExecutor implements Executor{
             return;
         }
         $this->closed = true;
+        $waiting = $this->waiting;
+        $this->waiting = [];
+        foreach($waiting as [, $onError]){
+            $onError(new SqlException("The database is closed", "", null, "closed"));
+        }
         $this->driver->close();
     }
 }

@@ -34,43 +34,70 @@ use kim\present\libdb\SqlException;
 use pmmp\thread\ThreadSafeArray;
 use pocketmine\Server;
 use pocketmine\snooze\SleeperHandlerEntry;
+use Throwable;
 
 /**
  * Runs queries on {@link SqlWorker} threads. Every worker is one slot.
  * Results come back through one shared output array and are handled on the main thread by the server's tick sleeper.
+ *
+ * A worker that dies is noticed by {@link poll()} (and by every collect): the queries it was running fail at once, its
+ * slot gets a new worker, and a slot whose workers keep dying is taken out of service.
  */
 final class ThreadedExecutor implements Executor{
     /** How long waitAll() sleeps on the output array before it checks the workers again, in microseconds. */
     private const int WAIT_MICROSECONDS = 50_000;
+    /** How many times the worker of one slot is replaced before the slot is given up. */
+    private const int MAX_RESTARTS = 3;
 
-    /** @var list<SqlWorker> */
+    /** @var array<int, SqlWorker> slot => worker */
     private array $workers = [];
     /** @var ThreadSafeArray<int, string> */
     private ThreadSafeArray $output;
     private SleeperHandlerEntry $sleeperEntry;
+    private readonly string $serializedConfig;
     /** @var array<int, bool> slot => reserved by a transaction */
     private array $reserved = [];
+    /** @var array<int, bool> slot => reserved, but its worker was replaced, so its transaction is lost */
+    private array $broken = [];
+    /** @var array<int, bool> slot => given up after too many crashes */
+    private array $dead = [];
+    /** @var array<int, int> slot => how often its worker was replaced */
+    private array $restarts = [];
     /** @var array<int, int> slot => queries sent to the worker that have not come back yet */
     private array $load = [];
     /** @var array<int, array{int, string, Closure(QueryResult|list<QueryResult>) : void, Closure(SqlException) : void}> id => slot, sql, callbacks */
     private array $pending = [];
     /** @var list<array{CompiledQuery|list<CompiledQuery>, bool, Closure(QueryResult|list<QueryResult>) : void, Closure(SqlException) : void}> work (query or batch, wrap flag) waiting for a free slot */
     private array $waiting = [];
+    /** @var list<Throwable> errors thrown by callbacks that nobody has seen yet */
+    private array $errors = [];
     private int $nextId = 0;
     private bool $closed = false;
+    private bool $closing = false;
 
-    public function __construct(DatabaseConfig $config){
+    /**
+     * @param Closure(string, ?Throwable) : void|null $logger receives restarts of workers and errors thrown by callbacks;
+     *                                                        without it, the first error of a callback is rethrown
+     *                                                        after the remaining results were delivered
+     */
+    public function __construct(
+        private readonly DatabaseConfig $config,
+        private readonly ?Closure $logger = null
+    ){
         $this->output = new ThreadSafeArray();
         $this->sleeperEntry = Server::getInstance()->getTickSleeper()->addNotifier(fn() => $this->collect());
-        $serialized = $config->toSerialized();
+        $this->serializedConfig = $config->toSerialized();
         for($slot = 0; $slot < $config->workers; ++$slot){
-            $worker = new SqlWorker($serialized, $this->output, $this->sleeperEntry);
-            if(!$worker->start()){
+            try{
+                $this->workers[] = $this->startWorker();
+            }catch(Throwable $e){
                 $this->close();
-                throw new \RuntimeException("Failed to start SQL worker thread");
+                throw new \RuntimeException("Failed to start SQL worker thread", 0, $e);
             }
-            $this->workers[] = $worker;
             $this->reserved[$slot] = false;
+            $this->broken[$slot] = false;
+            $this->dead[$slot] = false;
+            $this->restarts[$slot] = 0;
             $this->load[$slot] = 0;
         }
     }
@@ -115,19 +142,29 @@ final class ThreadedExecutor implements Executor{
         return $slot;
     }
 
+    public function hasFreeSlot() : bool{
+        return $this->pickFreeSlot() !== null;
+    }
+
     public function release(int $slot) : void{
         $this->reserved[$slot] = false;
-        while(count($this->waiting) > 0 && ($free = $this->pickFreeSlot()) !== null){
-            [$work, $wrap, $onSuccess, $onError] = array_shift($this->waiting);
-            $this->dispatch($free, $work, $wrap, $onSuccess, $onError);
-        }
+        $this->broken[$slot] = false;
+        $this->dispatchWaiting();
+        $this->throwUnseenErrors();
+    }
+
+    public function poll() : void{
+        $this->collect();
     }
 
     public function waitAll() : void{
         while(true){
             $this->collect();
+            //answers may have released slots or started new work, so look again before deciding that nothing is left.
+            //queries still in $waiting cannot make progress while every slot is reserved, so do not block on them
+            $this->dispatchWaiting();
             if(count($this->pending) === 0){
-                //queries still in $waiting cannot make progress while every slot is reserved, so do not block on them
+                $this->throwUnseenErrors();
                 return;
             }
             $this->output->synchronized(function() : void{
@@ -135,8 +172,6 @@ final class ThreadedExecutor implements Executor{
                     $this->output->wait(self::WAIT_MICROSECONDS);
                 }
             });
-            $this->collect();
-            $this->failPendingOfDeadWorkers();
         }
     }
 
@@ -146,6 +181,12 @@ final class ThreadedExecutor implements Executor{
         }
         $this->waitAll();
         $this->closed = true;
+        $this->closing = true;
+        $waiting = $this->waiting;
+        $this->waiting = [];
+        foreach($waiting as [, , , $onError]){
+            $this->invoke($onError, new SqlException("The database is closed", "", null, "closed"));
+        }
         foreach($this->workers as $worker){
             $worker->stop();
             $worker->quit();
@@ -154,10 +195,42 @@ final class ThreadedExecutor implements Executor{
         Server::getInstance()->getTickSleeper()->removeNotifier($this->sleeperEntry->getNotifierId());
     }
 
-    /** Hands the results that workers have produced to their callbacks. Runs on the main thread only. */
+    /**
+     * @throws \RuntimeException if the thread cannot be started
+     */
+    private function startWorker() : SqlWorker{
+        $worker = new SqlWorker($this->serializedConfig, $this->output, $this->sleeperEntry);
+        if(!$worker->start()){
+            throw new \RuntimeException("Failed to start SQL worker thread");
+        }
+        return $worker;
+    }
+
+    /**
+     * Hands the results that workers have produced to their callbacks and replaces the workers that died.
+     * A callback that throws does not stop the others: the error is logged, or rethrown at the end without a logger.
+     * Runs on the main thread only.
+     */
     private function collect() : void{
+        $this->drain();
+        if(!$this->closing){
+            foreach($this->workers as $slot => $worker){
+                if(!$this->dead[$slot] && $worker->isTerminated()){
+                    $this->handleDeadWorker($slot);
+                }
+            }
+        }
+        $this->throwUnseenErrors();
+    }
+
+    private function drain() : void{
         while(($message = $this->output->shift()) !== null){
-            [$id, $result] = JobCodec::decodeResult($message);
+            try{
+                [$id, $result] = JobCodec::decodeResult($message);
+            }catch(\InvalidArgumentException $e){
+                $this->errors[] = $e;
+                continue;
+            }
             if(!isset($this->pending[$id])){
                 continue;
             }
@@ -165,18 +238,126 @@ final class ThreadedExecutor implements Executor{
             unset($this->pending[$id]);
             --$this->load[$slot];
             if($result instanceof SqlException){
-                $onError($result);
+                $this->invoke($onError, $result);
             }else{
-                $onSuccess($result);
+                $this->invoke($onSuccess, $result);
             }
         }
     }
 
-    /** The unreserved slot with the fewest queries in flight, or null if every slot is reserved. */
+    /**
+     * Fails what the dead worker was running, gives the slot a new worker and runs the queries that waited for it.
+     * A query that was running may have been applied, so its failure says that the outcome is unknown.
+     */
+    private function handleDeadWorker(int $slot) : void{
+        //the worker may have answered just before it ended
+        $this->drain();
+        $failed = [];
+        foreach($this->pending as $id => [$pendingSlot, $sql, , $onError]){
+            if($pendingSlot === $slot){
+                $failed[] = [$sql, $onError];
+                unset($this->pending[$id]);
+            }
+        }
+        $this->load[$slot] = 0;
+        try{
+            $this->workers[$slot]->quit();
+        }catch(Throwable){
+            //it is gone anyway
+        }
+        if($this->reserved[$slot]){
+            //a transaction holds this slot, and its connection with it. The new connection must not run the rest of
+            //that transaction as separate statements, so the slot refuses queries until the transaction is released
+            $this->broken[$slot] = true;
+        }
+        if($this->restarts[$slot] < self::MAX_RESTARTS){
+            ++$this->restarts[$slot];
+            try{
+                $this->workers[$slot] = $this->startWorker();
+                $this->log("SQL worker $slot died and was restarted (" . $this->restarts[$slot] . "/" . self::MAX_RESTARTS . ")");
+            }catch(Throwable $e){
+                $this->dead[$slot] = true;
+                $this->log("SQL worker $slot died and could not be restarted: " . $e->getMessage(), $e);
+            }
+        }else{
+            $this->dead[$slot] = true;
+            $this->log("SQL worker $slot died too often and is out of service");
+        }
+        foreach($failed as [$sql, $onError]){
+            $this->invoke($onError, new SqlException(
+                "SQL worker thread terminated unexpectedly, the query may or may not have run",
+                $sql,
+                null,
+                "worker",
+                false,
+                true
+            ));
+        }
+        if(!in_array(false, $this->dead, true)){
+            //no worker left that could ever take the waiting work
+            $waiting = $this->waiting;
+            $this->waiting = [];
+            foreach($waiting as [$work, , , $onError]){
+                $this->invoke($onError, SqlException::workerUnavailable(
+                    "No SQL worker thread is left running",
+                    is_array($work) ? ($work[0]->sql ?? "") : $work->sql
+                ));
+            }
+            return;
+        }
+        $this->dispatchWaiting();
+    }
+
+    /** Sends the waiting work to the slots that became free. */
+    private function dispatchWaiting() : void{
+        while(count($this->waiting) > 0 && ($free = $this->pickFreeSlot()) !== null){
+            [$work, $wrap, $onSuccess, $onError] = array_shift($this->waiting);
+            $this->dispatch($free, $work, $wrap, $onSuccess, $onError);
+        }
+    }
+
+    /**
+     * Runs a callback so that an exception from it cannot stop the delivery of the other results.
+     *
+     * @template T
+     *
+     * @param Closure(T) : void $callback
+     * @param T                 $argument
+     */
+    private function invoke(Closure $callback, mixed $argument) : void{
+        try{
+            $callback($argument);
+        }catch(Throwable $e){
+            $this->errors[] = $e;
+        }
+    }
+
+    /** Logs the errors that callbacks threw, or without a logger throws the first of them. */
+    private function throwUnseenErrors() : void{
+        if(count($this->errors) === 0){
+            return;
+        }
+        $errors = $this->errors;
+        $this->errors = [];
+        if($this->logger === null){
+            throw $errors[0];
+        }
+        foreach($errors as $error){
+            $this->log("A query callback threw " . $error::class . ": " . $error->getMessage(), $error);
+        }
+    }
+
+    private function log(string $message, ?Throwable $error = null) : void{
+        if($this->logger !== null){
+            ($this->logger)($message, $error);
+        }
+    }
+
+    /** The unreserved slot with the fewest queries in flight, or null if every slot is reserved or out of order. */
     private function pickFreeSlot() : ?int{
         $best = null;
-        foreach($this->workers as $slot => $_){
-            if($this->reserved[$slot]){
+        foreach($this->workers as $slot => $worker){
+            if($this->reserved[$slot] || $this->dead[$slot] || $worker->isTerminated()){
                 continue;
             }
             if($best === null || $this->load[$slot] < $this->load[$best]){
@@ -192,10 +373,26 @@ final class ThreadedExecutor implements Executor{
      * @param Closure(SqlException) : void $onError
      */
     private function enqueue(CompiledQuery|array $work, bool $wrap, ?int $slot, Closure $onSuccess, Closure $onError) : void{
+        $sql = is_array($work) ? ($work[0]->sql ?? "") : $work->sql;
         if($this->closed){
-            throw new \LogicException("Executor is closed");
+            $onError(new SqlException("The database is closed", $sql, null, "closed"));
+            return;
+        }
+        if(count($this->pending) + count($this->waiting) >= $this->config->queueLimit){
+            $onError(new SqlException(
+                "Too many queries are waiting for the database (queue-limit is " . $this->config->queueLimit . ")",
+                $sql,
+                null,
+                "queue-limit",
+                true
+            ));
+            return;
         }
         if($slot === null){
+            if(!in_array(false, $this->dead, true)){
+                $onError(SqlException::workerUnavailable("No SQL worker thread is left running", $sql));
+                return;
+            }
             $slot = $this->pickFreeSlot();
             if($slot === null){
                 $this->waiting[] = [$work, $wrap, $onSuccess, $onError];
@@ -214,31 +411,22 @@ final class ThreadedExecutor implements Executor{
      */
     private function dispatch(int $slot, CompiledQuery|array $work, bool $wrap, Closure $onSuccess, Closure $onError) : void{
         $sql = is_array($work) ? ($work[0]->sql ?? "") : $work->sql;
+        if($this->broken[$slot]){
+            $onError(SqlException::workerUnavailable(
+                "The connection of this transaction was lost, the transaction is aborted",
+                $sql
+            ));
+            return;
+        }
         $worker = $this->workers[$slot];
-        if($worker->isTerminated()){
-            $onError(new SqlException("SQL worker thread is not running", $sql));
+        if($this->dead[$slot] || $worker->isTerminated()){
+            //poll() replaces the worker, this query is not run
+            $onError(SqlException::workerUnavailable("SQL worker thread is not running", $sql));
             return;
         }
         $id = $this->nextId++;
         $this->pending[$id] = [$slot, $sql, $onSuccess, $onError];
         ++$this->load[$slot];
         $worker->enqueue(is_array($work) ? JobCodec::encodeBatchJob($id, $work, $wrap) : JobCodec::encodeJob($id, $work));
-    }
-
-    /** Fails the queries of workers that crashed, so that waitAll() cannot wait forever for them. */
-    private function failPendingOfDeadWorkers() : void{
-        foreach($this->pending as $id => [$slot, $sql, , $onError]){
-            if(!$this->workers[$slot]->isTerminated()){
-                continue;
-            }
-            //the worker may have answered just before it ended
-            $this->collect();
-            if(!isset($this->pending[$id])){
-                continue;
-            }
-            unset($this->pending[$id]);
-            --$this->load[$slot];
-            $onError(new SqlException("SQL worker thread terminated unexpectedly", $sql));
-        }
     }
 }

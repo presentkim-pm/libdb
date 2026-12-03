@@ -55,6 +55,29 @@ final class JobCodecTest extends TestCase{
         self::assertSame("SELECT 1", $error->getSql());
     }
 
+    public function testFailureKeepsClassification() : void{
+        $failure = SqlException::fromMysql("lost", "COMMIT", 2013, null, true);
+        [, $error] = JobCodec::decodeResult(JobCodec::encodeFailure(
+            1,
+            $failure->getMessage(),
+            $failure->getSql(),
+            $failure->getErrorCode(),
+            $failure->isTransient(),
+            $failure->isOutcomeUnknown()
+        ));
+        self::assertInstanceOf(SqlException::class, $error);
+        self::assertSame(2013, $error->getErrorCode());
+        self::assertTrue($error->isOutcomeUnknown());
+        self::assertFalse($error->isTransient());
+    }
+
+    public function testJobIdSurvivesMalformedJobs() : void{
+        self::assertSame(9, JobCodec::jobId(serialize([9, "not a query"])));
+        self::assertSame(-1, JobCodec::jobId("garbage"));
+        $this->expectException(InvalidArgumentException::class);
+        JobCodec::decodeAnyJob(serialize([9, "not a query"]));
+    }
+
     public function testMalformedInputIsRejected() : void{
         $this->expectException(InvalidArgumentException::class);
         JobCodec::decodeResult(serialize("nope"));

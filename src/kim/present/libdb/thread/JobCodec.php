@@ -59,6 +59,15 @@ final class JobCodec{
     }
 
     /**
+     * Reads the id of a job without decoding the rest, so that a failure can be reported even when the job is
+     * malformed. Returns -1 if there is no id.
+     */
+    public static function jobId(string $encoded) : int{
+        $data = @unserialize($encoded, ["allowed_classes" => false]);
+        return is_array($data) && isset($data[0]) && is_int($data[0]) ? $data[0] : -1;
+    }
+
+    /**
      * Encodes a list of queries to run on a worker in one go.
      *
      * @param list<CompiledQuery> $queries
@@ -108,9 +117,16 @@ final class JobCodec{
         return serialize([$id, $result]);
     }
 
-    /** Encodes a failure: the message of the error and the SQL that failed. */
-    public static function encodeFailure(int $id, string $message, string $sql) : string{
-        return serialize([$id, $message, $sql]);
+    /** Encodes a failure: the message of the error, the SQL that failed and its classification. */
+    public static function encodeFailure(
+        int $id,
+        string $message,
+        string $sql,
+        int|string|null $errorCode = null,
+        bool $transient = false,
+        bool $outcomeUnknown = false
+    ) : string{
+        return serialize([$id, $message, $sql, $errorCode, $transient, $outcomeUnknown]);
     }
 
     /**
@@ -140,7 +156,18 @@ final class JobCodec{
             return [$data[0], $results];
         }
         if(isset($data[1], $data[2]) && is_string($data[1]) && is_string($data[2])){
-            return [$data[0], new SqlException($data[1], $data[2])];
+            $code = $data[3] ?? null;
+            return [
+                $data[0],
+                new SqlException(
+                    $data[1],
+                    $data[2],
+                    null,
+                    is_int($code) || is_string($code) ? $code : null,
+                    ($data[4] ?? false) === true,
+                    ($data[5] ?? false) === true
+                )
+            ];
         }
         throw new InvalidArgumentException("Malformed result");
     }

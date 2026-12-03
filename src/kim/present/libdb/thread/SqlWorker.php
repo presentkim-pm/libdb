@@ -76,17 +76,30 @@ final class SqlWorker extends Thread{
         $notifier = $this->sleeperEntry->createNotifier();
         $driver = null;
         while(($job = $this->nextJob()) !== null){
-            [$id, $work, $wrap] = JobCodec::decodeAnyJob($job);
-            $sql = is_array($work) ? ($work[0]->sql ?? "") : $work->sql;
+            $id = JobCodec::jobId($job);
+            $sql = "";
             try{
+                [$id, $work, $wrap] = JobCodec::decodeAnyJob($job);
+                $sql = is_array($work) ? ($work[0]->sql ?? "") : $work->sql;
                 $driver ??= DriverFactory::create(DatabaseConfig::fromSerialized($this->config));
                 $message = is_array($work)
                     ? JobCodec::encodeBatchSuccess($id, $driver->executeBatch($work, $wrap))
                     : JobCodec::encodeSuccess($id, $driver->execute($work));
             }catch(SqlException $e){
-                $message = JobCodec::encodeFailure($id, $e->getMessage(), $e->getSql() !== "" ? $e->getSql() : $sql);
+                $message = JobCodec::encodeFailure(
+                    $id,
+                    $e->getMessage(),
+                    $e->getSql() !== "" ? $e->getSql() : $sql,
+                    $e->getErrorCode(),
+                    $e->isTransient(),
+                    $e->isOutcomeUnknown()
+                );
             }catch(\Throwable $e){
                 $message = JobCodec::encodeFailure($id, $e::class . ": " . $e->getMessage(), $sql);
+            }
+            if($id < 0){
+                //not even the id could be read, so nobody can be told; the job is dropped instead of killing the worker
+                continue;
             }
             $this->output->synchronized(function() use ($message) : void{
                 $this->output[] = $message;

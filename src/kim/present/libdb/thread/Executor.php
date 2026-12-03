@@ -59,12 +59,24 @@ interface Executor{
     /** Reserves a free slot for a transaction, or returns null if there is none right now. */
     public function reserve() : ?int;
 
+    /** Whether a query without a slot could start now, that is, whether a slot is neither reserved nor out of order. */
+    public function hasFreeSlot() : bool;
+
+    /**
+     * Hands the answers that arrived to their callbacks and checks the health of the workers. The server calls it
+     * regularly, so that a crashed worker is noticed and its queries fail even when no other query is running.
+     */
+    public function poll() : void;
+
     /** Gives a reserved slot back and lets the queries that waited for a free slot run. */
     public function release(int $slot) : void;
 
     /** Blocks until every submitted query has finished and its callback ran, including the ones submitted by callbacks. */
     public function waitAll() : void;
 
-    /** Stops the workers and closes the connections after the pending queries finished. Safe to call twice. */
+    /**
+     * Stops the workers and closes the connections after the pending queries finished. Queries that are still waiting
+     * for a slot fail with a SqlException. Safe to call twice.
+     */
     public function close() : void;
 }

@@ -68,8 +68,9 @@ final class MysqlDriver implements Driver{
             try{
                 return $this->executeOnce($this->connection(), $query);
             }catch(mysqli_sql_exception $e){
-                if(!in_array($e->getCode(), self::CONNECTION_LOST, true)){
-                    throw new SqlException($e->getMessage(), $query->sql, $e);
+                $code = (int) $e->getCode();
+                if(!in_array($code, self::CONNECTION_LOST, true)){
+                    throw SqlException::fromMysql($e->getMessage(), $query->sql, $code, $e);
                 }
                 //the server dropped us, so whatever transaction was open is gone and the next statement reconnects
                 $wasInTransaction = $this->inTransaction;
@@ -77,12 +78,28 @@ final class MysqlDriver implements Driver{
                 $this->mysqli = null;
                 //statements belong to the dead connection
                 $this->cache->clear();
-                if($wasInTransaction || $retried){
-                    throw new SqlException($e->getMessage(), $query->sql, $e);
+                //2006 means the statement never reached the server, so running it again on a new connection is safe.
+                //2013 means the connection broke while the server was working on it: the statement may have been
+                //applied (a lost COMMIT may even have committed), so it is reported instead of being run again
+                if($code === 2006 && !$wasInTransaction && !$retried){
+                    $retried = true;
+                    continue;
                 }
-                $retried = true;
+                $lostCommit = $this->isCommit($query->sql);
+                $unknown = $code === 2013 && ($lostCommit || (!$wasInTransaction && $query->mode !== QueryMode::SELECT));
+                throw SqlException::fromMysql(
+                    $unknown ? "Outcome unknown, the connection was lost: " . $e->getMessage() : $e->getMessage(),
+                    $query->sql,
+                    $code,
+                    $e,
+                    $unknown
+                );
             }
         }
+    }
+
+    private function isCommit(string $sql) : bool{
+        return str_starts_with(strtoupper(substr(ltrim($sql), 0, 6)), "COMMIT");
     }
 
     public function executeBatch(array $queries, bool $wrap) : array{
@@ -125,7 +142,8 @@ final class MysqlDriver implements Driver{
             );
             $mysqli->set_charset("utf8mb4");
         }catch(\Throwable $e){
-            throw new SqlException("Failed to connect to MySQL: " . $e->getMessage(), "", $e);
+            //the exception is not chained: its stack trace holds the connection arguments, including the password
+            throw SqlException::fromMysql("Failed to connect to MySQL: " . $e->getMessage(), "", (int) $e->getCode());
         }
         $this->cache->clear();
         $this->mysqli = $mysqli;
