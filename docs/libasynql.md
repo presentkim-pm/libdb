@@ -29,7 +29,7 @@ The quickest way over is to keep your SQL: load your query files with `loadQueri
 ## A worked example: homes, before and after
 
 A plugin with `/sethome` and `/home` on libasynql. The files below are the whole "after": they live in
-[`tests/docs/migrated`](../tests/docs/migrated) and are analysed and run by the tests, so the code is known to work.
+[`tests/docs/migrated`](https://github.com/presentkim-pm/libdb/tree/main/tests/docs/migrated) on GitHub and are analysed and run by the tests, so the code is known to work.
 
 **Before** (libasynql, callbacks). The `config.yml` has the `database:` section, and the SQL file is the one below.
 
@@ -364,6 +364,52 @@ final class EntityHomes{
   libdb will not use a table that does not have the columns of the class ([Schema](schema.md)).
 - `set()` ends with `save()`, which is what makes it behave like the callback of `executeChange()`: it returns after the row is
   written. Without it, the write goes out at the end of the tick.
+
+## Moving a live server: rollback and big tables
+
+**What libdb changes in your database.** Nothing that libasynql cannot live with: libdb never alters an existing table.
+It creates the tables of your entities (new ones, if you use new names), `libdb_migrations` if you call `migrate()`, and
+it switches a SQLite file to WAL mode, which stays in the file (next to it you will see `-wal` and `-shm` files while it
+is open; any SQLite client reads it). The old libasynql tables, their rows and their collation are as they were.
+
+**A rollback path.** Plan the move in two releases, so that you can go back at any time:
+
+1. **Release A (the move).** libdb reads and writes the **new** tables, and the old tables stay where they are. Do not drop
+   them, do not rename them. Take a backup of the database file or a dump before the first start.
+2. **Going back** means installing the previous plugin version, which uses the old tables again. What libdb wrote after the
+   move is only in the new tables, so copy it back first with the statement of the next recipe with the two table names
+   swapped (and an `UPDATE` for the rows that exist in both), or accept losing it.
+3. **Release B**, one or two releases later, when nobody wants to go back: remove the old tables with a `migrate()` step
+   (`DROP TABLE`) and stop reading them.
+
+While releases A and B overlap you can also keep a **dual-read window**: when the new table has no row for a key, look in
+the old table and copy that row over. For data that is read once per player (a join) that is one extra query per player
+who has not been moved yet.
+
+**Big tables: copy in chunks.** A single `INSERT ... SELECT` of millions of rows holds a lock (the write lock of the
+whole SQLite file) and blocks everything else for as long as it takes, and a `migrate()` step is one transaction, so a
+step that copies everything is the same single big statement. Use `migrate()` for the quick DDL steps and the final
+`DROP TABLE`; create the new table with `createTable()`, then copy in chunks that commit one by one, and repeat until a
+chunk copies nothing. The statement skips rows that are already there, so it can be stopped and started again at any point, and it
+also catches up the rows that an older plugin version wrote in the meantime. It is plain SQL that both databases accept:
+
+```php
+yield from $db->entities(MigratedHome::class)->createTable();   // the new table, `player_homes`
+
+do{
+    $copied = yield from $db->raw(
+        "INSERT INTO player_homes (owner, name, world, x, y, z) "
+        . "SELECT h.owner, h.name, h.world, h.x, h.y, h.z FROM homes h "
+        . "WHERE NOT EXISTS (SELECT 1 FROM player_homes p WHERE p.owner = h.owner AND p.name = h.name) "
+        . "ORDER BY h.owner, h.name LIMIT 5000"
+    )->execute();   // the number of rows that this chunk inserted
+}while($copied > 0);
+```
+
+Each chunk is its own statement and commits by itself, so other queries run between the chunks (on SQLite they wait only for
+one chunk). The unique index of `(owner, name)` on the new table is what makes the `NOT EXISTS` check fast. Start the
+loop in the background (do not wait for it in `onEnable`) when the table is large, and tell your players what is
+moved so far. Check the result before release B with `SELECT COUNT(*)` on both tables.
 
 ## How behaviour differs
 

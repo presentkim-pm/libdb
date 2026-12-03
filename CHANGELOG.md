@@ -88,6 +88,10 @@ Running and operating
   `EntityFlushException`, `StaleEntityException`, `DatabaseClosedException`, `SchemaMismatchException`).
   `SqlException` carries the failed SQL, `getErrorCode()`, `isTransient()`, `isOutcomeUnknown()` and
   `isUniqueViolation()`. `getDriverMessage()` is the message of the driver alone.
+  The constructor and the factories of `SqlException` are `@internal`.
+- Documentation and tooling: [Operating on MySQL and SQLite](docs/mysql.md), migration recipes for changes that the
+  schema check cannot see, a rollback path and a chunked copy for the libasynql move, and `tools/benchmark.php --mysql`
+  (CI prints the benchmark tables on PHP 8.4 and on MySQL).
 
 ### Changed
 

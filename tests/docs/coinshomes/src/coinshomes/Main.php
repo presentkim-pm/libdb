@@ -75,7 +75,9 @@ final class Main extends PluginBase implements Listener{
                 return;
             }
             if(!$player->isConnected()){
-                return; // left while the row was loading
+                // left while the row was loading: nothing to free. Entities are held weakly, so the object is garbage
+                // collected (a new row is still inserted at the end of the tick, which does no harm)
+                return;
             }
             $this->players[$uuid] = $data;
         });
@@ -134,6 +136,9 @@ final class Main extends PluginBase implements Listener{
             case "homes":
                 $this->listHomes($sender);
                 return true;
+            case "delhome":
+                $this->deleteHome($sender, $args[0] ?? "home");
+                return true;
         }
         return false;
     }
@@ -179,6 +184,21 @@ final class Main extends PluginBase implements Listener{
                 return;
             }
             $player->teleport(new Position($home->x, $home->y, $home->z, $world));
+        });
+    }
+
+    private function deleteHome(Player $player, string $name) : void{
+        $uuid = $player->getUniqueId()->toString();
+        Await::f2c(function() use ($player, $uuid, $name) : Generator{
+            try{
+                // deletes the rows that match and waits; the number tells whether there was such a home
+                $deleted = yield from $this->db->entities(Home::class)->deleteBy(["owner" => $uuid, "name" => $name]);
+            }catch(DatabaseException $e){
+                $this->getLogger()->error($e->getMessage());
+                $player->sendMessage("Could not delete the home");
+                return;
+            }
+            $player->sendMessage($deleted > 0 ? "Home " . $name . " deleted" : "No home called " . $name);
         });
     }
 

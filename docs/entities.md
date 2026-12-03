@@ -118,7 +118,7 @@ An entity is always in one of these states. `isManaged()` and `isPersisted()` of
 | **New** | `new User()` | false | false | Yes. It is a plain object, nothing is tracked |
 | **Queued** | `persist()`, `add()`, `save()` of a new object, `findOrCreate()` that created one | true | false | Yes. The INSERT is waiting to be sent |
 | **Persisted** (managed) | loaded by a finder, or its INSERT succeeded | true | true | Yes. Changes are tracked and written |
-| **Detached** | `remove()`, `evict()`, `deleteBy()` that matched it, a rolled-back transaction that loaded it, a vanished row, a closed database | false | false | Reading works. Changing it throws `LogicException` |
+| **Detached** | `remove()`, `evict()`, `deleteBy()` that matched it, a rolled-back transaction that loaded it, a vanished row, a closed database | false | false | Reading works. Changing it throws `LogicException`, except after the database was closed: that throws `DatabaseClosedException`, which is **not** a `LogicException` |
 
 A rejected INSERT turns a queued entity into a **New** one again (it is dropped from the queue).
 
@@ -358,7 +358,7 @@ a generated id gets its own statement. They still travel in the same batch.
 
 `Database::createDirect(DatabaseConfig::sqlite(":memory:"))` runs every query on the calling thread, so a generator
 finishes before the call returns and a test can run it with `Await::g2c()` and no server. It has no tick flush: call
-`flush()` or `save()` yourself. libdb's own tests do this, see [`tests/docs/DocsExamplesTest.php`](../tests/docs/DocsExamplesTest.php).
+`flush()` or `save()` yourself. libdb's own tests do this, see [`tests/docs/DocsExamplesTest.php`](https://github.com/presentkim-pm/libdb/blob/main/tests/docs/DocsExamplesTest.php).
 
 ## Next
 

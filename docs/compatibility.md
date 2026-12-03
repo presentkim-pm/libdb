@@ -3,19 +3,28 @@
 **What you will learn:** which versions of PHP, PocketMine-MP, SQLite and MySQL libdb is built for, which of them the
 automated tests run on, and which SQL features each one needs.
 
-"Tested" means that the CI workflow (`.github/workflows/ci.yml`) runs the test suite on it. "Expected to work" means
+"Tested" means that the CI workflow ([`ci.yml`](https://github.com/presentkim-pm/libdb/blob/main/.github/workflows/ci.yml)) runs the test suite on it. "Expected to work" means
 that libdb uses nothing that the version lacks, but nobody runs it there automatically.
 
 | Component | Version | Status |
 |-----------|---------|--------|
 | PHP | 8.4, 8.5 | **Tested**: static analysis and the whole suite on SQLite, on both |
 | PHP | 8.3 and older | Not supported (libdb uses PHP 8.4 features) |
-| PocketMine-MP | 5 (`api: 5.0.0`), stock or [axolotl-pm](https://github.com/axolotl-pm/PocketMine-MP) | The suite compiles against axolotl-pm 5.51 and newer. The worker threads need a real server with `pmmpthread`: CI uses `createDirect()` (every query on the calling thread) and a fake executor, so the thread layer is covered by your own test on a real server |
-| SQLite | **3.24 or newer** | **Tested** with the SQLite that the CI runner's PHP is linked against. 3.24 (2018) is the first with `ON CONFLICT ... DO UPDATE` (upserts); older ones fail on `upsert()` |
+| PocketMine-MP | axolotl-pm 5.51 and newer | **Tested** (compiled against, and the suite runs with it): `require-dev` has `axolotl-pm/pocketmine-mp ^5.51` |
+| PocketMine-MP | stock `pocketmine/pocketmine-mp` 5.x | **Not tested.** `composer.json` requires `pocketmine/pocketmine-mp ^5.0`, which says that libdb is *meant* for PocketMine-MP 5 (it uses `PluginBase`, `Server`, the scheduler, `Thread` and the snooze sleeper), but **no CI job runs against stock PocketMine**, and none against 5.0 to 5.50. If you run stock, test on your server |
+| `pmmpthread`, worker threads | whatever the server provides | **Not tested by CI.** The worker threads need a real server with `pmmpthread`: CI uses `createDirect()` (every query on the calling thread) and a fake executor, so the thread layer is covered by your own test on a real server |
+| SQLite | newest on the CI runner | **Tested** with the SQLite that the runner's PHP is linked against (a recent 3.x), not with a fixed version |
+| SQLite | **3.24** up to that | Expected to work, **not tested**: 3.24 (2018) is the first with `ON CONFLICT ... DO UPDATE` (upserts); older ones fail on `upsert()`. `RENAME COLUMN` in your own migration needs 3.25 |
 | MySQL | 8.4 | **Tested** (CI runs the `mysql` test group on `mysql:8.4`) |
 | MySQL | 8.0 | Expected to work.  libdb uses `JSON` columns, `ON DUPLICATE KEY UPDATE`, `utf8mb4_bin` and `utf8mb4_unicode_ci`, which MySQL 8.0 has |
 | MariaDB | 10.6 and newer | Expected to work, **not tested**. The driver talks the same protocol, but a few things differ: its `JSON` type is `LONGTEXT` (libdb stores JSON text, so the data is fine, but the server does not validate it), the default collation differs, and a few server-specific error numbers differ from the ones in [Errors](errors.md#error-codes-at-a-glance). Try it on a copy first |
+| 32-bit PHP, Windows hosts | | Not tested |
 | PHP extensions | `sqlite3` for SQLite, `mysqli` for MySQL | The server's own build has them and `pmmpthread`; `composer.json` lists them under `suggest`, not `require` |
+
+## Raising the minimums
+
+A new minimum for PHP, PocketMine-MP, SQLite or MySQL is announced as a breaking change, see
+[Stability](stability.md#platform-versions).
 
 ## What each database needs
 
@@ -35,4 +44,5 @@ is passed to the database as it is, so what you write there needs what your serv
 ## Next
 
 - What counts as a stable promise: [Stability](stability.md)
+- Server settings that matter on MySQL, and SQLite durability: [Operating on MySQL and SQLite](mysql.md)
 - Every config key: [Configuration](configuration.md)

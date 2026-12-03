@@ -4,8 +4,10 @@
 will load data on join, save it on quit, handle errors and close the database on shutdown. The page also explains
 `await-generator`, which libdb uses for every query.
 
-This page uses one example plugin, "CoinsHomes", everywhere in the docs. Its code lives in
-[`tests/docs/coinshomes`](../tests/docs/coinshomes) and is analysed by PHPStan on every build, so it compiles as shown.
+This page uses one example plugin, "CoinsHomes", everywhere in the docs. Every file is shown whole on this page, so you
+do not need the repository. (The same files are in
+[`tests/docs/coinshomes`](https://github.com/presentkim-pm/libdb/tree/main/tests/docs/coinshomes) on GitHub, where
+PHPStan analyses them and the tests run them on every build, so the code compiles as shown.)
 If you want something smaller first, try the [quick start in the README](../README.md#-quick-start): one entity and one listener.
 Words that you may not know (*tick*, *flush*, *batch*, *managed*, *identity map*) are explained in the
 [Glossary](glossary.md).
@@ -16,9 +18,12 @@ Words that you may not know (*tick*, *flush*, *batch*, *managed*, *identity map*
   5: ask your host, or use a PocketMine build that bundles 8.4 (for example
   [axolotl-pm/PocketMine-MP](https://github.com/axolotl-pm/PocketMine-MP)).
 - PHP extensions: `sqlite3` for SQLite, `mysqli` for MySQL. The server's own build already has `pmmpthread`.
-- libdb is a *virion*: a library that is packed into your plugin's phar. See "Install" in the
-  [README](../README.md#install). The easiest way is the
+- libdb is a *virion*: a library that is packed into your plugin's phar. A plugin that is only a folder of `.php`
+  files does **not** contain libdb and cannot load it. [Section 6](#6-run-it-on-a-server) shows how to get it in, for a
+  quick test and for a release. The easiest way is the
   [plugin template](https://github.com/presentkim-pm/plugin-template), which does the packing for you.
+- Commands that a plugin handles are declared in `plugin.yml`. PocketMine calls `PluginBase::onCommand()` for the ones
+  that are declared there, and the method returns `true` when it handled the command (see the file below).
 
 ## await-generator in 2 minutes
 
@@ -87,6 +92,9 @@ commands:
   homes:
     description: List your homes
     usage: /homes
+  delhome:
+    description: Delete a home
+    usage: /delhome [name]
 ```
 
 `resources/config.yml`. It must be in `resources/` so that `saveDefaultConfig()` can copy it to the data folder. The
@@ -164,6 +172,17 @@ final class Home extends Entity{
 
 The unique index on `(owner, name)` does two jobs: a player cannot have two homes with one name, and "all homes of this
 owner" is fast because `owner` is the first column of the index. More in [Entities](entities.md#many-rows-per-player).
+
+**Why not a list of homes inside `PlayerData`?** A list property is stored as **one** JSON column. The database cannot
+search, sort or index inside it, a single home cannot be added, changed or deleted without rewriting the whole list,
+and two servers that change two different homes overwrite each other's list. As separate rows, each home is a row that
+you find with an index, change with one `UPDATE` and delete with one `DELETE`. Use a list property for a small value
+that always travels as a whole (a few settings), and a table for things that you count, look up or remove one by one.
+
+**Imports.** If your IDE does not complete them: `kim\present\libdb\entity\Entity` is the base class, the attributes
+(`Id`, `TableName`, `Varchar`, `AutoIncrement`, `UniqueIndex`, ...) are in `kim\present\libdb\entity\attribute`, and
+`Database` and `DatabaseException` are in `kim\present\libdb`. [The API reference](reference.md) lists every class with
+its namespace.
 
 ## 3. Main.php: the whole file
 
@@ -245,7 +264,9 @@ final class Main extends PluginBase implements Listener{
                 return;
             }
             if(!$player->isConnected()){
-                return; // left while the row was loading
+                // left while the row was loading: nothing to free. Entities are held weakly, so the object is garbage
+                // collected (a new row is still inserted at the end of the tick, which does no harm)
+                return;
             }
             $this->players[$uuid] = $data;
         });
@@ -304,6 +325,9 @@ final class Main extends PluginBase implements Listener{
             case "homes":
                 $this->listHomes($sender);
                 return true;
+            case "delhome":
+                $this->deleteHome($sender, $args[0] ?? "home");
+                return true;
         }
         return false;
     }
@@ -352,6 +376,21 @@ final class Main extends PluginBase implements Listener{
         });
     }
 
+    private function deleteHome(Player $player, string $name) : void{
+        $uuid = $player->getUniqueId()->toString();
+        Await::f2c(function() use ($player, $uuid, $name) : Generator{
+            try{
+                // deletes the rows that match and waits; the number tells whether there was such a home
+                $deleted = yield from $this->db->entities(Home::class)->deleteBy(["owner" => $uuid, "name" => $name]);
+            }catch(DatabaseException $e){
+                $this->getLogger()->error($e->getMessage());
+                $player->sendMessage("Could not delete the home");
+                return;
+            }
+            $player->sendMessage($deleted > 0 ? "Home " . $name . " deleted" : "No home called " . $name);
+        });
+    }
+
     private function listHomes(Player $player) : void{
         $uuid = $player->getUniqueId()->toString();
         Await::f2c(function() use ($player, $uuid) : Generator{
@@ -397,6 +436,10 @@ final class Main extends PluginBase implements Listener{
 - `findOrCreate(["uuid" => $uuid])` gives the stored row, or a **new** `PlayerData` with that uuid that is inserted at
   the end of the tick. The optional second argument is a function that sets properties of a *new* row only.
 - The join handler is a generator, so the player may have left by the time the row is loaded: check `isConnected()`.
+  If the player has left, the handler returns without keeping or evicting anything, and that is harmless: nothing but
+  the identity map refers to the loaded object, and the identity map holds entities **weakly**, so the object is garbage
+  collected. A row that `findOrCreate()` had to create is still inserted at the end of the tick, with 0 coins. If you
+  prefer to free the object at once, call `$repo->evict($data)` there.
 - On quit: libdb already saves changes at the end of every tick. `save()` is there so that the write has reached the
   database *before* `evict()`. `evict()` forgets the object to free memory and refuses (throws `LogicException`) if
   it still has an unsent change.
@@ -418,8 +461,8 @@ A command that runs before the coins are loaded says "still loading".
 
 - `$data->coins += (int) $args[1];` is the whole "update". Assigning to a property of a stored entity marks it
   changed. libdb sends one `UPDATE` with the changed columns at the end of the tick, together with every other change
-  of that tick. (`/coins add` is a demo, so that you can see a change; a real plugin changes coins from its own game
-  logic.)
+  of that tick. (`/coins add` is a demo, so that you can see a change, and it lets anyone give himself coins: remove it
+  before you publish the plugin. A real plugin changes coins from its own game logic.)
 - A home is found or created by `["owner" => $uuid, "name" => $name]`. Assigning the position afterwards works for a
   found row and for a new, queued row alike.
 - `setHome` ends with `yield from ...->save($home)` and sends "Home saved" only after it. Without the `save()` the
@@ -427,6 +470,13 @@ A command that runs before the coins are loaded says "still loading".
   home the player was told about. Use this for anything the player must be able to rely on; for a change that does not
   matter if the last second is lost (the coins of `/coins add`), leave it to the end-of-tick batch.
 - `findBy(["owner" => $uuid], orderBy: ["name" => "ASC"])` lists the homes.
+- `/delhome` is `deleteBy(["owner" => $uuid, "name" => $name])`: it deletes the rows that match, waits until the
+  database has done it and returns how many there were, so `0` means "no such home". To delete an object that you
+  already hold, use `yield from $repo->remove($home)`. A home that was loaded and is deleted by `deleteBy()` is
+  detached: you can still read it, but not change it.
+- `onCommand()` is called by PocketMine for every command that `plugin.yml` declares under `commands:`. Return `true`
+  when you handled it (a `false` makes PocketMine print the `usage:` text). A command that is not in `plugin.yml` is
+  never delivered to it.
 
 ## 5. Three common mistakes
 
@@ -436,12 +486,60 @@ A command that runs before the coins are loaded says "still loading".
 | calling a libdb method without `yield from` | nothing, the query is never sent (the entity write methods are the exception, see above) |
 | passing the whole config to `Database::create()` | `InvalidArgumentException: database section is missing or is not a map of settings` |
 
-## 6. Try it
+## 6. Run it on a server
 
-1. Copy the plugin folder to `plugins/` (or pack it) and start the server. libdb creates
-   `plugin_data/CoinsHomes/data.sqlite` the first time.
+The folder of section 1 is source code, not yet a plugin that can run: **libdb and await-generator are not in it**, and
+PocketMine only knows the classes of the plugin itself. Without them the server stops at the first use of
+`Database` with `Class "kim\present\libdb\Database" not found`. There are two ways to get them in.
+
+### A. A quick test on your own server (no shading)
+
+Fine for trying this tutorial. (The autoloader line below is not part of the files above.) Do not publish a plugin built this way: two plugins that bundle different versions of
+the same library would clash.
+
+1. In the plugin folder, create `composer.json`:
+
+   ```json
+   {
+     "name": "yourname/coinshomes",
+     "require": {
+       "presentkim/libdb": "~0.1.0"
+     },
+     "replace": {
+       "pocketmine/pocketmine-mp": "*"
+     }
+   }
+   ```
+
+   libdb lists `pocketmine/pocketmine-mp` as a requirement. `replace` tells Composer that the server provides it, so it
+   does not download PocketMine into your plugin.
+2. Run `composer install --no-dev` in the plugin folder. It creates `vendor/` with libdb and `sof3/await-generator`
+   (with `--ignore-platform-req='ext-*'` if Composer complains about PHP extensions that your computer lacks).
+3. Load the autoloader first. Add this as the first line of `onEnable()` in `Main.php` (for this test only):
+   `require_once $this->getFile() . "/vendor/autoload.php";`
+4. Put the folder in the server's `plugins/` folder. A plain folder is only loaded when a folder-plugin loader is
+   installed: the [DevTools](https://github.com/pmmp/DevTools) plugin provides one, and it can also pack the folder into
+   a `.phar` with `/makeplugin CoinsHomes` (it includes `vendor/`). Or pack the folder yourself with PHP's `Phar` class.
+
+### B. A release (shaded phar)
+
+1. **Easiest: start from the [plugin template](https://github.com/presentkim-pm/plugin-template).** Put the files of
+   section 1 into its `src/` and `resources/`, run `composer require presentkim/libdb`, and let its release workflow
+   build the phar: it packs the Composer libraries and shades their namespaces for you (see
+   [the README](../README.md#install)).
+2. **Without the template,** build a phar that contains your `plugin.yml`, `resources/`, `src/` and `vendor/` (as in A,
+   `composer install --no-dev`), and shade `kim\present\libdb` and `SOFe\AwaitGenerator` into a namespace of your own with
+   a tool such as [php-scoper](https://github.com/humbug/php-scoper), in your code and in `vendor/` alike. Do not shade
+   `pocketmine\*`, `pmmp\thread\*` or the extensions. Entities are classes of your plugin, so they are shaded with it.
+
+### Try it
+
+1. Copy the `.phar` (or, for test A, the folder) to the server's `plugins/` folder, start the server and read the log.
+   You want a line `Enabled CoinsHomes`; libdb then creates `plugin_data/CoinsHomes/data.sqlite`.
+   If the log says `Class "kim\present\libdb\Database" not found`, the libraries are not inside the plugin (step A.3
+   missing, or the build left out `vendor/`).
 2. Join, run `/coins add 5`, then `/sethome base` and `/homes`. You should see `Coins: 5`, `Home base saved` and
-   `Homes: base` (a new player starts with 0 coins).
+   `Homes: base` (a new player starts with 0 coins). `/delhome base` followed by `/homes` shows `You have no homes`.
 3. Stop the server (`stop`, not a crash) and start it again. `/coins` and `/homes` still show your data.
 
 With `type: mysql` the same code runs against a MySQL server. Nothing else changes.

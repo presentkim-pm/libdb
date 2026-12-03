@@ -120,6 +120,17 @@ final class DocsExamplesTest extends TestCase{
         self::assertSame(3, GeneratorRunner::await($repo->count()));
     }
 
+    public function testDeletingAHomeByOwnerAndNameReportsHowManyWereDeleted() : void{
+        // what /delhome of the example plugin does
+        $repo = $this->db->entities(Home::class);
+        GeneratorRunner::await($repo->findOrCreate(["owner" => "u-1", "name" => "base"]));
+        GeneratorRunner::await($repo->findOrCreate(["owner" => "u-1", "name" => "mine"]));
+
+        self::assertSame(1, GeneratorRunner::await($repo->deleteBy(["owner" => "u-1", "name" => "base"])));
+        self::assertSame(0, GeneratorRunner::await($repo->deleteBy(["owner" => "u-1", "name" => "base"])));
+        self::assertSame(1, GeneratorRunner::await($repo->count()));
+    }
+
     public function testAnotherServerWinningTheRaceIsAUniqueViolation() : void{
         // what docs/multi-server.md shows: findOrCreate saw no row, then another server inserted it first
         $repo = $this->db->entities(Home::class);

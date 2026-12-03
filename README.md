@@ -94,7 +94,7 @@ plugin, so they are shaded with it.
 
 A plugin that gives every joining player 10 coins and remembers them (a demo: a real plugin would give coins for something
 the player did). Its complete source is in
-[`tests/docs/quickstart`](tests/docs/quickstart) and is analysed by PHPStan on every build.
+[`tests/docs/quickstart`](https://github.com/presentkim-pm/libdb/tree/main/tests/docs/quickstart) on GitHub, where PHPStan analyses it on every build; every file is shown below as it is.
 
 `plugin.yml`:
 
@@ -211,6 +211,7 @@ no message. A player who joins while `createTable()` is still running is safe: l
 | [Schema](docs/schema.md) | Table creation and the start-up check, adding columns, migrations, collation |
 | [Moving from libasynql](docs/libasynql.md) | What carries over, a worked before/after plugin, call mapping, behaviour differences, checklist |
 | [Observability](docs/observability.md) | Statistics, slow queries, error hook, debug log |
+| [Operating on MySQL and SQLite](docs/mysql.md) | Idle timeouts, `max_allowed_packet`, lock waits, failover and proxies, SQLite durability and backups |
 | [Performance](docs/performance.md) | Measured numbers, sizing the pool, batches, memory |
 | [API reference](docs/reference.md) | Every public class, method and attribute with its `@throws`, generated from the docblocks |
 | [Stability](docs/stability.md) | What is public API, the data formats libdb writes, deprecation |
@@ -247,7 +248,7 @@ composer test      # PHPUnit
 ```
 
 The server's native extensions are not needed for the tests, so `ext-*` requirements are ignored on install. The example
-plugins of the docs live in `tests/docs`, so the code in the docs cannot go stale.
+plugins of the docs live in [`tests/docs`](https://github.com/presentkim-pm/libdb/tree/main/tests/docs), so the code in the docs cannot go stale.
 
 -----
 

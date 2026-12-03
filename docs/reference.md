@@ -558,12 +558,6 @@ Besides the message it carries the driver error code and two classifications tha
 - `isOutcomeUnknown()`: the statement may or may not have been applied (for example the connection was lost
   while waiting for the answer). It must not be re-run blindly. It is never transient.
 
-#### `__construct(string $driverMessage, string $sql = "", ?Throwable $previous = null, int|string|null $errorCode = null, bool $transient = false, bool $outcomeUnknown = false)`
-
-Parameters:
-
-- `int|string|null $errorCode`: the driver error number or SQLSTATE, null when the failure has none
-
 #### `getDriverMessage(): string`
 
 Returns the message of the driver alone, without the SQL excerpt that `getMessage()` adds.
@@ -588,22 +582,6 @@ Whether the statement may have been applied although it reported a failure. Do n
 
 Whether the statement violated a UNIQUE constraint or a primary key (SQLite 2067 and 1555, or 19 with a unique
 or primary key message; MySQL 1062 "duplicate entry"). Use it to tell "name already taken" from real failures.
-
-#### `static fromSqlite(string $message, string $sql, int $code, ?Throwable $previous = null): SqlException`
-
-Builds the exception of a failed SQLite statement from its result code.
-
-#### `static fromMysql(string $message, string $sql, int $code, ?Throwable $previous = null, bool $outcomeUnknown = false): SqlException`
-
-Builds the exception of a failed MySQL statement from its error number.
-
-Parameters:
-
-- `bool $outcomeUnknown`: the statement may have reached the server before the connection failed
-
-#### `static workerUnavailable(string $message, string $sql = ""): SqlException`
-
-Builds the exception of a worker that is gone or cannot take the job. Nothing was run, so it is transient.
 
 ### Transaction
 

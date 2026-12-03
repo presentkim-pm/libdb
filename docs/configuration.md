@@ -96,6 +96,10 @@ The two timeouts keep a stuck server from blocking a worker, and with it `close(
 `close()` has no timeout of its own: it waits until every running statement has finished or hit one of them. A
 SQLite statement that waits for a lock gives up after 5 seconds with a transient error.
 
+The server has timeouts of its own that interact with these: `wait_timeout` (idle connections), `innodb_lock_wait_timeout`
+(50 s, longer than the default `read-timeout` of 30 s) and `max_allowed_packet` (against the 500-row batches). They, and
+failover and proxies, are in [Operating on MySQL and SQLite](mysql.md).
+
 ## PHP constructors
 
 The same settings in code, for tests, or when the config does not come from a YAML section. Both factories throw
@@ -143,7 +147,8 @@ Notes:
 Every SQLite connection runs with `foreign_keys = ON`, a 5 second busy timeout, `temp_store = MEMORY` and
 `cache_size = -16000` (a negative number is in KiB: a page cache of about 16 MB per connection). A file
 database also gets `journal_mode = WAL` and `synchronous = NORMAL`: after a process crash nothing that was committed
-is lost, but a power loss can lose the last few commits (never the integrity of the file).
+is lost, but a power loss can lose the last few commits (never the integrity of the file); see
+[what survives what](mysql.md#sqlite-what-survives-what).
 
 ## MySQL connection settings that libdb applies
 
@@ -158,5 +163,6 @@ Which server and SQLite versions work: [Compatibility](compatibility.md).
 ## Next
 
 - Properties, attributes and what is sent when: [Entities](entities.md)
+- The MySQL server side (idle timeouts, packet size, failover, proxies) and SQLite durability: [Operating on MySQL and SQLite](mysql.md)
 - Troubleshooting a failed start: [Errors](errors.md)
 - Watching queue sizes and slow queries: [Observability](observability.md)

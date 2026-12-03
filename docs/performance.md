@@ -1,5 +1,11 @@
 # Performance
 
+> [!NOTE]
+> **The numbers below were measured locally on PHP 8.3.6**, which libdb does not support, without opcache, and only on
+> SQLite. They are kept as an indication of how the scenarios compare. The CI runs `php tools/benchmark.php` on PHP 8.4
+> (step "Benchmark (SQLite)") and `php tools/benchmark.php --mysql --quick` against `mysql:8.4` (step "Benchmark
+> (MySQL)"); their log holds the same markdown tables, to be pasted here to **replace** these numbers.
+
 What libdb costs, measured, and how to size it. The numbers come from `tools/benchmark.php`, which you can run yourself
 (`php tools/benchmark.php`). They are **indicative**: they show the cost of libdb on top of SQLite on one machine, and
 how scenarios compare with each other. They are not a promise, and they do not include the things that dominate on a
@@ -8,7 +14,8 @@ real server: the hand-over between the main thread and a worker thread, and on M
 ## How it was measured
 
 - Machine: Intel Xeon @ 2.30 GHz (a virtual machine), Linux 6.18, PHP 8.3.6 CLI without opcache or JIT, SQLite 3.45.1.
-  A real server runs PHP 8.4 or later, usually faster than this, so expect equal or better.
+  This is PHP 8.3, which is not a supported version: the numbers have not been re-measured on 8.4 yet (see the note at
+  the top). Do not read "a real server is faster" into them.
 - `Database::createDirect()`: queries run in the calling thread, so the numbers are the library plus SQLite, with no
   thread hand-over.
 - A table of 10 000 rows (`id` primary key, `name` unique, `coins` indexed, `score` not indexed). Each scenario runs 7 times;
@@ -119,8 +126,13 @@ Roughly 1.3 KB per entity with four properties (more for long strings and JSON),
 ## Reproducing
 
 ```
-php tools/benchmark.php          # full run, about 10 seconds, prints markdown
-php tools/benchmark.php --quick  # 1000 rows, a few seconds
+php tools/benchmark.php                  # SQLite, full run, about 10 seconds, prints markdown
+php tools/benchmark.php --quick          # 1000 rows, a few seconds
+php tools/benchmark.php --mysql          # the same scenarios on MySQL (add --quick for a short run)
 ```
 
-The script is `tools/benchmark.php`. It only needs the Composer autoloader and ext-sqlite3.
+The script is `tools/benchmark.php`. SQLite mode needs the Composer autoloader and ext-sqlite3. `--mysql` needs ext-mysqli
+and the server that the `LIBDB_MYSQL_HOST`, `LIBDB_MYSQL_USER`, `LIBDB_MYSQL_PASSWORD` and `LIBDB_MYSQL_SCHEMA`
+environment variables name (the defaults are `127.0.0.1`, `root`, empty and `libdb_test`, as in the test suite). It drops
+and creates a table `bench_players` in that schema. The MySQL numbers include the network round trip, and still not the
+thread hand-over of a real server.

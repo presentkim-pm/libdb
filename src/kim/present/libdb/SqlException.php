@@ -50,6 +50,10 @@ final class SqlException extends DatabaseException{
     private const array MYSQL_TRANSIENT = [1040, 1053, 1205, 1213, 2002, 2003, 2006, 2013, 3024, 4031];
 
     /**
+     * Only libdb's drivers and workers create this exception: application code catches and reads it.
+     *
+     * @internal
+     *
      * @param int|string|null $errorCode the driver error number or SQLSTATE, null when the failure has none
      */
     public function __construct(
@@ -110,13 +114,19 @@ final class SqlException extends DatabaseException{
         return $this->errorCode === 19 && preg_match("/UNIQUE constraint failed|PRIMARY KEY/i", $this->getMessage()) === 1;
     }
 
-    /** Builds the exception of a failed SQLite statement from its result code. */
+    /**
+     * Builds the exception of a failed SQLite statement from its result code. For libdb's drivers, not for callers.
+     *
+     * @internal
+     */
     public static function fromSqlite(string $message, string $sql, int $code, ?\Throwable $previous = null) : self{
         return new self($message, $sql, $previous, $code, in_array($code & 0xFF, self::SQLITE_TRANSIENT, true));
     }
 
     /**
-     * Builds the exception of a failed MySQL statement from its error number.
+     * Builds the exception of a failed MySQL statement from its error number. For libdb's drivers, not for callers.
+     *
+     * @internal
      *
      * @param bool $outcomeUnknown the statement may have reached the server before the connection failed
      */
@@ -137,7 +147,12 @@ final class SqlException extends DatabaseException{
         );
     }
 
-    /** Builds the exception of a worker that is gone or cannot take the job. Nothing was run, so it is transient. */
+    /**
+     * Builds the exception of a worker that is gone or cannot take the job. Nothing was run, so it is transient. For
+     * libdb's workers, not for callers.
+     *
+     * @internal
+     */
     public static function workerUnavailable(string $message, string $sql = "") : self{
         return new self($message, $sql, null, "worker", true);
     }

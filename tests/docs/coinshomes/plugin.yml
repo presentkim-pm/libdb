@@ -15,3 +15,6 @@ commands:
   homes:
     description: List your homes
     usage: /homes
+  delhome:
+    description: Delete a home
+    usage: /delhome [name]

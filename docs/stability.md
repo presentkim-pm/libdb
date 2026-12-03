@@ -20,7 +20,7 @@ These are covered by the policy. Everything else may change in any release.
 
 | Package | Public |
 |---------|--------|
-| `kim\present\libdb` | `Database` (its methods that are not tagged `@internal`), `Transaction`, `DatabaseConfig`, `MysqlSsl`, `DatabaseStats`, `Async`, `SqlException`, and the other exceptions |
+| `kim\present\libdb` | `Database` (its methods that are not tagged `@internal`), `Transaction`, `DatabaseConfig`, `MysqlSsl`, `DatabaseStats`, `Async`, `SqlException` (its getters and `is...()` methods; its constructor and the `fromSqlite()`, `fromMysql()` and `workerUnavailable()` factories are `@internal`: only libdb's drivers create it), and the other exceptions |
 | `kim\present\libdb\entity` | `Entity`, `EntityRepository`, `EntityQuery`, `EntityFlushException` and the other exceptions, and the attributes of `entity\attribute` |
 | `kim\present\libdb\schema` | `Table`, `Column`, `SchemaInspector`, and the column types you build through `Column` |
 | `kim\present\libdb\query` and `expr` | the query builders, `RawQuery`, `ResultRow`, `Op`, `Expression`, `OrderBy` |
@@ -36,6 +36,28 @@ throws, and the behaviour that its docblock and these docs describe, including t
 [Entities](entities.md#guarantees) and [Transactions](transactions.md#guarantees). Messages of exceptions are for people:
 do not parse them (use `getErrorCode()`, `isTransient()` and the other methods).
 
+A public class can have members that are not for you. They carry `@internal` in their docblock, so they are **not**
+listed in [the API reference](reference.md) and not covered. The reference is generated from the docblocks and CI fails
+when it is out of date, so the list of what is public and the reference cannot disagree.
+
+### Since when
+
+Everything that has no `@since` tag in its docblock exists **since 0.1.0**, the first release. A method, class or
+attribute that is added later carries `@since <version>`, so you can tell from the reference what a version you must
+support has.
+
+### What is not a breaking change
+
+These can happen in any release, a minor one at least, and your code must allow for them:
+
+- a **new exception subclass**: a call that threw `SqlException` may throw a more specific subclass of it, and a new
+  subclass of `DatabaseException` may be added. Catch the types that [Errors](errors.md#the-hierarchy) lists (in
+  practice `DatabaseException`), never "exactly this class";
+- a **new case in an enum** that libdb returns or accepts: use `default` in a `match` over it;
+- a **new method, parameter with a default, constant or attribute**;
+- a new exception **message**, a new log line, a new internal table or index name that is not listed under "What libdb
+  writes" below.
+
 ## What libdb writes into your database
 
 A new version of libdb must be able to read what an older one wrote, so these formats are as stable as the PHP API. A
@@ -50,10 +72,27 @@ change to one of them is a breaking change and is announced in the Changelog wit
 | `libdb_migrations` | the table that `migrate()` keeps: `name` `VARCHAR(64)`, `version` `INT` (`INTEGER` on SQLite), `applied_at` the unix time **in seconds**, primary key `(name, version)`. It is created on the first `migrate()` |
 | Query files (PSF) | the libasynql-compatible syntax that `loadQueries()` reads: `-- #!` dialect header, `-- #{` groups, `-- #&` separators, typed `:variables`. What is accepted today stays accepted. A file that was rejected may be accepted later, never the other way round |
 | SQLite file | opened in WAL mode (the mode stays in the file). libdb adds no tables of its own besides `libdb_migrations` |
-| Config keys | every key of [Configuration](configuration.md): a key is not removed or renamed without a deprecation, and a default does not change within a minor version unless the Changelog says so |
+| Config keys | every key of [Configuration](configuration.md): a key is not removed or renamed without a deprecation. A default **never** changes in a patch version, and in a minor version only with a `Breaking:` entry in the Changelog |
 
 Not covered: the SQL text that libdb sends (a statement may be shaped differently in the next release), the order of
 columns in a table that libdb creates, and the exact wording of log lines and exception messages.
+
+## Support window
+
+Fixes go into the **latest minor version only** (`0.x` while pre-1.0): when `0.3.0` is out, a bug that is found in
+`0.2.4` is fixed in `0.3.1`, and `0.2` gets no release. Security and data-loss fixes may also be released for the previous minor when
+the upgrade is not trivial; the Changelog says so. From 1.0 on, the latest minor of the **current and the previous major**
+are supported, and the end of support of a major is announced in the Changelog one minor version ahead.
+
+## Platform versions
+
+The minimum PHP, PocketMine-MP, SQLite or MySQL version, and dropping a database such as MariaDB, are part of the
+contract (see [Compatibility](compatibility.md)):
+
+- raising a minimum, dropping a platform or changing the worker model is a **minor** version while pre-1.0 and a **major**
+  one from 1.0 on, and always has a `Breaking:` entry in the Changelog that names the old and the new minimum;
+- a patch version never raises a minimum;
+- a version that is **added** to the tested ones (PHP 8.6, a new MySQL) is not a change of the contract.
 
 ## Deprecation
 

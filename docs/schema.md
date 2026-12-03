@@ -66,8 +66,81 @@ try{
 }
 ```
 
-Dropping or renaming a column needs a migration step. Until you do, `createTable()` throws `SchemaMismatchException`
-with the old column in `getExtraColumns()`.
+Dropping or renaming a column needs a migration step (recipes below). Until you do, `createTable()` throws
+`SchemaMismatchException` with the old column in `getExtraColumns()`.
+
+## Changes that the check cannot see
+
+`SchemaMismatchException` is about **names only**. Everything else you change in a class is invisible to it: the type of
+a property, whether it may be `null`, its default, `#[Unique]`, collation and indexes. The start-up check passes, and
+the difference shows up later, as a failed query or as a constraint that is not there. Each of these needs a
+[migration](#migrations) step. Run `migrate()` **before** `createTable()`, so that the check verifies the final layout.
+
+The examples change the table `player_data` of [Getting started](getting-started.md). Put **one DDL statement in each step**
+on MySQL (it commits after every one, see the note under the rules).
+
+**Change the type of a column** (here `coins` from `INT` to `BIGINT`, the class got `#[Long] public int $coins`):
+
+```php
+use kim\present\libdb\Transaction;
+
+$version = yield from $db->migrate("coinshomes", [
+    // MySQL: the column is changed in place
+    1 => function(Transaction $tx) : \Generator{
+        yield from $tx->raw("ALTER TABLE player_data MODIFY COLUMN coins BIGINT NOT NULL DEFAULT 0")->run();
+    },
+]);
+```
+
+SQLite has no `ALTER COLUMN`: build the table again, copy the rows and swap. SQLite DDL runs inside the step's
+transaction, so a failure leaves the old table as it was:
+
+```php
+1 => function(Transaction $tx) : \Generator{
+    yield from $tx->raw("CREATE TABLE player_data_new (uuid VARCHAR(36) NOT NULL PRIMARY KEY, coins BIGINT NOT NULL DEFAULT 0)")->run();
+    yield from $tx->raw("INSERT INTO player_data_new (uuid, coins) SELECT uuid, coins FROM player_data")->run();
+    yield from $tx->raw("DROP TABLE player_data")->run();
+    yield from $tx->raw("ALTER TABLE player_data_new RENAME TO player_data")->run();
+},
+```
+
+Write the columns as the entity declares them (see [Entities](entities.md#types)); `createTable()` that follows
+re-creates the indexes of the class on SQLite and compares the column names. Branch on the `type` of your config to
+choose the MySQL or the SQLite step list. Test the step on a copy of the database first.
+
+**Add an index (or a unique constraint) to an existing MySQL table.** libdb creates the indexes of a class on MySQL only
+with a new table. Use the names libdb would have used (`idx_<table>_<columns>`, `uq_<table>_<columns>`, see
+[Stability](stability.md#what-libdb-writes-into-your-database)), so that the table looks the same as a fresh one:
+
+```php
+2 => function(Transaction $tx) : \Generator{
+    yield from $tx->raw("CREATE INDEX idx_player_data_coins ON player_data (coins)")->run();
+},
+3 => function(Transaction $tx) : \Generator{
+    // fails if two rows already have the same value: find them first with GROUP BY ... HAVING COUNT(*) > 1
+    yield from $tx->raw("CREATE UNIQUE INDEX uq_player_data_nick ON player_data (nick)")->run();
+},
+```
+
+On SQLite you need no step: `createTable()` runs `CREATE INDEX IF NOT EXISTS` for every index of the class at each start (a
+unique index fails the same way when there are duplicates).
+
+**Rename a column** (the property was renamed, or has a new `#[ColumnName]`):
+
+```php
+4 => function(Transaction $tx) : \Generator{
+    yield from $tx->raw("ALTER TABLE player_data RENAME COLUMN money TO coins")->run();
+},
+```
+
+`RENAME COLUMN` needs MySQL 8.0 or SQLite 3.25 (3.24, the minimum of libdb, does not have it). Dropping the old column
+instead is `ALTER TABLE ... DROP COLUMN` (SQLite 3.35). Do the rename before the new class is used: until then
+`createTable()` reports the old name as extra and the new one as missing, and `addMissingColumns()` must **not** be used
+for it, because it would add an empty column next to the old one.
+
+**Change nullability, default or collation** the same way: `ALTER TABLE ... MODIFY COLUMN` on MySQL, rebuild the table on
+SQLite. A collation change also changes which values count as equal, so a new unique index can fail
+([Text and collation](#text-and-collation)).
 
 ## Migrations
 

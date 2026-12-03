@@ -31,7 +31,7 @@ code. The common `LogicException`s:
 
 - using `$db` (or another repository, `flush()`, a finder) inside a `transaction()` body, or a nested `transaction()`;
 - using `$tx` after its transaction ended;
-- changing a **detached** entity (removed, evicted, from a closed database);
+- changing a **detached** entity (removed, evicted, vanished). Changing an entity of a **closed** database is not one of them: it throws `DatabaseClosedException`, a `RuntimeException`;
 - persisting an entity that is already stored, or into a second repository;
 - `evict()` of an entity with unsent changes (`save()` first or `force: true`);
 - a class that cannot be mapped to a table (no `#[Id]`, an unsupported type, ...), the first time it is used;
