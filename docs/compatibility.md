@@ -11,6 +11,10 @@ automated tests run on, and which SQL features each one needs.
 > (`CompatibilityDocsTest`) fails when the pins in the table of [exact versions](#exact-versions-that-ci-runs) differ from
 > those files, so the table cannot drift unnoticed.
 
+**The short answer for PocketMine-MP:** libdb is developed and tested on axolotl-pm 5.51 and newer, Composer allows any
+PocketMine-MP 5 (`pocketmine/pocketmine-mp ^5.0`), and stock PocketMine-MP is not tested. The rows below say the same in
+more detail, and every page of this documentation uses that wording.
+
 "Tested" means that the CI workflow ([`ci.yml`](https://github.com/presentkim-pm/libdb/blob/main/.github/workflows/ci.yml)) runs
 the test suite on **exactly that version**, on every push. Only the versions in the [list below](#exact-versions-that-ci-runs)
 are tested; a range such as "5.51 and newer" is what libdb is built for, not what is run. "Expected to work" means that
@@ -24,7 +28,7 @@ as well, see [the floating versions](#the-floating-versions-job).
 | PHP | 8.3 and older | Not supported (libdb uses PHP 8.4 features) |
 | PocketMine-MP | axolotl-pm/PocketMine-MP **5.51.3** | **Tested**: a real server of that release runs libdb in CI (SQLite and MySQL, shaded and quick phar, PHP 8.4 and 8.5) |
 | PocketMine-MP | axolotl-pm/pocketmine-mp, newest `^5.51` | **Tested** for the unit tests only: static analysis and PHPUnit compile and run against the newest release that `require-dev` (`^5.51`) allows when the job runs. A library does not commit its `composer.lock`, so this is not pinned |
-| PocketMine-MP | axolotl-pm 5.51.0 to 5.51.1, and the newer ones | Built for ("5.51 and newer" is the **documented** minimum, the one that development and the tests use; `composer.json` does **not** enforce it, see the next row), **not individually tested**. The newest release is run once a week by the [floating versions](#the-floating-versions-job) job, which does not block anything |
+| PocketMine-MP | axolotl-pm 5.51.0 to 5.51.1, and the newer ones | Built for ("5.51 and newer" is the **documented** line, the one that development and the tests use; `composer.json` does **not** enforce it, see the next row), **not individually tested**. The newest release is run once a week by the [floating versions](#the-floating-versions-job) job, which does not block anything |
 | PocketMine-MP | what `composer.json` enforces | **`pocketmine/pocketmine-mp ^5.0`** in `require`, so Composer accepts any 5.x. The 5.51 line is only in `require-dev` (`axolotl-pm/pocketmine-mp ^5.51`): development, static analysis and every CI job use axolotl-pm 5.51 or newer, and nothing older is run. The constraint is wider than what is tested on purpose, so that a server that already has a compatible PocketMine does not need a second one |
 | PocketMine-MP | stock `pocketmine/pocketmine-mp` 5.x | **Allowed by the constraint, not tested.** `composer.json` requires `pocketmine/pocketmine-mp ^5.0`, and `axolotl-pm/pocketmine-mp` declares that it replaces it, so a project that requires axolotl-pm already satisfies that line with it (that is what CI compiles against, from `require-dev`), while a project that requires neither gets the **stock** package. libdb uses only `PluginBase`, `Server`, the scheduler, `Thread` and the snooze sleeper, which stock 5.x also has, so it may work, but **no CI job runs against stock PocketMine**, and none against axolotl 5.0 to 5.50. Stock builds may ship a PHP older than 8.4, which libdb refuses. Test on your server first |
 | `pmmpthread`, worker threads | the one in the PHP binary of the pinned release (its CI log prints the version) | **Tested** by the CI job "Real server (PocketMine)": `Database::create()` with its worker threads, SQLite on one worker, MySQL on three. The other jobs use `createDirect()` and a fake executor |
@@ -33,7 +37,8 @@ as well, see [the floating versions](#the-floating-versions-job).
 | MySQL | 8.4 | **Tested** (CI runs the `mysql` test group on `mysql:8.4` with PHP 8.4 and 8.5, and the benchmark, and the real server job uses it too) |
 | MySQL | 8.0 | **Tested** (CI runs the `mysql` test group on `mysql:8.0`, PHP 8.4). MySQL 8.0 is past its upstream end of life: it works, but plan the upgrade. libdb uses `JSON` columns, `ON DUPLICATE KEY UPDATE`, `utf8mb4_bin` and `utf8mb4_unicode_ci`, which 8.0 has |
 | MySQL | 9.x | **Tested** on the newest 9.x tag that the CI matrix names (the matrix in `ci.yml` is the list), not on the ones before it. `mysql_native_password` accounts do not exist in 9.x, see [Operating on MySQL](mysql.md#server-versions-80-84-9x-and-mariadb) |
-| MariaDB | 10.6 and newer | Expected to work, **not tested in CI** (the upsert needs `VALUES()`, which MariaDB keeps). The author ran the whole `mysql` group once by hand on MariaDB 10.11.14, and it passed, which is evidence and not a promise. The driver talks the same protocol, but a few things differ: its `JSON` type is `LONGTEXT` (libdb stores JSON text, so the data is fine, but the server does not validate it), the default collation differs, and a few server-specific error numbers differ from the ones in [Errors](errors.md#error-codes-at-a-glance). Try it on a copy first |
+| MariaDB | 10.11 and 11.4 | **Tested**: CI runs the `mysql` test group on `mariadb:10.11` and `mariadb:11.4` (job "MariaDB", PHP 8.4), with the same tests as for MySQL, including `MultiServerTest` and the `migrate()` lock. Not covered: the real-server job, TLS and the benchmark run on MySQL only. The author first ran the group by hand on MariaDB 10.11.14 |
+| MariaDB | 10.6 to 10.10, 11.0 to 11.3, 11.5 and newer | Expected to work, **not tested** (the upsert needs `VALUES()`, which MariaDB keeps). The driver talks the same protocol, but a few things differ: its `JSON` type is `LONGTEXT` (libdb stores JSON text, so the data is fine, but the server does not validate it), the default collation differs, and a few server-specific error numbers differ from the ones in [Errors](errors.md#error-codes-at-a-glance). Try it on a copy first |
 | 32-bit PHP, Windows hosts | | Not tested |
 | PHP extensions | `sqlite3` for SQLite, `mysqli` for MySQL | The server's own build has them and `pmmpthread`; `composer.json` lists them under `suggest`, not `require` |
 
@@ -82,8 +87,8 @@ fails unless every check passed.
 
 Not covered by that job: a player on the server (no client connects, so event handlers and commands are not run), more
 than one plugin using libdb at the same time, **more than one server process on one database** (two `Database` instances in
-one process do that part, see [Several servers](multi-server.md#what-the-tests-prove-and-what-they-do-not)), MariaDB, and
-stock PocketMine-MP.
+one process do that part, see [Several servers](multi-server.md#what-the-tests-prove-and-what-they-do-not)), MariaDB (the
+`mysql` group runs on it in its own job, not the real server), and stock PocketMine-MP.
 
 ## Which PocketMine-MP versions a libdb version follows
 

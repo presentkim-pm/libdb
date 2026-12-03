@@ -16,7 +16,8 @@ Every failure that libdb reports extends the abstract `DatabaseException`, the o
      ├─ StaleEntityException        a #[Version] row had changed; the entity was reloaded
      ├─ EntityRowMissingException   the row of an entity was deleted
      ├─ DatabaseClosedException     work sent to a closed database, or still queued when it closed
-     └─ SchemaMismatchException     a table does not have the columns of its definition
+     ├─ SchemaMismatchException     a table does not have the columns of its definition
+     └─ MigrationLockException      migrate() could not get or keep the MySQL lock of another server's migration
 
 \InvalidArgumentException   you passed something wrong: a config key, a criterion, a value of the wrong type
 \LogicException             you used the API wrongly: see below
@@ -47,7 +48,7 @@ code. The common `LogicException`s:
 | `Database::createDirect()` | `SqlException` if the connection cannot be made | |
 | any query: `select()`, `raw()`, `named()`, `execute()`... | `SqlException`, `DatabaseClosedException` | `InvalidArgumentException` for placeholders that do not match |
 | `transaction()` | `SqlException` (`BEGIN`, `COMMIT`), `DatabaseClosedException`, and whatever your body throws. **Also, after the body returned and before `COMMIT`:** `EntityFlushException` or `StaleEntityException` from the entity batch (the transaction is rolled back first). They are thrown from `transaction()` itself, not into the body | `LogicException` if called from a transaction body |
-| `migrate()` | `SqlException` | `InvalidArgumentException` if a version is below 1 |
+| `migrate()` | `SqlException`, `MigrationLockException` (MySQL: the lock is held by another server longer than `lockTimeout`, or was lost) | `InvalidArgumentException` if a version is below 1 or the timeout is negative |
 | `createMissing()`, `createTable()`, `addMissingColumns()` | `SqlException`, `SchemaMismatchException` | |
 | `findById`, `findBy`, `findOneBy`, `findAll`, `count`, `refresh`, `where()...fetchAll()` | `SqlException`, `DatabaseClosedException` | `InvalidArgumentException` for an unknown property or a value that does not fit |
 | `findOrCreate` | `SqlException`, `DatabaseClosedException` | `InvalidArgumentException`, `LogicException` for a required property that is not set |

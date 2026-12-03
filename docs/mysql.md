@@ -1,7 +1,7 @@
 # Operating on MySQL and SQLite
 
 **What you will learn:** the server settings and network setups that decide whether libdb runs quietly on MySQL: idle
-timeouts, packet size, lock waits, the privileges of the account, failover and proxies, and what SQLite really guarantees after a crash or a power
+timeouts, packet size, lock waits, the privileges of the account, failover and proxies, how to back up and restore a MySQL schema, and what SQLite really guarantees after a crash or a power
 loss. Every key of the libdb config is in [Configuration](configuration.md); this page is about the database server
 around it.
 
@@ -97,7 +97,8 @@ not just the big row. MySQL 8 defaults to 64 MiB, MariaDB to 16 MiB, and some ho
 
 ## Server versions: 8.0, 8.4, 9.x and MariaDB
 
-CI runs the MySQL tests on `mysql:8.0`, `mysql:8.4` and `mysql:9.7` ([Compatibility](compatibility.md)). MySQL 8.0 is past
+CI runs the MySQL tests on `mysql:8.0`, `mysql:8.4` and `mysql:9.7`, and on `mariadb:10.11` and `mariadb:11.4`
+([Compatibility](compatibility.md)). MySQL 8.0 is past
 its upstream end of life: it still works with libdb, but upgrade the server. Things that differ between the servers:
 
 - **`VALUES()` in `upsert()`.** The one statement that uses it is the DSL `upsert()`: on MySQL libdb writes
@@ -112,7 +113,9 @@ its upstream end of life: it still works with libdb, but upgrade the server. Thi
   that exists at the time (the matrix of `ci.yml` is updated when a new one appears) and not on the ones in between.
   `caching_sha2_password` is the default login plugin since 8.4, and `mysql_native_password` was removed in 9.0: `mysqli`
   supports the default, but an account that still uses the old plugin must be recreated before it can log in to 9.x.
-- **MariaDB** is expected to work but **not tested**, see [Compatibility](compatibility.md).
+- **MariaDB** 10.11 and 11.4 run the same tests as MySQL in CI (job "MariaDB"); other versions are expected to work but
+  are not tested, see [Compatibility](compatibility.md). `GET_LOCK` of the `migrate()` lock exists in MariaDB too. Its
+  `JSON` is `LONGTEXT`, and the server-specific error numbers can differ.
 
 ## Strict mode and key length
 
@@ -198,6 +201,56 @@ The sum of `worker-limit` over every plugin and every server is the number of co
 `max_connections` (151 by default). Error 1040 "too many connections" is transient in libdb, but a plugin that cannot connect at
 start fails at `createTable()` ([Configuration](configuration.md#sizing-worker-limit)).
 
+## Backup and restore (MySQL)
+
+libdb keeps its data in ordinary InnoDB tables of your schema, plus `libdb_migrations` if you use `migrate()` (no other
+object: no triggers, procedures or events), so a normal logical dump is a complete backup. (A SQLite file is a different
+story: [SQLite: what survives what](#sqlite-what-survives-what) says how to copy it, and `.backup` and `VACUUM INTO` are
+the safe ways.)
+
+**Dump.**
+
+```sh
+mysqldump --single-transaction --quick --no-tablespaces -u backup -p minecraft > minecraft-$(date +%F).sql
+```
+
+(`mariadb-dump` takes the same options.) `--single-transaction` reads every table from one consistent snapshot without
+locking them, which is correct for **InnoDB**, the engine that libdb creates. The account needs `SELECT` on the schema
+(`--no-tablespaces` avoids the `PROCESS` privilege). Things to know:
+
+- **Do not run DDL during the dump.** `CREATE`, `ALTER` and `DROP` break the snapshot of `--single-transaction`.
+  `createTable()`, `addMissingColumns()`, `createMissing()` and `migrate()` run DDL, so take the dump when no server starts
+  or updates a plugin. A table that you created by hand with another engine (MyISAM) is not covered.
+- **What the dump does not contain: the changes that are still in memory.** Entity changes wait for the tick flush (a task
+  at the start of the next tick, retried with a back-off when MySQL is down) and are not in MySQL before it has been sent.
+  A dump is a snapshot of what MySQL has committed, which is what a crash at that moment would have left. For a backup that
+  includes everything the server knows:
+  - **stop the server** (`close()` flushes first), then dump; or
+  - from a command or a task, `yield from $db->flush()` (it sends the changes and waits for the answer without blocking the
+    server) and start the dump after it. `$db->waitAll()` does the same and blocks the server thread, so use it only at
+    shutdown. Changes made after the flush are not in the dump.
+- A dump from a **replica** is fine and keeps the load off the primary. libdb itself must never read from a replica ([above](#failover-proxies-and-replicas)).
+
+**Restore.**
+
+1. **Stop every server that uses the schema.** A restore under running servers leaves their identity maps with entities
+   that no longer match the rows ([Upgrading libdb](stability.md#upgrading-libdb) says the same for a rollback).
+2. Restore into an empty schema: `mysql minecraft < minecraft-2026-01-01.sql`. The dump holds `libdb_migrations` with the
+   other tables, which is what you want: it records which `migrate()` steps the restored tables already include.
+3. Start one server first. `migrate()` applies the steps that the dump did not have yet (a dump from before an update gets
+   the new steps now), and `createTable()` checks the layout.
+4. **Never restore the plugin tables without `libdb_migrations`** (or the other way round). With the tables but no records,
+   `migrate()` runs every step again from 1, and a step that is not written to run twice fails
+   ([Schema](schema.md#mysql-ddl-commits-at-once-so-a-step-can-half-apply)). With the records but no tables, it believes the
+   work is done and your queries fail with "table does not exist". If you restore a single table, check its rows in
+   `libdb_migrations` against what the table has.
+
+**Point in time.** A dump gives you the state at one moment. For "everything until 14:03" turn on the binary log
+(`log_bin`) and keep it: restore the last dump, then replay the log with `mysqlbinlog` up to the time or position before
+the mistake. Managed services (RDS, Cloud SQL, ...) offer this as point-in-time recovery of the whole instance, and
+physical backup tools (Percona XtraBackup, `mariabackup`, MySQL Enterprise Backup) copy the data directory for large
+databases. libdb does nothing special for any of them, and none of them is part of its tests.
+
 ## SQLite: what survives what
 
 libdb opens a database file in WAL mode with `synchronous = NORMAL`. Once `save()` (or the tick flush)
@@ -218,6 +271,7 @@ Files and backups:
   a database that is in use gives you an old or inconsistent copy. Back up with the `sqlite3` tool's `.backup`, with
   `VACUUM INTO 'copy.sqlite'`, or stop the server first.
 - Do not put the file on a network file system (NFS, SMB): WAL needs shared memory that they do not provide.
+- A MySQL schema has its own recipe: [Backup and restore (MySQL)](#backup-and-restore-mysql).
 - Only one process should write the file. A second one waits up to 5 seconds for the lock and then fails with a transient
   error ([Errors](errors.md#error-codes-at-a-glance)).
 

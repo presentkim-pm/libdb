@@ -91,6 +91,8 @@ final class CompileTest extends TestCase{
         $long = "idx_player_inventory_snapshot_history_last_modified_timestamp_in_seconds";
         self::assertSame(substr($long, 0, 55) . "_" . substr(sha1($long), 0, 8), $names[0]);
         self::assertSame(64, strlen($names[0]));
+        // the worked example of docs/stability.md
+        self::assertSame("idx_player_inventory_snapshot_history_last_modified_tim_fe7a3822", $names[0]);
     }
 
     public function testCreateTableMysql() : void{

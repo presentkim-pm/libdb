@@ -16,6 +16,9 @@ of `.github/workflows/ci.yml`), on GitHub-hosted runners:
   7 times, median shown. Two setups: `:memory:` and a file in WAL mode with `synchronous = NORMAL` (which libdb sets).
 - MySQL: Intel Xeon Platinum 8573C, PHP 8.4.28, MySQL 8.4.13 in a Docker service on the same runner, one connection.
   `php tools/benchmark.php --mysql --quick`: the same scenarios on a 1000-row table.
+- **Two PHP builds are in play.** The tables above come from the unit jobs, which use the PHP that `shivammathur/setup-php`
+  installs (8.4.28 at the time of the run; the patch version is not pinned). The real-server section below comes from the
+  PocketMine binary, PHP 8.4.16, pinned by `php-build-524`. Compare numbers only within one section.
 - `Database::createDirect()`: queries run in the calling thread, so the numbers are the library plus the database, with
   no thread hand-over. On a real server the main thread does not wait for them (the work runs on worker threads), but
   each awaited result has to cross from the worker to the server thread: immediately on an idle server, at most one tick
@@ -86,7 +89,7 @@ the call to the result in the server thread (the first 20 are left out as warm-u
 
 These numbers come from the CI job "Real server (PocketMine, PHP 8.4)" (step "Run the server with the shaded plugin", markdown
 table in its log): GitHub-hosted runner, PHP 8.4.16 ZTS (the PocketMine PM5 binary) with `pmmpthread`, MySQL 8.4 as a
-Docker service on the same runner. Runner machines differ from run to run, so read them as orders of magnitude.
+Docker service on the same runner (a different PHP build from the tables above, see "How it was measured"). Runner machines differ from run to run, so read them as orders of magnitude.
 
 | Measurement (idle server) | SQLite (1 worker) | MySQL 8.4 (3 workers) |
 |---|---|---|

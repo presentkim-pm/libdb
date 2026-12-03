@@ -18,27 +18,25 @@ DSL later, one query at a time.
 | `executeInsert()` (returns the insert id) | `$db->insert(...)->insertId()`, `$db->raw(...)->insertId()` or `$db->named(...)->insertId()` |
 | `executeChange()` (returns affected rows) | `$db->update(...)->execute()`, `$db->raw(...)->execute()` or `$db->named(...)->execute()` |
 | `executeGeneric()` | `$db->raw(...)->run()`, `$db->named(...)->run()`, `$db->namedBatch(...)` for several statements, or `$db->createMissing(...)` for tables |
-| `executeSelectRaw($sql, $args, $onSelect, $onError)` | `$db->raw($sql, $args)->fetchAll()`. `$args` is a list for `?` placeholders (libasynql's raw methods use positional `?`) or a map for `:name` |
-| `executeInsertRaw()` | `$db->raw($sql, $args)->insertId()` |
-| `executeChangeRaw()` | `$db->raw($sql, $args)->execute()` (affected rows) |
-| `executeGenericRaw()` | `$db->raw($sql, $args)->run()` |
-| `loadQueryFile($fh)` (what `libasynql::create()` does with each file of its `$sqlMap`) | `$db->loadQueries(["sqlite" => $stream, "mysql" => $stream])`: a text or an open stream such as the result of `getResource()` for each dialect. Only the entry of the dialect of this database is read. Call it as often as you have files (like `loadQueryFile()`); a query name that is loaded twice throws `InvalidArgumentException` |
+| `executeMulti($name, $args, $mode, $handler)` (all results of a multi-statement query) | `$db->namedBatch("name", $args)`: one public `QueryResult` per statement |
+| `executeImplRaw($queries, $args, $modes, $handler, $onError)` (SQL strings that are not in a query file) | `$db->raw($sql, $args)`. libasynql has no `executeSelectRaw()` or similar: `executeImplRaw()` is its only raw entry point, and a mapping from the `...Raw` names would map a method that does not exist |
+| `loadQueryFile($fh, ?$fileName)` (what `libasynql::create()` does with each file of its `$sqlMap`) | `$db->loadQueries(["sqlite" => $stream, "mysql" => $stream])`: a text or an open stream such as the result of `getResource()` for each dialect. Only the entry of the dialect of this database is read. Call it as often as you have files (like `loadQueryFile()`); a query name that is loaded twice throws `InvalidArgumentException` |
 | `loadQuery($statement)` (one `GenericStatement` object added to the connector) | **No equivalent.** libdb has no public statement object: the statements come from `loadQueries()`. For a single statement that is built in code, use `raw()` |
-| `setLoggingQueries(true)` / `isLoggingQueries()` | `debug-log: true` in the config (or `debugLog: true` in `DatabaseConfig`). It is fixed when the database opens; there is no runtime switch |
+| `setLoggingQueries(true)` / `isLoggingQueries()` (`libasynql::create()` has a `$logQueries` argument that defaults to "not shaded") | `debug-log: true` in the config (or `debugLog: true` in `DatabaseConfig`), default off whether shaded or not. It is fixed when the database opens; there is no runtime switch. What each library logs: [Security](security.md#what-is-logged) |
+| `asyncSelect()`, `asyncChange()`, `asyncInsert()`, `asyncGeneric()` (the await-generator twins that libasynql has since 4.x) | The same `yield from` calls on `named()`: `fetchAll()`, `execute()`, `insertId()`, `run()`. `asyncSelectWithInfo()` (rows and column types) has no equivalent: libdb rows are not typed per column |
 | `getDialect()` | read `type` of the `DatabaseConfig` you opened the database with. `Database::getDialect()` is `@internal` |
 | `waitAll()` | `$db->waitAll()`, which also flushes unsaved entities first. Use it in tests only; `close()` already waits |
 | `-- #  :name` placeholders | `:name` placeholders in `raw()` and in query files |
-| One query file that must run on several dialects | One file per dialect, passed as `loadQueries(["sqlite" => ..., "mysql" => ...])`; the optional `-- #!sqlite` / `-- #!mysql` header of a file must match the dialect it is loaded for. `raw()` takes a per-dialect array `["sqlite" => ..., "mysql" => ...]` too |
+| The `$sqlMap` of `libasynql::create()`: one file (or list of files) per dialect | One file per dialect, passed as `loadQueries(["sqlite" => ..., "mysql" => ...])`; the optional `-- #!sqlite` / `-- #!mysql` header of a file must match the dialect it is loaded for. `raw()` takes a per-dialect array `["sqlite" => ..., "mysql" => ...]` too |
 | `list:` variables | A list parameter: `IN :ids` |
 | callbacks | await-generator (`yield from`), or `$db->async(...)->then($ok, $err)`, see [Queries](queries.md#without-await-generator) |
 
 > [!NOTE]
-> The libasynql method names in the left column are written from memory of libasynql 4.x (`executeGeneric`, `executeChange`,
-> `executeInsert`, `executeSelect`, their `...Raw` twins, `loadQueryFile`, `loadQuery`, `setLoggingQueries`, `waitAll`,
-> `close`). The mapping of the first four and of `close()` is what the worked example below converts and what the test
-> `testTheMigratedHomesWorkWithQueryFilesAndWithEntities` runs. The rows for the `...Raw` methods, `loadQueryFile()`,
-> `loadQuery()` and `setLoggingQueries()` are **not** run against libasynql in any test and the exact signatures
-> were not checked against its source for this page: look at the version you depend on before you rely on a row.
+> The libasynql column was checked against the source of libasynql (`sof3/libasynql`, the `poggit/libasynql` repository)
+> at tag 4.2.3 plus 7 commits, commit `0cb1cb8` of 2026-02-08: `DataConnector`, `DataConnectorImpl`, `libasynql::create()`,
+> the thread pool, the SQLite and mysqli threads and the query file parser. Older 4.x versions may differ in details; the
+> libdb side of the first four rows and of `close()` is run by the test
+> `testTheMigratedHomesWorkWithQueryFilesAndWithEntities`. Nothing is run against libasynql itself.
 
 The quickest way over is to keep your SQL: load your query files with `loadQueries()` (or paste each statement into
 `$db->raw()`), then move queries to the DSL or to entities one at a time.
@@ -447,16 +445,21 @@ moved so far. Check the result before release B with `SELECT COUNT(*)` on both t
 
 | | libasynql | libdb |
 |---|-----------|-------|
-| Result delivery | callbacks | generators (`yield from`), or `$db->async(...)->then(...)` |
-| Errors | an optional `$onError` callback with `SqlError` | an exception at the `yield from` (`DatabaseException`); failures nobody awaits go to `onError()` and the log |
+| Result delivery | callbacks (`executeX`), or await-generator generators (`asyncX`) | generators (`yield from`), or `$db->async(...)->then(...)` |
+| Errors | an optional `$onError` callback with `SqlError`; with no callback the message is logged at error level | an exception at the `yield from` (`DatabaseException`); failures nobody awaits go to `onError()` and the log |
 | Closing | `waitAll()`, then `close()` | `close()` flushes entities, waits and closes. It **blocks** the server thread and throws a `DatabaseException` (an `EntityFlushException` when entities could not be saved) ([Errors](errors.md#shutdown)). `waitAll()` exists too, for tests |
-| Transactions | no transaction API | `$db->transaction()`: one connection, commit or rollback for you, [Transactions](transactions.md) |
+| Transactions | no transaction API and no `BEGIN` anywhere in the library: every statement commits by itself, and the statements of a `-- #&` query are sent one after the other without a transaction | `$db->transaction()`: one connection, commit or rollback for you, [Transactions](transactions.md). `namedBatch()` runs the statements of a `-- #&` query in one transaction (on MySQL DDL statements cannot be rolled back) |
 | Statement parameters | `:name` of the query file | `:name` or `?` in `raw()`, `:name` in query files; mixing both in one statement throws `InvalidArgumentException` |
 | Rows | `list<array<string, mixed>>` as the driver returned them | the same for raw and named queries; typed `ResultRow` for the DSL; objects for entities |
 | Inserted id | the callback gets the insert id and the affected rows | `insertId()` and `execute()` are separate calls. libdb never generates `INSERT ... RETURNING`; write it yourself in `raw()` if your server version has it |
-| SQLite connections | | always one connection, whatever `worker-limit` says |
-| SQLite lock | | libdb transactions and batches use `BEGIN IMMEDIATE`: they take the write lock at once, and wait up to 5 s for it |
-| MySQL pool | `worker-limit` | `worker-limit` (1 to 16) connections; ordering between queries you start together is not defined |
+| Default `worker-limit` | **1**, for SQLite and for MySQL (`$configData["worker-limit"] ?? 1`) | **2** for MySQL; SQLite always one connection and the key is ignored ([Configuration](configuration.md#sizing-worker-limit)) |
+| Pool and ordering | workers are started lazily, up to `worker-limit`: a new one only when a query is added while every existing worker is busy. At the default of 1 every query runs in the order it was sent. With more, queries run in parallel and finish in any order | MySQL: `worker-limit` (1 to 16) connections, 2 by default: queries you start together may run in any order. SQLite: one connection, order sent. **A libasynql plugin that relied on the order of its queries needs `worker-limit: 1`** |
+| SQLite connections | up to `worker-limit` connections to the same file, one per worker | one connection, whatever `worker-limit` says |
+| SQLite lock | each connection sets a busy timeout of 60 s; no `BEGIN` | libdb transactions and batches use `BEGIN IMMEDIATE`: they take the write lock at once, and wait up to 5 s for it (busy timeout 5000 ms) |
+| MySQL transactions | none | `BEGIN` (the isolation level of the server), pinned to one connection |
+| MySQL connection loss | a worker pings before each query and, when the ping fails, reconnects with a pause of 1, 2, 4, ... seconds until it works (it blocks that worker) | classified errors (`isTransient()`, `isOutcomeUnknown()`), a bounded policy ([Errors](errors.md)) |
+| Bound values | MySQL: strings are bound, numbers are written into the SQL text. SQLite: strings are escaped and written into the SQL text (`SQLite3::escapeString`) | always bound parameters ([Security](security.md)) |
+| Logging | `debug` message with the SQL and the arguments of every query, on by default when the library is not shaded | off by default, see [Security](security.md#what-is-logged) |
 | Collation of new text columns | whatever your `CREATE TABLE` says (on MySQL the server default, which is case-insensitive) | tables that libdb creates are case-sensitive (`utf8mb4_bin`) |
 | Cache | none | entities: loaded rows are kept while you reference them and are the same object every time |
 
@@ -465,23 +468,22 @@ moved so far. Check the result before release B with `SELECT COUNT(*)` on both t
 A factual comparison, not a benchmark. **There is no benchmark of libdb against libasynql**: a fair one needs both
 libraries on the same server job, schema and pool size, and CI has none (see
 [Known limitations](guarantees.md#known-limitations)). The libdb column is checked against the source and the tests. The
-libasynql column is what is well known about libasynql 4.x; a cell marked **(unsure)** was not checked against its source
-for this page, so look at the version you depend on.
+libasynql column is checked against the libasynql source (tag 4.2.3 plus 7 commits, commit `0cb1cb8`, 2026-02-08).
 
 | Topic | libasynql | libdb |
 |-------|-----------|-------|
-| Threads | worker threads; SQLite on one, MySQL up to `worker-limit` (default 1, unsure) | worker threads (`pmmpthread`): SQLite one connection, MySQL `worker-limit` 1 to 16, default 2 ([Configuration](configuration.md)) |
+| Threads | worker threads (`pmmp\thread`), SQLite and MySQL alike: up to `worker-limit` of them, started when a query finds every worker busy; default 1 | worker threads (`pmmpthread`): SQLite one connection, MySQL `worker-limit` 1 to 16, default 2 ([Configuration](configuration.md)) |
 | Query files | `-- #{` groups, `:variables`, `-- #&` statements | the same format, read by `loadQueries()`; `named()` and `namedBatch()` |
 | DSL / builders | none: you write SQL | typed table objects and a query DSL, and raw SQL |
 | Entities | none | entity classes with tracked changes, identity map, `#[Version]`, `#[Counter]` ([Entities](entities.md)) |
-| Transactions | no transaction API across calls (unsure) | `$db->transaction()` on one connection, rollback on exception ([Transactions](transactions.md)) |
-| Retries and outcome unknown | the error goes to your callback; no classification or retry (unsure) | `isTransient()`, `isOutcomeUnknown()`, `isUniqueViolation()`; entity flushes retry with a back-off, a transaction body is never re-run ([Errors](errors.md)) |
+| Transactions | none: no `BEGIN`, `COMMIT` or `ROLLBACK` in the library; you can only write them as statements, which are not tied to one connection once `worker-limit` is above 1 | `$db->transaction()` on one connection, rollback on exception ([Transactions](transactions.md)) |
+| Retries and outcome unknown | the error goes to your callback as `SqlError` (stage, message, query, arguments); no classification and no retry. A MySQL worker reconnects forever when its ping fails | `isTransient()`, `isOutcomeUnknown()`, `isUniqueViolation()`; entity flushes retry with a back-off, a transaction body is never re-run ([Errors](errors.md)) |
 | Batching | one statement per call; several statements of an init query | `namedBatch()`, `batchInsert()` and the tick flush: one batch and one transaction per flush |
-| Style | callbacks | await-generator generators, or `async()->then()` |
-| Several servers | not addressed (unsure) | `#[Version]`, `#[Counter]`, `fresh: true`, a guide ([Several servers](multi-server.md)); no test with two real processes |
-| Observability | query logging (`setLoggingQueries`) | `getStats()`, `onSlowQuery()`, `onError()`, `debug-log` ([Observability](observability.md)) |
-| Packaging | a virion on Poggit | a Composer package packed (and shaded) into your phar; no Poggit ([Getting started](getting-started.md)) |
-| Platform | stock PocketMine-MP | built and tested on axolotl-pm 5.51+, PHP 8.4+; stock PocketMine untested ([Compatibility](compatibility.md)) |
+| Style | callbacks, and `asyncX()` generators for await-generator | await-generator generators, or `async()->then()` |
+| Several servers | not addressed by the library | `#[Version]`, `#[Counter]`, `fresh: true`, a guide ([Several servers](multi-server.md)); no test with two real processes |
+| Observability | query logging (`setLoggingQueries`); `SqlThreadPool::getLoad()` is internal | `getStats()`, `onSlowQuery()`, `onError()`, `debug-log` ([Observability](observability.md)) |
+| Packaging | a virion on Poggit (`sof3/libasynql` on Packagist) | a Composer package packed (and shaded) into your phar; no Poggit ([Getting started](getting-started.md)) |
+| Platform | PocketMine-MP 5 (`pocketmine/pocketmine-mp ^5.0.0-BETA4`) | developed and tested on axolotl-pm 5.51+, PHP 8.4+; Composer allows any PocketMine-MP 5, stock PocketMine is not tested ([Compatibility](compatibility.md)) |
 
 What costs more or less, qualitatively: libdb adds a thread hand-over per awaited query that callbacks have too, an
 identity map (memory only while you hold the objects), and a flush task per tick when entities change. It saves round trips
@@ -489,17 +491,17 @@ by batching entity writes. Whether that is faster for your plugin is a measureme
 
 ## What does not carry over
 
-- **`{`/`}` substitution** of identifiers does not exist. Build table and column names through `Table` objects.
-- **Dialect choice inside a query.** libdb picks the dialect per file (the `-- #!` header, see the table above) and parses
-  no per-dialect variants inside a query. It rejects every `-- #` directive it does not know with the message
-  `unknown directive` and the line number, so a file that relies on something libdb lacks fails at `loadQueries()`.
-- **`timestamp` variables** and defaults of lists are not supported in query files. The other libasynql 4.x features that
-  libdb does not read are rejected at `loadQueries()` with the message `unknown directive` and the line number, so they
-  fail at start, not at the first call.
-- **Files that hold both dialects.** libasynql lets one file carry `-- #!sqlite` and `-- #!mysql` sections of the same query
-  names. libdb reads **one file per dialect** and takes the header as a check, not as a switch: split such a file in two
-  (or give each dialect the part that is meant for it) and pass them as `["sqlite" => ..., "mysql" => ...]`. A file whose
-  header names the other dialect is rejected.
+- **Query file features that libdb does not read.** `-- #*` documentation lines, the `timestamp` variable type, the
+  `list?` type (a list that may be empty) and defaults of lists. libdb rejects each at `loadQueries()` with the message
+  `unknown directive` or `cannot read the variable` and the line number, so a file that relies on one of them fails at
+  start, not at the first call. Delete the `-- #*` lines (move them to `--` comments), write `list:int` (an empty list in libdb
+  becomes `IN (NULL)`, which matches nothing: [Queries](queries.md#raw-sql)), and pass a `timestamp` as an `int` and convert it in the SQL (`FROM_UNIXTIME(:t)` on MySQL).
+- **Dialect choice inside a query.** libdb picks the dialect per file and parses no per-dialect variants inside a query.
+  The `-- #!` header is optional in libdb (libasynql requires it as the first line); when it is there it must name the
+  dialect the file is loaded for.
+- **Files with both dialects.** libasynql does not have them either: its parser accepts one `-- #!` line per file
+  ("Dialect declared more than once"), and `libasynql::create()` takes a file list for each dialect. The files you pass in
+  `$sqlMap` map one to one to `loadQueries(["sqlite" => ..., "mysql" => ...])`.
 - **`close()` and `waitAll()` during `onDisable()`.** libasynql's `waitAll()` only waits for its queries, and you call
   `close()` afterwards. libdb's `close()` does both and also flushes unsaved entities first, so a plugin that moves over
   can drop the separate `waitAll()` call. It blocks the server thread in both libraries.
@@ -508,12 +510,16 @@ by batching entity writes. Whether that is faster for your plugin is a measureme
   (`DatabaseException`), thrown at the `yield from`, not a separate error callback.
 - **Order of callbacks.** Do not rely on two queries finishing in the order you started them unless you `yield from` the
   first before you start the second ([ordering](transactions.md#ordering)). With one SQLite connection the order is the
-  order sent, with a MySQL pool it is not guaranteed.
+  order sent, with a MySQL pool it is not guaranteed. **This is the pool default trap:** libasynql starts with
+  `worker-limit` 1 (strict order) and libdb with 2 on MySQL, see the checklist.
 - **Thread of the answer.** Answers continue on the server thread, like libasynql callbacks. Do not use libdb objects in
   other threads.
 - **Row shape.** `fetchAll()` of a raw or named query returns `list<array<string, int|float|string|null>>`: column name to
   value, as the driver returned it. A MySQL `DECIMAL` or a very large integer can be a string. The typed DSL
   (`ResultRow::get()`) and entities convert for you.
+- **Values in the SQL text.** libasynql writes numbers, and on SQLite also strings, into the SQL text. libdb always binds
+  values. The results are the same for correct input; a test that compares the logged SQL text with the old one needs
+  updating.
 - **Collation.** libdb creates MySQL text columns case-sensitively (`utf8mb4_bin`). A table that libasynql created keeps the
   server default (case-insensitive). libdb does not change existing tables. See [Schema](schema.md#text-and-collation).
 - **SQLite journal.** libdb opens SQLite files in WAL mode. The mode is stored in the file, so it stays after libdb
@@ -531,9 +537,16 @@ by batching entity writes. Whether that is faster for your plugin is a measureme
    `execute()`, `insertId()`, `run()`). The query names stay the same.
 5. Move the callback bodies into the generator, after the `yield from`. Put a `try` / `catch (DatabaseException $e)` where
    the `$onError` callback was.
-6. Test with your existing database: nothing in it has to change.
-7. Remove the libasynql virion from your plugin once nothing calls it.
-8. Over time, move hot or repetitive queries to entities ([Entities](entities.md)), where a property assignment replaces
+6. **Set `worker-limit: 1` under `database:` if your plugin relies on the order of its queries.** libasynql's default is 1
+   (one connection, FIFO) for SQLite and for MySQL. libdb's default for MySQL is 2, so two queries that you start without
+   waiting for the first can finish in the other order, or the second can even run first
+   ([Ordering](transactions.md#ordering)). Plugins that write and then read in separate callbacks, or that insert a row
+   and then a row that refers to it, are the usual victims. The better fix is to `yield from` the first query before you
+   start the second, or to use a transaction; `worker-limit: 1` is the one-line fix to keep the old behaviour while you move over.
+   On SQLite nothing changes: libdb uses one connection and the order sent.
+7. Test with your existing database: nothing in it has to change.
+8. Remove the libasynql virion from your plugin once nothing calls it.
+9. Over time, move hot or repetitive queries to entities ([Entities](entities.md)), where a property assignment replaces
    an `UPDATE`.
 
 Both libraries can be used in one plugin while you move over, each with its own connections. On a SQLite file that

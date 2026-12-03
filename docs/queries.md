@@ -213,7 +213,8 @@ $all = yield from $db->select($u, Op::countAll())->fetchValue();
 ## Raw SQL
 
 When the DSL is not enough, write SQL yourself. Use `?` for a list of parameters or `:name` for a map, never both in one
-query. Parameters are always bound, never pasted into the SQL. The same `:name` may appear several times.
+query. Parameters are always bound, never pasted into the SQL. What is still your job (identifiers, SQL built by
+concatenation): [Injection-safe queries](security.md). The same `:name` may appear several times.
 
 ```php
 $rows = yield from $db->raw("SELECT name, coins FROM users WHERE coins >= :min ORDER BY coins DESC", ["min" => 100])->fetchAll();
@@ -299,7 +300,7 @@ prefix for a list (`:ids list:int`, used as `WHERE id IN :ids`) and a `?` prefix
 against the declared types, a variable with a default may be left out, and an unknown or missing one throws
 `InvalidArgumentException`. A malformed file is rejected with the file and the line. Only the file of the connected dialect
 is read. The dialect is chosen per file, not inside a query (use one file for each dialect), and any other `-- #` directive is
-rejected as unknown. `timestamp` variables and defaults of lists are not supported. In a transaction body use `$db->named(...)->using($tx)`.
+rejected as unknown. `-- #*` documentation lines, `timestamp` variables, the `list?` type and defaults of lists are not supported. In a transaction body use `$db->named(...)->using($tx)`.
 
 ## Without await-generator
 
@@ -324,6 +325,7 @@ To do several steps, write one generator with `Await::f2c()` instead of nesting 
 
 ## Next
 
+- Keeping player text out of SQL: [Injection-safe queries](security.md)
 - Several statements that belong together: [Transactions](transactions.md)
 - Creating the tables: [Schema](schema.md)
 - A failure: [Errors](errors.md)

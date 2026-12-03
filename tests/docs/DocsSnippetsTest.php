@@ -28,6 +28,7 @@ namespace kim\present\libdb\tests\docs;
 
 use DomainException;
 use Generator;
+use InvalidArgumentException;
 use kim\present\libdb\Database;
 use kim\present\libdb\DatabaseConfig;
 use kim\present\libdb\DialectType;
@@ -41,6 +42,8 @@ use kim\present\libdb\tests\docs\snippets\LoadOrCreate;
 use kim\present\libdb\tests\docs\snippets\OutcomeUnknown;
 use kim\present\libdb\tests\docs\snippets\PlayerRow;
 use kim\present\libdb\tests\docs\snippets\RetryTransaction;
+use kim\present\libdb\tests\docs\snippets\SafeMigration;
+use kim\present\libdb\tests\docs\snippets\SafeSearch;
 use kim\present\libdb\tests\docs\snippets\Shutdown;
 use kim\present\libdb\tests\dsl\Users;
 use kim\present\libdb\tests\GeneratorRunner;
@@ -241,6 +244,58 @@ final class DocsSnippetsTest extends TestCase{
         self::assertSame(1, GeneratorRunner::await($repo->count()));
     }
 
+    // ---- docs/security.md ----
+
+    public function testHostileTextIsDataInTheSafeSearch() : void{
+        $users = $this->users();
+        foreach(["q%b", "qbc", "q_c", "100%"] as $name){
+            GeneratorRunner::await($this->db->raw("INSERT INTO users (name, coins) VALUES (?, 1)", [$name])->run());
+        }
+        //"%" and "_" in the typed text match themselves, not "anything"
+        self::assertSame(["q%b"], GeneratorRunner::await(SafeSearch::byPrefix($this->db, $users, "q%", "name")));
+        self::assertSame(["q_c"], GeneratorRunner::await(SafeSearch::byPrefix($this->db, $users, "q_", "name")));
+        self::assertSame(["q%b", "q_c", "qbc"], GeneratorRunner::await(SafeSearch::byPrefix($this->db, $users, "q", "name")));
+        //a quote and a statement end are only characters of the value
+        self::assertSame([], GeneratorRunner::await(SafeSearch::byPrefix($this->db, $users, "'; DROP TABLE users; --", "name")));
+        self::assertSame([], GeneratorRunner::await(SafeSearch::byPrefix($this->db, $users, "x' OR '1'='1", "coins")));
+        self::assertSame(6, GeneratorRunner::await($this->db->raw("SELECT COUNT(*) FROM users")->fetchValue()));
+    }
+
+    public function testAnIdentifierThatThePlayerPickedIsRefusedBeforeAnythingIsSent() : void{
+        $users = $this->users();
+        $this->expectException(InvalidArgumentException::class);
+        GeneratorRunner::await(SafeSearch::byPrefix($this->db, $users, "a", "name; DROP TABLE users"));
+    }
+
+    public function testInterpolatedRawSqlIsTheDangerAndABoundParameterIsNot() : void{
+        $users = $this->users();
+        $typed = "x' OR '1'='1";
+        //the unsafe form from docs/security.md: the quote ends the string and the condition is always true
+        $unsafe = GeneratorRunner::await($this->db->raw("SELECT name FROM users WHERE name = '" . $typed . "'")->fetchAll());
+        self::assertCount(2, is_array($unsafe) ? $unsafe : []);
+        //the same text as a parameter is only a name that nobody has
+        $safe = GeneratorRunner::await($this->db->raw("SELECT name FROM users WHERE name = ?", [$typed])->fetchAll());
+        self::assertSame([], $safe);
+        //a list expands to one placeholder for each value
+        $query = $this->db->raw("SELECT name FROM users WHERE name IN :names", ["names" => ["Steve", "x') OR 1=1 --"]]);
+        self::assertSame("SELECT name FROM users WHERE name IN (?, ?)", $query->getSql());
+        self::assertSame(["Steve", "x') OR 1=1 --"], $query->getParams());
+    }
+
+    // ---- docs/schema.md ----
+
+    public function testTheMigrationStepThatAddsAColumnOnlyWhenItIsMissingCanRunTwice() : void{
+        GeneratorRunner::await($this->db->raw("CREATE TABLE homes (owner VARCHAR(36) NOT NULL, name VARCHAR(32) NOT NULL)")->run());
+        $step = SafeMigration::addWorldColumn(...);
+        GeneratorRunner::await($this->db->transaction($step));
+        //the second run is the one after a crash that lost the record of the step: it finds the column and does nothing
+        GeneratorRunner::await($this->db->transaction($step));
+        $names = GeneratorRunner::await($this->db->raw("SELECT name FROM pragma_table_info('homes')")->fetchAll());
+        self::assertSame([["name" => "owner"], ["name" => "name"], ["name" => "world"]], $names);
+        // and through migrate(): the plain ALTER of a naive step would fail here with "duplicate column name"
+        self::assertSame(1, GeneratorRunner::await($this->db->migrate("homes", [1 => $step])));
+    }
+
     // ---- the pages show the snippets as they are ----
 
     /** @return array<string, array{string, string, string}> page, snippet file, region */
@@ -253,6 +308,8 @@ final class DocsSnippetsTest extends TestCase{
             "shutdown" => ["docs/errors.md", "Shutdown.php", "shutdown"],
             "findOrCreate recovery" => ["docs/multi-server.md", "LoadOrCreate.php", "load"],
             "coins from a command" => ["docs/getting-started.md", "GiveCoins.php", "give"],
+            "safe migration step" => ["docs/schema.md", "SafeMigration.php", "addColumn"],
+            "safe search" => ["docs/security.md", "SafeSearch.php", "search"],
         ];
     }
 

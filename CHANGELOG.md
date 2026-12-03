@@ -73,57 +73,6 @@ Queries and schema
   report: `createTable()` still compares names only and never throws for them
   ([Schema](docs/schema.md#finding-drift-of-types-and-nullability-differences)).
 
-Documentation
-- Beginner path: one buildable plugin (Getting started, coins earned by breaking blocks, `onQuit` reduced to one line with `evict()` as an optional refinement), the README quick start is a pointer to it, publishing (shading) and DevTools are an optional last part, and the glossary has linkable entries.
-- Multi-server guarantees are backed by `tests/MultiServerTest.php` (two `Database` instances on one MySQL in the
-  `mysql` CI group: `#[Version]`, `#[Counter]`, `invalidate`/`fresh`, `findOrCreate` with a unique index, transaction
-  finders), and [Several servers](docs/multi-server.md#what-the-tests-prove-and-what-they-do-not) says what that does and
-  does not prove.
-- CI inputs are pinned (PocketMine PHP binary `php-build-524`, Axolotl-PM 5.51.3, php-scoper 0.18.20) and a weekly
-  "Latest inputs" job (not blocking) runs the floating versions; the real-server job also runs PHP 8.5, and the MySQL job
-  PHP 8.5 on MySQL 8.4. [Compatibility](docs/compatibility.md#exact-versions-that-ci-runs) names the exact versions, says
-  that stock PocketMine-MP is allowed by `composer.json` but untested, and limits "Tested" to what CI runs.
-- [Performance](docs/performance.md#on-a-busy-server): the real-server run now also measures a server with a 40 ms busy
-  task in every tick, with opcache on, and a note on the cost of network latency to MySQL.
-- Install instructions for before the first tag (`dev-main` from Packagist) and after it (`~0.1.0`), how to get
-  PHP 8.4 for PocketMine-MP and what a plugin prints on an older PHP, a `build.php` that makes a plugin phar, php-scoper
-  settings for a shaded release, and how to install the DevTools plugin
-  ([Getting started](docs/getting-started.md#6-run-it-on-a-server)). Every PHP listing there starts with `<?php` and
-  `declare(strict_types=1);`, and the docs test checks that the pages show the tested files as they are.
-- [SECURITY.md](SECURITY.md): report a vulnerability through GitHub private vulnerability reporting. A release that
-  fixes data loss is flagged in this Changelog with `Data loss:` at the start of its entry
-  ([Stability](docs/stability.md#security-reports-and-data-loss-fixes)).
-- Compatibility: MySQL 8.0 and 9.x are tested (a matrix over `mysql:8.0`, `mysql:8.4` and `mysql:9.7` in CI), the
-  `VALUES()` deprecation of MySQL 8.0.20 in `upsert()` is documented ([Operating on MySQL](docs/mysql.md#server-versions-80-84-9x-and-mariadb)),
-  and the README says that stock PocketMine-MP is not tested.
-- [Guarantees at a glance](docs/guarantees.md): one table with every guarantee of the Entities, Transactions, Errors and
-  Several servers pages, whether it is guaranteed, where it is documented and which test proves it.
-- The recipes of Transactions (the retry loop, the transfer and the locked spend), Errors (the lost-`COMMIT` transfer and
-  the shutdown snippet) and Several servers (`findOrCreate` recovery) are real files in `tests/docs/snippets`, run by
-  `DocsSnippetsTest` and analysed by PHPStan; the pages must show them as they are.
-- [Compatibility](docs/compatibility.md) has no dates of its own any more: `ci.yml` and `tests/server/run.sh` are the
-  source of truth for versions. [Stability](docs/stability.md#release-checklist) has a release checklist and a yank policy.
-- The libasynql mapping covers the `*Raw` methods and `loadQuery()`.
-- What to alert on in `getStats()` ([Observability](docs/observability.md#what-to-alert-on)), how many threads libdb
-  starts ([Configuration](docs/configuration.md#threads)), and the latency of a real server
-  ([Performance](docs/performance.md#what-the-table-does-not-include-the-latency-of-a-real-server)).
-- `docs/reference.md` starts with a "How to use this page" note and a one-line index of the classes, and lists the shared
-  query-builder methods (`select()`, `insert()`, ...) under `Database` and `Transaction`.
-- [Stability](docs/stability.md), [Compatibility](docs/compatibility.md), the entity [guarantees](docs/entities.md#guarantees),
-  one table of [error codes](docs/errors.md#error-codes-at-a-glance), the recipe for an outcome-unknown write, the
-  [worst-case shutdown time](docs/errors.md#how-long-can-shutdown-take) and a worked libasynql
-  [before/after plugin](docs/libasynql.md#a-worked-example-homes-before-and-after).
-- A [documentation index](docs/README.md) (which page for whom, in which order), a fast-path checklist and a table of
-  contents in [Getting started](docs/getting-started.md), a table of contents at the top of the API reference, and
-  [Upgrading libdb](docs/stability.md#upgrading-libdb): reading the `Breaking:` entries, mixed versions on one database
-  and rollback.
-- [Where errors show up](docs/errors.md#where-a-bad-config-or-connection-shows-up): a bad config is thrown by
-  `Database::create()`, a wrong password or an unreachable MySQL host by the first query, and what `onDisable` does with
-  the exceptions of `close()`. The composer flag for a development PHP below 8.4 (`--ignore-platform-req=php`).
-- The example plugin of Getting started has no demo code (`/coins add` and `/homes` are gone, `/homes` is a short snippet),
-  and the README quick start loads `vendor/autoload.php` like every build must. The property magic of `Entity` is
-  explained in its class description.
-
 Running and operating
 - SQLite and MySQL on worker threads, with an await-generator API. `Database::async($generator)->then($ok, $err)` for
   plugins that do not use await-generator.
@@ -141,14 +90,12 @@ Running and operating
   `SqlException` carries the failed SQL, `getErrorCode()`, `isTransient()`, `isOutcomeUnknown()` and
   `isUniqueViolation()`. `getDriverMessage()` is the message of the driver alone.
   The constructor and the factories of `SqlException` are `@internal`.
-- Documentation and tooling: [Operating on MySQL and SQLite](docs/mysql.md), migration recipes for changes that the
-  schema check cannot see, a rollback path and a chunked copy for the libasynql move, and `tools/benchmark.php --mysql`
-  (CI prints the benchmark tables on PHP 8.4 and on MySQL).
+- Tools: `tools/benchmark.php` (`--mysql` for MySQL) prints the tables of the performance page, and
+  `tools/api-reference.php` generates `docs/reference.md` from the docblocks (`composer docs`, `composer docs:check`).
 - A real-server test: the CI job "Real server (PocketMine)" (`tests/server/run.sh`) starts an Axolotl-PM server with
   `pmmpthread` and a test plugin that runs libdb on its worker threads (SQLite, and MySQL on three workers), the
   tick flush of entities, a transaction, `async()`, `named()` queries and 1000 changed entities, built as a quick
-  phar, as a php-scoper shaded phar and from the plugin of the getting-started page. Its numbers are in
-  [Performance](docs/performance.md#on-a-real-server-threaded).
+  phar, as a php-scoper shaded phar and from the plugin of the getting-started page.
 - Worker threads find libdb when the plugin ships it in `vendor/`: `Database::create()` looks for the Composer
   autoloader that loads libdb and each `SqlWorker` loads it first. Before, the worker died with
   `Class "...\thread\JobCodec" not found` in a plugin phar with `vendor/` (quick phar and php-scoper build alike).
@@ -211,5 +158,35 @@ Behaviour worth knowing
   a SQLite path that leaves the data folder, with a clear message. `Database::create()` logs a warning for a key it does
   not know (a typo such as `worker-limt`). The password is hidden from `var_dump()` and not chained into connection
   errors. `SqlException` messages contain an excerpt of the SQL.
+- `upsert()` on MySQL writes `ON DUPLICATE KEY UPDATE col = VALUES(col)`. MySQL deprecated `VALUES()` there in 8.0.20: the
+  server answers with a warning, the statement runs, and MariaDB keeps it.
 - `migrate()` rejects a step name that is empty or longer than 64 characters with an `InvalidArgumentException`.
+- `migrate()` on MySQL runs under a named lock (`GET_LOCK('libdb_migrate_<schema>_<name>', 30)`, `RELEASE_LOCK` at the end,
+  on one connection), so two servers that start together do not both apply a step. The wait is the `$lockTimeout`
+  argument (30 seconds, `0` for no wait, `null` for no lock). When the lock is not free in time, or is lost because the
+  connection dropped, it throws the new `MigrationLockException`. Each step also looks again, inside its transaction,
+  whether another process applied it meanwhile, which makes two processes on one SQLite file safe too (`BEGIN IMMEDIATE`).
+  MySQL DDL still commits at once, so a step can half-apply: write steps that can run twice
+  ([Schema](docs/schema.md#mysql-ddl-commits-at-once-so-a-step-can-half-apply)).
+- CI runs the `mysql` test group on MySQL 8.0, 8.4 and 9.7 (and 8.4 on PHP 8.5) and, in the job "MariaDB", on `mariadb:10.11`
+  and `mariadb:11.4`. A weekly job runs the newest versions of the PocketMine PHP binary, the server and php-scoper.
 - `DatabaseStats` has no field for rejected UPDATEs: they are reverted, not kept.
+
+### Documentation
+
+The documentation is not part of the API, but a first release ships with it:
+
+- A [documentation index](docs/README.md), a [glossary](docs/glossary.md), [Getting started](docs/getting-started.md) (one
+  buildable plugin, an eight-step fast path, publishing and DevTools as an optional last part) and the generated
+  [API reference](docs/reference.md).
+- Guides for [entities](docs/entities.md), [queries](docs/queries.md), [transactions](docs/transactions.md),
+  [errors](docs/errors.md), [schema and migrations](docs/schema.md), [several servers](docs/multi-server.md),
+  [operating MySQL and SQLite](docs/mysql.md) (including backup and restore), [observability](docs/observability.md),
+  [performance](docs/performance.md) and [injection-safe queries](docs/security.md).
+- [Guarantees at a glance](docs/guarantees.md) (every guarantee with the test that proves it and the known limitations),
+  [Stability](docs/stability.md) (public API, persisted formats, deprecation, upgrading), [Compatibility](docs/compatibility.md)
+  (the versions that CI runs) and [SECURITY.md](SECURITY.md).
+- [Moving from libasynql](docs/libasynql.md): a worked before/after plugin, a call mapping and the behaviour differences,
+  checked against the source of libasynql 4.2.3 (plus 7 commits, `0cb1cb8`).
+- The recipes (retry loop, lost `COMMIT`, `findOrCreate` recovery, shutdown, a migration step that can run twice, a safe
+  search) are real files that PHPStan analyses and `DocsSnippetsTest` runs, and the pages must show them as they are.

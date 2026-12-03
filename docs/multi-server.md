@@ -108,12 +108,17 @@ hold is a plain object that is no longer stored. Its changes go nowhere.
 
 ## Schema changes and `migrate()`
 
-- Each step of `migrate()` runs in a transaction, and the step is recorded in `libdb_migrations` as its last statement.
-  If two servers start at the same moment and both see a step as not applied, both run it. The slower one fails when it
-  records the step (a unique violation) and rolls back. On SQLite that undoes the step. **On MySQL a DDL statement
-  (`ALTER TABLE`...) cannot be rolled back**, so the step may have run twice and its second run fails halfway.
-- So: let one server run the migrations first (start it before the others), or make each step safe to repeat
-  (`ADD COLUMN` only when the column is missing). More in [Schema](schema.md#migrations).
+- On MySQL `migrate()` runs under a named lock (`GET_LOCK`), by default with a 30 second wait: two servers that start at
+  the same moment do not both apply a step. The second one waits, then sees every step as applied. If the first one takes
+  longer than the wait, the second throws `MigrationLockException` and starts no step. Details, the option and what
+  happens when the connection drops: [Schema: Two servers at once](schema.md#two-servers-at-once).
+- On SQLite (one process in practice) every step starts with `BEGIN IMMEDIATE` and checks again whether it was applied.
+- Each step runs in a transaction, and the step is recorded in `libdb_migrations` as its last statement. **On MySQL a DDL
+  statement (`ALTER TABLE`...) cannot be rolled back**, so a step that fails after its DDL, or a server that stops
+  before the version is recorded, leaves the DDL behind and the step runs again. Write steps that can run twice
+  ([Schema: MySQL, DDL commits at once](schema.md#mysql-ddl-commits-at-once-so-a-step-can-half-apply)).
+- `lockTimeout: null` turns the lock off (needed behind a proxy that does not keep one connection per session). Then start
+  one server first, or rely on steps that can run twice.
 - `createTable()` uses `CREATE TABLE IF NOT EXISTS`, so starting two servers together is harmless.
 
 ## What the tests prove, and what they do not
@@ -146,8 +151,9 @@ code reacts correctly to what MySQL answers.
   [unique index and `#[Version]`](#two-servers-change-the-same-row) rely on: the database serialises them.
 - **Row locks that block.** `FOR UPDATE` is checked for what it reads, not for making the second server *wait* (one
   process cannot wait for itself).
-- **`migrate()` started on two servers at once** is not tested. The text above about it is derived from the code, and
-  the advice (start one server first) stands.
+- **`migrate()` on two servers at once** is tested with two `Database` instances (`MigrateLockTest`, `mysql` group): B
+  waits for a lock that A holds. Two real processes starting in the same second are not tested; MySQL's `GET_LOCK` is what
+  serialises them, and `GET_LOCK` is not something libdb implements.
 - The real-server job (`tests/server/run.sh`) starts **one** PocketMine process on the database, not two. There is no
   CI job with two server processes yet.
 

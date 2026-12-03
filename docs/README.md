@@ -26,10 +26,11 @@ Start here when you land in `docs/` from a search or a link. Most pages open wit
 | [Transactions](transactions.md) | plugin author | Threads, ordering, isolation, read-modify-write, retries |
 | [Errors](errors.md) | plugin author, operator | The exception hierarchy, which call throws what, where a bad config or connection shows up, error codes, failed flushes, shutdown time |
 | [Schema](schema.md) | plugin author | Table creation and the start-up check, adding columns, migrations, collation |
+| [Injection-safe queries](security.md) | plugin author | Bound values, identifiers, raw SQL, query files, `LIKE`, what is logged |
 | [SQLite and MySQL differences](dialects.md) | plugin author | String length, integer width, JSON, collation, `LIKE`, upsert, generated ids |
 | [Moving from libasynql](libasynql.md) | libasynql user | What carries over, a worked before/after plugin, call mapping, a checklist |
 | [Several servers](multi-server.md) | plugin author, operator | Cache staleness, `#[Version]`, `#[Counter]`, `findOrCreate` races |
-| [Operating on MySQL and SQLite](mysql.md) | operator | Idle timeouts, `max_allowed_packet`, lock waits, the grants the account needs, failover, SQLite backups |
+| [Operating on MySQL and SQLite](mysql.md) | operator | Idle timeouts, `max_allowed_packet`, lock waits, the grants the account needs, failover, MySQL backup and restore, SQLite backups |
 | [Observability](observability.md) | operator | Statistics, slow queries, error hook, debug log |
 | [Performance](performance.md) | operator, evaluator | Measured numbers, sizing the pool, batches, memory |
 | [Stability](stability.md) | evaluator, operator | What is public API, the data formats libdb writes, deprecation, **[upgrading libdb](stability.md#upgrading-libdb)** |

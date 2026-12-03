@@ -9,7 +9,7 @@ Every public class, method, property, constant, attribute and config key of libd
 - [How to use this page](#how-to-use-this-page)
 - [Config keys](#config-keys)
 - [Classes at a glance](#classes-at-a-glance) (one line each)
-- `kim\present\libdb`: [Async](#async), [Database](#database), [DatabaseClosedException](#databaseclosedexception), [DatabaseConfig](#databaseconfig), [DatabaseException](#databaseexception), [DatabaseStats](#databasestats), [DialectType](#dialecttype), [MysqlSsl](#mysqlssl), [QueryResult](#queryresult), [QueryRunner](#queryrunner), [SchemaMismatchException](#schemamismatchexception), [SqlException](#sqlexception), [Transaction](#transaction)
+- `kim\present\libdb`: [Async](#async), [Database](#database), [DatabaseClosedException](#databaseclosedexception), [DatabaseConfig](#databaseconfig), [DatabaseException](#databaseexception), [DatabaseStats](#databasestats), [DialectType](#dialecttype), [MigrationLockException](#migrationlockexception), [MysqlSsl](#mysqlssl), [QueryResult](#queryresult), [QueryRunner](#queryrunner), [SchemaMismatchException](#schemamismatchexception), [SqlException](#sqlexception), [Transaction](#transaction)
 - `kim\present\libdb\entity`: [Entity](#entity), [EntityFlushException](#entityflushexception), [EntityQuery](#entityquery), [EntityRepository](#entityrepository), [EntityRowMissingException](#entityrowmissingexception), [StaleEntityException](#staleentityexception)
 - `kim\present\libdb\entity\attribute`: [AutoIncrement](#autoincrement), [Blob](#blob), [CaseInsensitive](#caseinsensitive), [ColumnName](#columnname), [Counter](#counter), [Id](#id), [Index](#index), [Json](#json), [Long](#long), [TableName](#tablename), [Text](#text), [Transient](#transient), [Unique](#unique), [UniqueIndex](#uniqueindex), [Varchar](#varchar), [Version](#version)
 - `kim\present\libdb\expr`: [Expression](#expression), [Op](#op), [OrderBy](#orderby)
@@ -61,6 +61,7 @@ The `database:` section of a plugin config, read by `DatabaseConfig::fromArray()
 | [DatabaseException](#databaseexception) | The one type to catch for every failure that libdb reports from the database layer: a rejected query (`SqlException`), an entity that could not be written (`EntityFlushException`), a closed database (`DatabaseClosedException`) and so on. |
 | [DatabaseStats](#databasestats) | A snapshot of what a `Database` is doing, from `Database::getStats()`. |
 | [DialectType](#dialecttype) | The SQL dialects that libdb can talk to. |
+| [MigrationLockException](#migrationlockexception) | Thrown by `Database::migrate()` on MySQL when it cannot get the lock that keeps two servers from applying the same steps at once, or when it loses the lock (its connection dropped) between two steps. |
 | [MysqlSsl](#mysqlssl) | TLS settings of a MySQL connection (the `ssl` section of the config). |
 | [QueryResult](#queryresult) | The result of one statement of `Database::namedBatch()`, one per statement, in the order of the statements. |
 | [QueryRunner](#queryrunner) | Something that can run queries: the `Database` itself or a `Transaction` pinned to one connection. |
@@ -285,23 +286,37 @@ Throws:
 - `LogicException`: if this is called from the body of a transaction
 - `\Throwable`: whatever the body throws, after the rollback
 
-#### `migrate(string $name, array $steps): Generator`
+#### `migrate(string $name, array $steps, ?int $lockTimeout = Migrator::DEFAULT_LOCK_TIMEOUT): Generator`
 
 Applies the steps that were not applied yet, each in its own transaction, in ascending version order.
 Applied versions are remembered in the `libdb_migrations` table, per name.
-Note that MySQL commits implicitly after DDL statements, so a failing step may leave its DDL applied.
+
+**Two servers at once.** On MySQL the whole run happens under a named lock (`GET_LOCK('libdb_migrate_<schema>_<name>')`,
+released with `RELEASE_LOCK`) on one connection. A second server that calls `migrate()` with the same name waits
+for the first, then finds every step applied and does nothing. If the lock is not free within `$lockTimeout`
+seconds it throws `MigrationLockException`. The waiting connection counts as one of the `worker-limit`
+connections for that time. Keep `$lockTimeout` below the `read-timeout` of the MySQL config (60 s by default), or
+the client gives up first. Pass null to run without the lock. On SQLite there is no lock option: a step starts
+with `BEGIN IMMEDIATE`, which takes the write lock of the file and waits for it up to the busy timeout (5 s), and
+the step is skipped when the other process applied it meanwhile.
+
+Note that MySQL commits implicitly after DDL statements, so a failing step may leave its DDL applied and a rerun
+starts that step again: write steps so that running them twice does no harm (`IF NOT EXISTS`,
+`addMissingColumns()`, an `INSERT IGNORE`). See docs/schema.md.
 
 Parameters:
 
 - `string $name`: identifies the owner of the steps, e.g. the plugin name
 - `array<int, Closure(Transaction) : Generator<mixed, mixed, mixed, mixed>> $steps`: version (1 or more) => step
+- `int|null $lockTimeout`: MySQL only: seconds to wait for the lock (0 does not wait), null for no lock
 
 Returns `Generator<mixed, mixed, mixed, int>`: the highest applied version
 
 Throws:
 
 - `SqlException`: when a step or the bookkeeping fails
-- `InvalidArgumentException`: if the name is empty or longer than 64 characters, or a version is lower than 1
+- `MigrationLockException`: on MySQL, when the lock is held by another server for longer than $lockTimeout, or is lost while the steps run (the connection dropped)
+- `InvalidArgumentException`: if the name is empty or longer than 64 characters, a version is lower than 1, or $lockTimeout is negative
 - `DatabaseClosedException`: if the database is closed
 
 #### `entities(string $entityClass): EntityRepository`
@@ -621,6 +636,19 @@ Cases: `SQLITE`, `MYSQL`
 
 - `readonly string $name`
 - `readonly string $value`
+
+### MigrationLockException
+
+`final class kim\present\libdb\MigrationLockException extends kim\present\libdb\DatabaseException`
+
+Thrown by `Database::migrate()` on MySQL when it cannot get the lock that keeps two servers from applying the
+same steps at once, or when it loses the lock (its connection dropped) between two steps. No step was started after
+that point; the steps that were applied before stay applied and are remembered, so calling `migrate()` again continues.
+The error is not transient on its own: another server holds the lock for as long as its migration runs.
+
+#### `getLockName(): string`
+
+Returns the name of the MySQL lock (`GET_LOCK`) that migrate() waited for or lost.
 
 ### MysqlSsl
 

@@ -46,8 +46,8 @@ $repo->persist($new); // INSERTs that wait for the same tick flush share one mul
 
 **New to libdb?** Go to [Getting started](docs/getting-started.md): one page that builds a complete plugin, file by file, and
 runs it. **Recommended setup:** [axolotl-pm/PocketMine-MP][axolotl-url] 5.51 or newer with the PocketMine **PHP 8.4**
-binary, the combination that CI runs on a real server. Stock `pocketmine/pocketmine-mp` is untested, see
-[Compatibility](docs/compatibility.md). The [glossary](docs/glossary.md) explains the other words.
+binary, the combination that CI runs on a real server. libdb is developed and tested on axolotl-pm 5.51+, Composer allows any PocketMine-MP 5, and stock
+`pocketmine/pocketmine-mp` is not tested, see [Compatibility](docs/compatibility.md). The [glossary](docs/glossary.md) explains the other words.
 
 -----
 
@@ -71,9 +71,9 @@ back as [await-generator][await-generator-url] generators, so the server thread 
 | Requirement | Version |
 |-------------|---------|
 | PHP | **8.4 or newer**, with `sqlite3` and/or `mysqli` for the database you use |
-| Server | [axolotl-pm/PocketMine-MP][axolotl-url] 5.51 or newer, with `pmmpthread` (CI runs a real 5.51.3 server). `composer.json` itself only requires `pocketmine/pocketmine-mp ^5.0`; 5.51 is the version that development and tests use, not an enforced minimum. Stock `pocketmine/pocketmine-mp` 5.x is **not tested** and may ship a PHP older than 8.4: see [Compatibility](docs/compatibility.md) |
+| Server | Developed and tested on [axolotl-pm/PocketMine-MP][axolotl-url] **5.51 or newer**, with `pmmpthread` (CI runs a real 5.51.3 server). Composer allows **any PocketMine-MP 5** (`composer.json` requires `pocketmine/pocketmine-mp ^5.0`; 5.51 is the version of development and tests, not an enforced minimum). **Stock `pocketmine/pocketmine-mp` is not tested** and may ship a PHP older than 8.4: see [Compatibility](docs/compatibility.md) |
 | Library | [`sof3/await-generator`](https://packagist.org/packages/sof3/await-generator) 3.6.1 or newer (Composer installs it) |
-| Database | SQLite 3.24 or newer (libdb keeps its statements below the 999-parameter limit of SQLite before 3.32), or MySQL 8.0 or newer (CI runs 8.0, 8.4 and 9.7). MariaDB is expected to work but is not in CI. See [Compatibility](docs/compatibility.md) |
+| Database | SQLite 3.24 or newer (libdb keeps its statements below the 999-parameter limit of SQLite before 3.32), or MySQL 8.0 or newer (CI runs 8.0, 8.4 and 9.7). MariaDB 10.11 and 11.4 run the same `mysql` tests in CI. See [Compatibility](docs/compatibility.md) |
 
 > [!IMPORTANT]
 > libdb needs PHP 8.4, so **your server must run PHP 8.4**. Run the PHP that **starts your server** with `-v`. If it is
@@ -105,8 +105,8 @@ libdb is a [*virion*](docs/glossary.md#virion): a library that is packed into yo
 plugin, [shade](docs/glossary.md#shading) the libraries into a namespace of your own, which
 [Publishing your plugin](docs/getting-started.md#publishing-your-plugin-optional) explains, or build it from
 [presentkim-pm/plugin-template][plugin-template-url], whose release workflow does it for you. Do not shade `pocketmine\*`,
-`pmmp\thread\*` or the PHP extensions. (If your development computer has PHP below 8.4 and the server has 8.4, add
-`--ignore-platform-req=php` to `composer`, see [Step 0](docs/getting-started.md#step-0-require-libdb-before-and-after-the-first-release).)
+`pmmp\thread\*` or the PHP extensions. (If your development computer does not have the PocketMine PHP 8.4, add
+`--ignore-platform-req=php --ignore-platform-req='ext-*'` to `composer install`, see [Step 0](docs/getting-started.md#step-0-require-libdb-before-and-after-the-first-release).)
 
 -----
 
@@ -143,6 +143,7 @@ and in which order to read them.
 | [Guarantees at a glance](docs/guarantees.md) | Every guarantee (threads, ordering, transactions, shutdown, several servers) in one table, with the test that proves it |
 | [Entities](docs/entities.md) | Attributes, types, lifecycle, **when SQL is sent**, **guarantees**, finders, one-to-many rows, performance tips |
 | [Queries](docs/queries.md) | Table classes, the typed DSL, raw SQL with list parameters, query files |
+| [Injection-safe queries](docs/security.md) | Bound values, identifiers, raw SQL, query files, `LIKE`, what is logged |
 | [Transactions](docs/transactions.md) | Threads, ordering, isolation, read-modify-write, retries |
 | [Several servers](docs/multi-server.md) | Cache staleness, `#[Version]`, `#[Counter]`, `findOrCreate` races |
 | [Errors](docs/errors.md) | The exception hierarchy, which call throws what, one table of error codes, failed flushes, outcome-unknown recipe, shutdown time |
@@ -150,7 +151,7 @@ and in which order to read them.
 | [SQLite and MySQL differences](docs/dialects.md) | String length, integer width, JSON, collation, `LIKE`, upsert, generated ids, DDL in transactions, `IN` limits |
 | [Moving from libasynql](docs/libasynql.md) | What carries over, a worked before/after plugin, call mapping, behaviour differences, checklist |
 | [Observability](docs/observability.md) | Statistics, slow queries, error hook, debug log |
-| [Operating on MySQL and SQLite](docs/mysql.md) | Idle timeouts, `max_allowed_packet`, lock waits, the grants the account needs, failover and proxies, SQLite durability and backups |
+| [Operating on MySQL and SQLite](docs/mysql.md) | Idle timeouts, `max_allowed_packet`, lock waits, the grants the account needs, failover and proxies, MySQL backup and restore, SQLite durability and backups |
 | [Performance](docs/performance.md) | Measured numbers, sizing the pool, batches, memory |
 | [API reference](docs/reference.md) | Every public class, method and attribute with its `@throws`, generated from the docblocks |
 | [Stability](docs/stability.md) | What is public API, the data formats libdb writes, deprecation |

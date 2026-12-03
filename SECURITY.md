@@ -38,3 +38,7 @@ A vulnerability is a way to make libdb run SQL that the plugin did not write (fo
 parameter or a value that is not bound as a parameter), to read or change another plugin's data through libdb, or to leak
 the database password (for example in an exception message or a log). Data-loss bugs without an attacker are fixed the
 same way and flagged in the Changelog, see [Stability](docs/stability.md#security-reports-and-data-loss-fixes).
+
+How to write queries that cannot be injected (and the few things libdb cannot check for you, such as SQL that you build by
+concatenation) is in [Injection-safe queries](docs/security.md). A report about such a case in a plugin is not a libdb
+vulnerability; one about libdb sending text as SQL that your code passed as a value is.

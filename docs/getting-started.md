@@ -7,7 +7,8 @@ query.
 
 **Recommended setup for beginners:** [axolotl-pm/PocketMine-MP](https://github.com/axolotl-pm/PocketMine-MP) 5.51 or
 newer, started with the PocketMine **PHP 8.4** binary (see [Getting PHP 8.4](#getting-php-84)). That is the combination
-that libdb's CI runs on a real server. **If you run stock `pmmp/PocketMine-MP`:** the plugin of this page has no
+that libdb's CI runs on a real server: libdb is developed and tested on axolotl-pm 5.51+, Composer allows any PocketMine-MP 5, and
+stock PocketMine is not tested. **If you run stock `pmmp/PocketMine-MP`:** the plugin of this page has no
 axolotl-specific code and Composer accepts it (libdb requires `pocketmine/pocketmine-mp ^5.0`), so it can work **if** the
 PHP that starts the server is 8.4 or newer. Check with `-v`; on an older PHP libdb refuses to load. Nobody tests libdb
 on stock PocketMine, so try it on a copy of your server first and read [Compatibility](compatibility.md).
@@ -35,8 +36,11 @@ If you only want to see CoinsHomes run, do these eight steps. Each step says whe
 2. **Create the plugin folder `CoinsHomes/`** and put in it the files of [section 1](#1-the-files),
    [section 2](#2-the-entities) and [section 3](#3-mainphp-the-whole-file) (`plugin.yml`, `resources/config.yml` and the
    three PHP files in `src/coinshomes/`), and the `composer.json` of [Step 0](#step-0-require-libdb-before-and-after-the-first-release).
-3. **Install the libraries:** in the folder `CoinsHomes/` run `composer install --no-dev`. If it says that libdb
-   `requires php ^8.4`, your *development* PHP is older than the server's: add `--ignore-platform-req=php`.
+3. **Install the libraries:** in the folder `CoinsHomes/` run
+   `composer install --no-dev --ignore-platform-req=php --ignore-platform-req='ext-*'`. The two flags tell Composer not to
+   check the PHP of *your computer* (its version, and extensions such as `pmmpthread` or `bcmath` that only the server's
+   PocketMine PHP has); the server's PHP is what runs the plugin. On a computer that already has the PocketMine PHP 8.4,
+   plain `composer install --no-dev` works too.
 4. **Save `build.php`** from [Step 1](#step-1-build-the-phar) next to the folder `CoinsHomes/` (not inside it).
 5. **Build the phar:** `php -d phar.readonly=0 build.php CoinsHomes CoinsHomes.phar`. It prints a line ending in
    `included: yes`.

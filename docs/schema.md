@@ -208,23 +208,93 @@ Rules:
 - Versions are integers from 1 up. **Gaps are allowed** (`1, 2, 10`). A version below 1 throws `InvalidArgumentException`.
   Steps run in ascending order whatever the order of the array.
 - A step is recorded as applied in the same transaction, as its last statement. If the step throws, its transaction rolls
-  back, the version is not recorded, **the later steps do not run**, and the exception reaches you. The next start tries it
+  back (on MySQL not its DDL, see below), the version is not recorded, **the later steps do not run**, and the exception reaches you. The next start tries it
   again.
 - `migrate()` returns the highest applied version (0 when there is none). If the database holds a version **higher** than
   your highest step (a downgrade), nothing happens and that higher number is returned. libdb does not undo anything.
 - Never change or renumber a step that has been released. Add a new one.
 - Use `$tx`, never `$db`, inside a step. Give the step a long enough `read-timeout` on MySQL.
 
-> [!NOTE]
-> MySQL commits implicitly after every DDL statement (`CREATE`, `ALTER`, ...), so a step that fails after its DDL keeps
-> that DDL, and the step runs again at the next start. Keep one DDL change per step on MySQL, and make steps safe to
-> repeat when you can.
+### MySQL: DDL commits at once, so a step can half-apply
+
+> [!WARNING]
+> MySQL commits implicitly after every DDL statement (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, ...). A step is a transaction
+> on SQLite and the DDL rolls back with it. On MySQL it does not: **the DDL of a step that fails later stays, and the
+> version is not recorded**, so the step runs again at the next start. The same happens when the server stops or the
+> connection drops between the DDL and the `INSERT` that records the version. A plain `ALTER TABLE ... ADD COLUMN` then
+> fails the second time with "duplicate column name", at every start, until you fix it by hand.
+
+How to write steps that survive that:
+
+1. **One DDL statement per step**, and nothing after it that can fail. MySQL 8 applies a single DDL statement completely or
+   not at all.
+2. **Make the step safe to run twice.** `CREATE TABLE IF NOT EXISTS` and `DROP TABLE IF EXISTS` already are. For
+   `ADD COLUMN` and `CREATE INDEX` look first (MySQL has no `IF NOT EXISTS` for them; MariaDB does). This step reads the
+   column list in the same transaction, so on a second run it does nothing; it is a real file that the tests run twice on
+   SQLite and, in the `mysql` group, on MySQL:
+
+```php
+/**
+ * A step that adds a column only when it is missing. On MySQL `ALTER TABLE` commits at once, so a step that
+ * crashed after it (or lost the connection before its version was recorded) runs again at the next start.
+ *
+ * @return Generator<mixed, mixed, mixed, void>
+ */
+public static function addWorldColumn(Transaction $tx) : Generator{
+    $found = yield from $tx->raw([
+        "sqlite" => "SELECT 1 FROM pragma_table_info('homes') WHERE name = 'world'",
+        "mysql" => "SELECT 1 FROM information_schema.COLUMNS "
+            . "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'homes' AND COLUMN_NAME = 'world'"
+    ])->fetchAll();
+    if($found === []){
+        yield from $tx->raw("ALTER TABLE homes ADD COLUMN world VARCHAR(64) NOT NULL DEFAULT 'world'")->run();
+    }
+}
+```
+
+3. **Data steps** (`UPDATE`, `INSERT`) are transactional on both databases and roll back whole. Make them repeatable anyway
+   when it is cheap: `INSERT IGNORE` (MySQL) or `INSERT OR IGNORE` (SQLite) or `upsert()`, and an `UPDATE` with a `WHERE`
+   that no longer matches after the first run.
+4. A step that must drop or rename something: check `information_schema` (MySQL) or `pragma_table_info` (SQLite) the same way.
+5. To recover by hand after a half-applied step: look at the table, finish or undo the change, and start again. Do not insert
+   rows into `libdb_migrations` unless you have checked that the step is complete.
+
+### Two servers at once
+
+On **MySQL** `migrate()` takes a named lock for the whole run, on one connection:
+`GET_LOCK('libdb_migrate_<schema>_<name>', 30)` first, `RELEASE_LOCK` at the end (the name is shortened to a hash when
+schema and migration name together are longer than the 64 characters that MySQL allows for a lock name; two servers
+compute the same name). A second server that calls `migrate()` with the same name waits there. When it gets the lock it
+reads the applied versions, finds them all applied and does nothing.
+
+- The wait is 30 seconds by default: `$db->migrate($name, $steps, lockTimeout: 120)` changes it, `0` does not wait, and
+  `null` runs without the lock. Keep it below `read-timeout` (60 s by default), or the client gives up first.
+- If the lock is not free in time, `migrate()` throws `MigrationLockException` (a `DatabaseException`) with a message that
+  says another server is migrating, and no step has run. A plugin should let that stop its start-up: the other server
+  finishes, and the next start finds the work done.
+- The connection that waits for the lock is one of your `worker-limit` connections for as long as it waits, and it runs
+  every step too, so a pool of one cannot dead-lock on it.
+- libdb checks before each step that the connection still holds the lock (`IS_USED_LOCK(...) = CONNECTION_ID()`). If the
+  connection dropped meanwhile, the lock is gone with it: `migrate()` stops with `MigrationLockException` ("was lost")
+  and the steps that were done stay done.
+- Different names do not block each other: two plugins that use one schema migrate at the same time.
+- Locks are a feature of the server, so they need no privilege and no table. A proxy that hands each statement to another
+  backend connection (a pooling mode of some proxies) breaks session locks, and so it breaks this; then pass
+  `lockTimeout: null` and start one server first.
+
+On **SQLite** there is no lock option. Every step starts with `BEGIN IMMEDIATE`, which takes the write lock of the file and
+waits for it up to the busy timeout (5 seconds); inside that transaction libdb looks again whether the step was applied
+meanwhile, and skips it if so. Two processes on one SQLite file are an unusual setup; they cannot apply a step twice, but
+the one that waits longer than 5 seconds fails with a "database is locked" error (`isTransient()`).
+
+The lock is tested: `MigrateLockTest` checks the SQL it sends (the lock around the steps on one connection, the timeout, the
+name, a lost lock) with a scripted driver and, in the `mysql` group, with two real `Database` instances on one schema, where
+B waits for a lock that A holds, fails with `MigrationLockException` after its timeout, and succeeds after A lets go.
+Two real PocketMine processes are not tested ([Several servers](multi-server.md#what-the-tests-prove-and-what-they-do-not)).
 
 **Fresh installs.** `migrate()` runs every step on a database that has none of them recorded, including a brand-new one.
 A pattern that works for both: let step 1 create the original table (`CREATE TABLE IF NOT EXISTS`), let later steps alter
 it, run `migrate()` **before** `createTable()`, and let `createTable()` verify that the final layout matches your class.
-
-**Several servers.** Two servers that start together may both run a step. See [Several servers](multi-server.md#schema-changes-and-migrate).
 
 ## Text and collation
 
