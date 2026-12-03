@@ -72,7 +72,7 @@ fails with a unique violation. So:
 
 1. Make sure a unique index covers the criteria. An `#[Id]` already does. For a pair like `(owner, name)` use
    `#[UniqueIndex("group")]` on both properties.
-2. Do not wait for the end-of-tick flush to find out. `yield from $repo->save($entity)` and handle the violation:
+2. Do not wait for the tick flush to find out. `yield from $repo->save($entity)` and handle the violation:
 
 ```php
 /**
@@ -101,9 +101,9 @@ public static function load(EntityRepository $repo, string $uuid) : Generator{
 ```
 
 This is a real function that the tests run (`PlayerRow` is an entity with `#[Id] string $uuid`). `save()` sends the INSERT now, so the
-race is seen here and not at the end of the tick.
+race is seen here and not in the tick flush.
 
-If you skip step 2, a violation in the end-of-tick flush is only logged and given to `onError()`, and the entity you
+If you skip step 2, a violation in the tick flush is only logged and given to `onError()`, and the entity you
 hold is a plain object that is no longer stored. Its changes go nowhere.
 
 ## Schema changes and `migrate()`
@@ -140,7 +140,7 @@ code reacts correctly to what MySQL answers.
 **What this does not prove:**
 
 - **Two connections in one PHP process are not two PocketMine processes.** There are no two server threads, two ticks or two
-  end-of-tick flushes that really run at the same time. The tests run the two instances one step after the other in a
+  tick flushes that really run at the same time. The tests run the two instances one step after the other in a
   fixed order (A flushes, then B flushes), so they show the outcome of every ordering that they list, not that
   no other interleaving is possible. Where two statements truly overlap, MySQL decides, and that is the part the
   [unique index and `#[Version]`](#two-servers-change-the-same-row) rely on: the database serialises them.

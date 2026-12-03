@@ -395,7 +395,7 @@ final class EntityHomes{
   example in a `$db->migrate()` step: `INSERT INTO player_homes (owner, name, world, x, y, z) SELECT owner, name, world, x, y, z FROM homes`.
   libdb will not use a table that does not have the columns of the class ([Schema](schema.md)).
 - `set()` ends with `save()`, which is what makes it behave like the callback of `executeChange()`: it returns after the row is
-  written. Without it, the write goes out at the end of the tick.
+  written. Without it, the write goes out with the tick flush (the start of the next tick).
 
 ## Moving a live server: rollback and big tables
 
@@ -459,6 +459,33 @@ moved so far. Check the result before release B with `SELECT COUNT(*)` on both t
 | MySQL pool | `worker-limit` | `worker-limit` (1 to 16) connections; ordering between queries you start together is not defined |
 | Collation of new text columns | whatever your `CREATE TABLE` says (on MySQL the server default, which is case-insensitive) | tables that libdb creates are case-sensitive (`utf8mb4_bin`) |
 | Cache | none | entities: loaded rows are kept while you reference them and are the same object every time |
+
+## libdb compared with libasynql
+
+A factual comparison, not a benchmark. **There is no benchmark of libdb against libasynql**: a fair one needs both
+libraries on the same server job, schema and pool size, and CI has none (see
+[Known limitations](guarantees.md#known-limitations)). The libdb column is checked against the source and the tests. The
+libasynql column is what is well known about libasynql 4.x; a cell marked **(unsure)** was not checked against its source
+for this page, so look at the version you depend on.
+
+| Topic | libasynql | libdb |
+|-------|-----------|-------|
+| Threads | worker threads; SQLite on one, MySQL up to `worker-limit` (default 1, unsure) | worker threads (`pmmpthread`): SQLite one connection, MySQL `worker-limit` 1 to 16, default 2 ([Configuration](configuration.md)) |
+| Query files | `-- #{` groups, `:variables`, `-- #&` statements | the same format, read by `loadQueries()`; `named()` and `namedBatch()` |
+| DSL / builders | none: you write SQL | typed table objects and a query DSL, and raw SQL |
+| Entities | none | entity classes with tracked changes, identity map, `#[Version]`, `#[Counter]` ([Entities](entities.md)) |
+| Transactions | no transaction API across calls (unsure) | `$db->transaction()` on one connection, rollback on exception ([Transactions](transactions.md)) |
+| Retries and outcome unknown | the error goes to your callback; no classification or retry (unsure) | `isTransient()`, `isOutcomeUnknown()`, `isUniqueViolation()`; entity flushes retry with a back-off, a transaction body is never re-run ([Errors](errors.md)) |
+| Batching | one statement per call; several statements of an init query | `namedBatch()`, `batchInsert()` and the tick flush: one batch and one transaction per flush |
+| Style | callbacks | await-generator generators, or `async()->then()` |
+| Several servers | not addressed (unsure) | `#[Version]`, `#[Counter]`, `fresh: true`, a guide ([Several servers](multi-server.md)); no test with two real processes |
+| Observability | query logging (`setLoggingQueries`) | `getStats()`, `onSlowQuery()`, `onError()`, `debug-log` ([Observability](observability.md)) |
+| Packaging | a virion on Poggit | a Composer package packed (and shaded) into your phar; no Poggit ([Getting started](getting-started.md)) |
+| Platform | stock PocketMine-MP | built and tested on axolotl-pm 5.51+, PHP 8.4+; stock PocketMine untested ([Compatibility](compatibility.md)) |
+
+What costs more or less, qualitatively: libdb adds a thread hand-over per awaited query that callbacks have too, an
+identity map (memory only while you hold the objects), and a flush task per tick when entities change. It saves round trips
+by batching entity writes. Whether that is faster for your plugin is a measurement you have to make.
 
 ## What does not carry over
 

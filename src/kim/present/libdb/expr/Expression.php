@@ -179,7 +179,8 @@ abstract class Expression{
 
     /**
      * Returns `this IN (values...)`. An empty list is always false. Every value is a bound parameter, and the
-     * database limits the parameters of one statement (32766 on SQLite, 65535 on MySQL): split a longer list yourself.
+     * database limits the parameters of one statement (65535 on MySQL, 32766 on SQLite 3.32 and newer, 999 on older
+     * SQLite): libdb does not split a longer list for you, split it yourself.
      *
      * @template V of T
      * @param list<V> $values

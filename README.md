@@ -22,6 +22,9 @@
   </p>
 </div>
 
+A *tick* is one 50 ms step of the server. libdb does not send an UPDATE the moment you change a property: it collects the
+changes and sends them in one batch at the start of the next tick, the *tick flush* ([glossary](docs/glossary.md#tick-flush)).
+
 ```php
 #[TableName("users")]
 final class User extends Entity{
@@ -34,18 +37,17 @@ final class User extends Entity{
 
 $repo = $db->entities(User::class);
 $user = yield from $repo->findById(1);
-$user->coins += 10; // that is all: libdb sends the UPDATE for you, with the other changes of the same tick
+$user->coins += 10; // that is all: the next tick flush sends the UPDATE, together with the other changes
 
 $new = new User();
 $new->name = "Steve";
-$repo->persist($new); // INSERTs of the same tick share one multi-row statement
+$repo->persist($new); // INSERTs that wait for the same tick flush share one multi-row statement
 ```
 
 **New to libdb?** Go to [Getting started](docs/getting-started.md): one page that builds a complete plugin, file by file, and
 runs it. **Recommended setup:** [axolotl-pm/PocketMine-MP][axolotl-url] 5.51 or newer with the PocketMine **PHP 8.4**
 binary, the combination that CI runs on a real server. Stock `pocketmine/pocketmine-mp` is untested, see
-[Compatibility](docs/compatibility.md). A *tick* is one 50 ms step of the server, see the [glossary](docs/glossary.md#tick)
-for this and the other words.
+[Compatibility](docs/compatibility.md). The [glossary](docs/glossary.md) explains the other words.
 
 -----
 
@@ -55,8 +57,7 @@ An async SQL library for plugins that replaces [poggit/libasynql][libasynql-url]
 back as [await-generator][await-generator-url] generators, so the server thread is never blocked.
 
 - **Write the class, nothing else** : typed public properties and a few attributes. libdb creates the table, loads rows as
-  objects and tracks your changes. The changes of one [tick](docs/glossary.md#tick) are [flushed](docs/glossary.md#flush)
-  (sent) in one batch, and a loaded row stays in memory only while your code holds it
+  objects and tracks your changes. The changes that wait for the [tick flush](docs/glossary.md#tick-flush) are sent in one batch, and a loaded row stays in memory only while your code holds it
 - **Typed query DSL and raw SQL** : joins, aggregates and upserts with typed columns, or plain SQL with `?` and `:name`
   parameters when you want full control
 - **SQLite and MySQL** : the same code runs on both. A MySQL pool is configurable, SQLite uses one connection
@@ -70,9 +71,9 @@ back as [await-generator][await-generator-url] generators, so the server thread 
 | Requirement | Version |
 |-------------|---------|
 | PHP | **8.4 or newer**, with `sqlite3` and/or `mysqli` for the database you use |
-| Server | [axolotl-pm/PocketMine-MP][axolotl-url] 5.51 or newer, with `pmmpthread` (CI runs a real 5.51.3 server). Stock `pocketmine/pocketmine-mp` 5.x is **not tested** and may ship a PHP older than 8.4: see [Compatibility](docs/compatibility.md) |
+| Server | [axolotl-pm/PocketMine-MP][axolotl-url] 5.51 or newer, with `pmmpthread` (CI runs a real 5.51.3 server). `composer.json` itself only requires `pocketmine/pocketmine-mp ^5.0`; 5.51 is the version that development and tests use, not an enforced minimum. Stock `pocketmine/pocketmine-mp` 5.x is **not tested** and may ship a PHP older than 8.4: see [Compatibility](docs/compatibility.md) |
 | Library | [`sof3/await-generator`](https://packagist.org/packages/sof3/await-generator) 3.6.1 or newer (Composer installs it) |
-| Database | SQLite 3.24 or newer, or MySQL 8.0 or newer (CI runs 8.0, 8.4 and 9.7). MariaDB is expected to work but is not in CI. See [Compatibility](docs/compatibility.md) |
+| Database | SQLite 3.24 or newer (libdb keeps its statements below the 999-parameter limit of SQLite before 3.32), or MySQL 8.0 or newer (CI runs 8.0, 8.4 and 9.7). MariaDB is expected to work but is not in CI. See [Compatibility](docs/compatibility.md) |
 
 > [!IMPORTANT]
 > libdb needs PHP 8.4, so **your server must run PHP 8.4**. Run the PHP that **starts your server** with `-v`. If it is
@@ -88,7 +89,7 @@ until `0.1.0` is tagged. Until then:
 composer require presentkim/libdb:dev-main
 ```
 
-The package is on [Packagist][packagist-url], and Composer accepts an explicit `dev-main` for a direct requirement. If
+The package is on [Packagist][packagist-url] (listed as `dev-main`, no version is tagged yet), and Composer accepts an explicit `dev-main` for a direct requirement. If
 it still complains about stability, add `"minimum-stability": "dev"` and `"prefer-stable": true` to your `composer.json`.
 
 **After `0.1.0` is tagged**, depend on the tag, not on the branch: replace `dev-main` with `~0.1.0` (patch releases only,
@@ -114,11 +115,12 @@ plugin, [shade](docs/glossary.md#shading) the libraries into a namespace of your
 The snippet at the top is the idea: a class is a table, and changing a property is the update. A plugin around it is not
 short enough for a README, and a half-plugin would not build, so the complete one is [Getting started](docs/getting-started.md):
 "CoinsHomes" gives a player coins for every block they break and keeps homes, with **every file shown whole**. You need
-three commands (after you have saved the files):
+three commands (after you have saved the files; `build.php` is the short script of
+[Step 1](docs/getting-started.md#step-1-build-the-phar), which you save next to the plugin folder):
 
 ```sh
 composer install --no-dev                                       # in the plugin folder: downloads libdb
-php -d phar.readonly=0 build.php CoinsHomes CoinsHomes.phar     # packs the plugin into one file
+php -d phar.readonly=0 build.php CoinsHomes CoinsHomes.phar     # build.php: from Step 1 of Getting started; packs the plugin into one file
 cp CoinsHomes.phar /path/to/server/plugins/                     # then start the server
 ```
 

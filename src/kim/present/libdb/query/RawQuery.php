@@ -40,7 +40,7 @@ use kim\present\libdb\QueryRunner;
  * A list as the value of a parameter expands to a parenthesized list of placeholders, so write `WHERE id IN :ids`
  * (without parentheses) and pass `["ids" => [1, 2, 3]]`: it is sent as `WHERE id IN (?, ?, ?)`. An empty list becomes
  * `(NULL)`, so `IN :ids` matches nothing, and `NOT IN :ids` matches nothing either (NOT IN NULL is never true): check
- * for an empty list first when that matters. SQLite allows 32766 values in one statement, MySQL 65535 placeholders.
+ * for an empty list first when that matters. A statement takes at most 65535 placeholders on MySQL, 32766 on SQLite 3.32 and newer and 999 on older SQLite; libdb does not split a longer list.
  */
 final class RawQuery{
     private readonly string $sql;

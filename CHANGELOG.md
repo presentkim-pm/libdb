@@ -26,7 +26,8 @@ Entities
   `isPersisted()`, `column()` and `where()` (an `EntityQuery` with any condition of the query DSL, order, limit and
   offset).
 - Changes are tracked: assigning a property or appending to an array property marks the entity as changed. All changes
-  and new rows of a server tick are sent in one batch (changed columns only, one multi-row `INSERT` for rows of the
+  and new rows that wait when the tick flush runs (a task that PocketMine runs at the start of the next server tick, see
+  [the glossary](docs/glossary.md#tick-flush)) are sent in one batch (changed columns only, one multi-row `INSERT` for rows of the
   same shape, generated ids filled in). A rejected row does not block the rest of the batch.
 - Write methods register their effect when you call them, even if you do not `yield from` the result. The generator
   only waits for the answer. `waitAll()` and `close()` flush first, and a transaction flushes its entities before
@@ -60,7 +61,8 @@ Queries and schema
 - Raw SQL with `?` and `:name` parameters, a list as the value of a parameter (`IN :ids`), and per-dialect SQL maps.
   `execute()` returns the affected rows, `insertId()` the generated id, `fetchValue()` the first value.
 - libasynql-style query files: `Database::loadQueries()`, `named()` and `namedBatch()` read `-- #{` groups, `-- #&`
-  separators and typed `:variables` (`string`, `int`, `float`, `bool`, `list:` and `?` prefixes).
+  separators and typed `:variables` (`string`, `int`, `float`, `bool`, `list:` and `?` prefixes). `namedBatch()`
+  returns one public `QueryResult` per statement (empty in generic mode, see its docblock).
 - `createMissing()` creates tables and indexes and compares the column names of tables that exist
   (`SchemaMismatchException`). `SchemaInspector::addMissingColumns()` adds new nullable or defaulted columns.
   `migrate()` runs numbered migration steps once.
@@ -144,7 +146,7 @@ Running and operating
   (CI prints the benchmark tables on PHP 8.4 and on MySQL).
 - A real-server test: the CI job "Real server (PocketMine)" (`tests/server/run.sh`) starts an Axolotl-PM server with
   `pmmpthread` and a test plugin that runs libdb on its worker threads (SQLite, and MySQL on three workers), the
-  end-of-tick entity flush, a transaction, `async()`, `named()` queries and 1000 changed entities, built as a quick
+  tick flush of entities, a transaction, `async()`, `named()` queries and 1000 changed entities, built as a quick
   phar, as a php-scoper shaded phar and from the plugin of the getting-started page. Its numbers are in
   [Performance](docs/performance.md#on-a-real-server-threaded).
 - Worker threads find libdb when the plugin ships it in `vendor/`: `Database::create()` looks for the Composer
@@ -152,6 +154,10 @@ Running and operating
   `Class "...\thread\JobCodec" not found` in a plugin phar with `vendor/` (quick phar and php-scoper build alike).
 
 Behaviour worth knowing
+- The statements that libdb builds itself (multi-row `INSERT`, grouped entity `UPDATE`, the lookup of rows whose
+  `UPDATE` matched nothing) stay below the parameter limit of the database: 65535 on MySQL, 32766 on SQLite 3.32 and newer and 999 on
+  SQLite 3.24 to 3.31, which libdb reads from `SQLite3::version()`. At most 30000 parameters per statement and 500 rows
+  for an `INSERT`. Lists that you pass to `inList()` or `IN :ids` are not split.
 - A failed flush does not lose work silently. After a temporary failure (lock timeout, deadlock, lost connection) new
   entities are queued again and changes are kept. The next try comes after 20 ticks, then 40, 80 and 100 ticks at most
   (5 seconds); a new change brings the next try forward, but never closer than one second to the failure. The batch is
@@ -190,8 +196,9 @@ Behaviour worth knowing
   outcome is unknown.
 - A generated index name (`idx_<table>_<columns>`, `uq_...`) longer than 64 characters, the limit of MySQL, is cut to its
   first 55 characters plus `_` and 8 hex digits of its SHA-1 (see [errors](docs/errors.md#error-codes-at-a-glance)).
-- `DatabaseConfig::sqlite()` has no `$workers` argument: SQLite always uses one connection. SQLite connections use WAL
-  with `synchronous = NORMAL`, `temp_store = MEMORY` and a 16 MB page cache.
+- `DatabaseConfig::sqlite()` has no `$workers` argument: SQLite always uses one connection. SQLite connections use
+  `temp_store = MEMORY` and a 16 MB page cache; a database **file** also uses WAL with `synchronous = NORMAL` (a
+  `:memory:` database has no WAL).
 - A queue limit never rejects `COMMIT`, `ROLLBACK` or other queries of a transaction. On MySQL, a deadlock (1213) or a
   lost connection inside `transaction()` poisons the transaction: later statements and `COMMIT` fail instead of running
   in autocommit.

@@ -189,7 +189,7 @@ Notes:
 
 - A relative SQLite path given to `DatabaseConfig::sqlite()` is **not** resolved against the plugin data folder. Only
   the YAML section is. Pass `$this->getDataFolder() . "data.sqlite"`.
-- `Database::createDirect($config)` runs every query synchronously on the calling thread and has no end-of-tick flush.
+- `Database::createDirect($config)` runs every query synchronously on the calling thread and has no tick flush.
   It is meant for tests and tools. `DatabaseConfig::sqlite(":memory:")` gives a throw-away database. See
   [Entities](entities.md#testing-your-plugin).
 - Constants: `DatabaseConfig::MAX_WORKERS` (16), `DEFAULT_QUEUE_LIMIT`, `DEFAULT_CONNECT_TIMEOUT`,

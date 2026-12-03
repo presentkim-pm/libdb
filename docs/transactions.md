@@ -67,7 +67,7 @@ thread. The SQL itself runs on worker threads, but you never see them. So:
 - A transaction starts after the queued entity writes of the database are sent and the running ones are done (a finder
   of the transaction would not see them otherwise). It sees everything that was queued before it.
 - Inside a transaction, statements run in order on one connection.
-- The entity writes of one tick go out in one batch. A finder sends what waits before it reads, so it sees your own
+- The entity writes that wait for one tick flush go out in one batch. A finder sends what waits before it reads, so it sees your own
   changes ([Entities](entities.md#when-is-sql-sent)).
 
 ### Isolation and locks

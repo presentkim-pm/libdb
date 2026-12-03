@@ -128,11 +128,11 @@ Two things are easy to mix up: *when libdb learns about your change* and *when t
 
 | You call | In memory, when called | SQL is sent | If it fails |
 |----------|------------------------|-------------|-------------|
-| `$user->coins += 10` (assignment) | the entity is marked changed | the end-of-tick batch. `save()`, `flush()`, a finder or a transaction send it earlier | the next point |
-| `$repo->persist($new)` | the entity is queued (`isManaged()` is true) | the end-of-tick batch | logged and given to `onError()`; the entity is dropped |
-| `yield from $repo->add($new)` | queued when called | **right away** when you `yield from` it, otherwise with the tick | `EntityFlushException` thrown at the `yield from` |
-| `yield from $repo->save($e)` | marked for writing when called | **right away** when you `yield from` it, otherwise with the tick | `EntityFlushException` or `StaleEntityException` thrown at the `yield from` |
-| `yield from $repo->remove($e)` | detached when called | **right away** when you `yield from` it, otherwise with the tick | `EntityFlushException` thrown at the `yield from` (the entity is attached again) |
+| `$user->coins += 10` (assignment) | the entity is marked changed | the tick flush. `save()`, `flush()`, a finder or a transaction send it earlier | the next point |
+| `$repo->persist($new)` | the entity is queued (`isManaged()` is true) | the tick flush | logged and given to `onError()`; the entity is dropped |
+| `yield from $repo->add($new)` | queued when called | **right away** when you `yield from` it, otherwise with the tick flush | `EntityFlushException` thrown at the `yield from` |
+| `yield from $repo->save($e)` | marked for writing when called | **right away** when you `yield from` it, otherwise with the tick flush | `EntityFlushException` or `StaleEntityException` thrown at the `yield from` |
+| `yield from $repo->remove($e)` | detached when called | **right away** when you `yield from` it, otherwise with the tick flush | `EntityFlushException` thrown at the `yield from` (the entity is attached again) |
 | `yield from $repo->deleteBy([...])` | matching loaded entities are detached when called | the DELETE **starts when called**, even without `yield from`. Queued writes that were waiting go first | `SqlException` thrown at the `yield from` |
 | `yield from $repo->flush()` / `$db->flush()` | | **right away** | `EntityFlushException` |
 
@@ -140,9 +140,12 @@ Read "when called" as: the operation is registered when the call returns, even i
 returned generator only waits for the outcome. So a forgotten `yield from` on a write does not lose it, it only hides
 its error.
 
-**The end-of-tick batch.** The next server tick after a change, libdb takes everything that waits, changes and new rows
-of every repository, and sends it as **one batch**: one trip to the worker and one transaction. "Tick" here is a tick of
-the server (50 ms at 20 TPS), the same one that PocketMine's scheduler counts. Rows of the same shape share one
+**The tick flush.** When something changes, libdb schedules a task with a delay of 0 ticks. PocketMine runs it in the
+scheduler pass **at the start of the next server tick** (50 ms at 20 TPS; the scheduler runs before the worlds and the
+network of a tick), and the task takes everything that waits, changes and new rows of every repository, and sends it as
+**one batch**: one trip to the worker and one transaction. Everything that changed before the task runs is in that
+batch, so a change reaches the worker within one tick. It is not the end of the tick in which you changed something.
+The [glossary](glossary.md#tick-flush) defines the term once. Rows of the same shape share one
 multi-row `INSERT`. An `UPDATE` sets only the columns you changed (on MySQL, rows that changed the same columns share
 one `UPDATE ... CASE`). The batch is all or nothing, see [Errors](errors.md#when-a-flush-fails).
 
@@ -154,13 +157,13 @@ with several MySQL connections.
 
 | Moment | After a crash |
 |--------|---------------|
-| after assignment or `persist()`, before the batch | lost. This is the changes of the current tick, normally under 50 ms of work, but longer while a retry waits (up to 5 seconds, see [Errors](errors.md#when-a-flush-fails)) |
+| after assignment or `persist()`, before the tick flush ran | lost. This is the changes since the last tick flush, normally under 50 ms of work, but longer while a retry waits (up to 5 seconds, see [Errors](errors.md#when-a-flush-fails)) |
 | `yield from save()` / `add()` / `remove()` returned | committed. On SQLite in WAL mode, a power loss can still lose the last few commits, a process crash cannot |
 | `close()` returned | everything is written |
 
 If a value must not be lost, `yield from $repo->save($entity)` before you tell the player it happened.
 
-The end-of-tick flush exists with `Database::create()`. A `Database::createDirect()` database (tests) has no
+The tick flush exists with `Database::create()`. A `Database::createDirect()` database (tests) has no
 scheduler: call `flush()`, `save()`, `add()`, `$db->flush()`, `$db->waitAll()` or `$db->close()`.
 
 ## Guarantees
@@ -171,7 +174,7 @@ them all with the test that proves each.)
 
 | Question | Answer |
 |----------|--------|
-| **Is a tick batch atomic?** | Yes. The changes and new rows of **all repositories** of the tick go out as one transaction (`BEGIN IMMEDIATE` on SQLite, `BEGIN` on MySQL, then `COMMIT`): all of it is written, or none. |
+| **Is a tick flush atomic?** | Yes. The changes and new rows of **all repositories** that wait for it go out as one transaction (`BEGIN IMMEDIATE` on SQLite, `BEGIN` on MySQL, then `COMMIT`): all of it is written, or none. |
 | **What if the database rejects one row?** | The batch is rolled back and its statements run again **one by one**: the valid rows are written, and the rejected one is reported ([Errors](errors.md#when-a-flush-fails)). So "all or nothing" holds for success, a temporary failure and an unknown outcome, not for a rejection. A temporary failure is not split, the batch is retried whole. |
 | **Which isolation level?** | A batch only writes. On MySQL it runs in the isolation level of the server (`REPEATABLE READ` for InnoDB, changeable with `init-commands`), on SQLite it holds the write lock. `#[Version]` does not depend on the level: it is a single `UPDATE ... WHERE version = ?`. |
 | **In what order do statements run?** | In a batch: all `INSERT`s, then all `UPDATE`s, then all `DELETE`s, across repositories. Between batches: one at a time, in the order they were started, also with several MySQL connections, so a later batch never commits before an earlier one. |
@@ -228,7 +231,7 @@ The conditions are described in [Queries](queries.md#conditions).
 ## Changing, saving, removing
 
 ```php
-$user->coins += 10;                  // tracked. The UPDATE goes out with the tick, with changed columns only
+$user->coins += 10;                  // tracked. The UPDATE goes out with the tick flush, with changed columns only
 $user->tags[] = "vip";               // arrays are tracked too
 
 yield from $repo->save($user);       // send this entity's changes now and wait for them
@@ -324,7 +327,7 @@ yield from $db->transaction(function(Transaction $tx) : \Generator{
 ```
 
 - What you change through `$tx`, and the entities you persist through it, are sent in one batch right before `COMMIT`,
-  never at the end of the tick. That batch is sent **after the body returned**: if it fails, the transaction is rolled back and
+  never by the tick flush. That batch is sent **after the body returned**: if it fails, the transaction is rolled back and
   the exception is thrown from `transaction()`, not into the body ([Transactions](transactions.md#failures-inside-a-transaction)).
 - A transaction finder always reads the row (`FOR UPDATE` on MySQL) and merges it into the shared object, except for
   columns with unsent changes. Finding, inside a transaction, an entity that was queued in the database after the
@@ -356,7 +359,7 @@ a generated id gets its own statement. They still travel in the same batch.
   `limit`, or aggregate in the database with the [DSL](queries.md).
 - Entities are weak references, so evicting is only needed to free memory sooner. But a loaded entity that you still
   reference stays, so a map of every player that ever joined grows without bound.
-- A tick that changes 1000 entities still sends one batch. Ten thousand single `save()` calls send ten thousand batches:
+- A tick that changes 1000 entities still sends one batch (one tick flush). Ten thousand single `save()` calls send ten thousand batches:
   assign, and let the tick batch them, unless you need to know the outcome.
 - `#[Counter]` and `#[Version]` entities cost one UPDATE each.
 - On SQLite, a batch is one transaction: a long batch holds the write lock, and other reads wait.

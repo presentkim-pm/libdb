@@ -7,11 +7,13 @@ query.
 
 **Recommended setup for beginners:** [axolotl-pm/PocketMine-MP](https://github.com/axolotl-pm/PocketMine-MP) 5.51 or
 newer, started with the PocketMine **PHP 8.4** binary (see [Getting PHP 8.4](#getting-php-84)). That is the combination
-that libdb's CI runs on a real server. Stock `pocketmine/pocketmine-mp` is not tested and may ship an older PHP: see
-[Compatibility](compatibility.md).
+that libdb's CI runs on a real server. **If you run stock `pmmp/PocketMine-MP`:** the plugin of this page has no
+axolotl-specific code and Composer accepts it (libdb requires `pocketmine/pocketmine-mp ^5.0`), so it can work **if** the
+PHP that starts the server is 8.4 or newer. Check with `-v`; on an older PHP libdb refuses to load. Nobody tests libdb
+on stock PocketMine, so try it on a copy of your server first and read [Compatibility](compatibility.md).
 
 This page is the **one** beginner path: every file of the plugin "CoinsHomes" is shown whole, so you do not need the
-repository. Words you may not know (*tick*, *flush*, *virion*, ...) are explained where they first appear and in the
+repository. Words you may not know (*tick*, *tick flush*, *virion*, ...) are explained where they first appear and in the
 [Glossary](glossary.md). All pages are listed in the [documentation index](README.md).
 
 ## Contents
@@ -301,7 +303,7 @@ final class Main extends PluginBase implements Listener{
             $this->getServer()->getPluginManager()->disablePlugin($this);
             return;
         }
-        // failures that nobody awaits end up here (and in the log): the flush at the end of a tick, for example
+        // failures that nobody awaits end up here (and in the log): the tick flush, for example
         $this->db->onError(function(DatabaseException $e) : void{
             $this->getLogger()->error("Database: " . $e->getMessage());
         });
@@ -344,7 +346,7 @@ final class Main extends PluginBase implements Listener{
                 return;
             }
             if(!$player->isConnected()){
-                // left while the row was loading: nothing to keep (a new row is still inserted at the end of the tick,
+                // left while the row was loading: nothing to keep (a new row is still inserted by the tick flush,
                 // which does no harm)
                 return;
             }
@@ -353,8 +355,9 @@ final class Main extends PluginBase implements Listener{
     }
 
     public function onQuit(PlayerQuitEvent $event) : void{
-        // Forgetting the row is enough: libdb still sends a change that is unsent at the end of the tick, and it frees
-        // the object once nothing refers to it
+        // This is the "save on quit", and there is nothing to call: forgetting the row is enough, because libdb sends
+        // every unsent change with the next tick flush (and close() at shutdown) and frees the object once nothing refers
+        // to it
         unset($this->players[$event->getPlayer()->getUniqueId()->toString()]);
     }
 
@@ -362,7 +365,7 @@ final class Main extends PluginBase implements Listener{
     public function onBlockBreak(BlockBreakEvent $event) : void{
         $data = $this->players[$event->getPlayer()->getUniqueId()->toString()] ?? null;
         if($data !== null){
-            $data->coins += 1; // assigning is the whole update: libdb sends it at the end of the tick
+            $data->coins += 1; // assigning is the whole update: libdb sends it with the next tick flush
         }
     }
 
@@ -402,13 +405,13 @@ final class Main extends PluginBase implements Listener{
         $position = $player->getPosition();
         Await::f2c(function() use ($player, $uuid, $name, $position) : Generator{
             try{
-                // the row of this owner and name, or a new one that is inserted at the end of the tick
+                // the row of this owner and name, or a new one that is inserted by the tick flush
                 $home = yield from $this->db->entities(Home::class)->findOrCreate(["owner" => $uuid, "name" => $name]);
                 $home->world = $position->getWorld()->getFolderName();
                 $home->x = $position->x;
                 $home->y = $position->y;
                 $home->z = $position->z;
-                // write it now and wait, so that "saved" is true: without this the INSERT goes out at the end of the tick
+                // write it now and wait, so that "saved" is true: without this the INSERT goes out with the tick flush
                 yield from $this->db->entities(Home::class)->save($home);
             }catch(DatabaseException $e){
                 $this->getLogger()->error($e->getMessage());
@@ -460,6 +463,11 @@ final class Main extends PluginBase implements Listener{
 
 ## 4. What the parts do
 
+One word first: the **tick flush**. A *tick* is one 50 ms step of the server. When you change an entity, libdb does not
+send the SQL at that moment: at the start of the next tick it sends everything that changed, in one batch, on a
+[worker thread](glossary.md#worker) ([Glossary](glossary.md#tick-flush)). Your code never waits for it, unless you ask
+with `save()`.
+
 **Open, create the tables, close** (`onEnable`, `onDisable`)
 
 - `Database::create($this, $config)` takes the **`database:` section** of your config, not the whole config. A missing
@@ -471,7 +479,7 @@ final class Main extends PluginBase implements Listener{
   class wait for it on their own, so a player who joins meanwhile is safe. The `try` / `catch` around it only finds out
   that it failed (a wrong password, an unreachable host, a table that does not match the class), and then the plugin
   disables itself.
-- `onError()` receives failures that nobody awaits, such as a [flush](glossary.md#flush) at the end of a tick. They are
+- `onError()` receives failures that nobody awaits, such as the [tick flush](glossary.md#tick-flush). They are
   also logged.
 - `close()` in `onDisable` writes everything that is unsaved, **also the changes of the players who are still online**,
   waits for running queries and closes the connections. It blocks the server thread until that is done, which is what
@@ -481,11 +489,12 @@ final class Main extends PluginBase implements Listener{
 
 **Load on join, save on quit** (`onJoin`, `onQuit`)
 
-- `findOrCreate(["uuid" => $uuid])` gives the stored row, or a **new** `PlayerData` with that uuid that is inserted at
-  the end of the tick. `onJoin` keeps the row in `$players`.
+- `findOrCreate(["uuid" => $uuid])` gives the stored row, or a **new** `PlayerData` with that uuid that is inserted by
+  the tick flush. `onJoin` keeps the row in `$players`.
 - The join handler is a generator, so the player may have left by the time the row is loaded: check `isConnected()`.
-- **`onQuit` is one line, and that is enough.** It forgets the row (`unset`). The change of the last second is **not**
-  lost: libdb keeps every unsent change and writes it at the end of the tick, and `close()` writes it at shutdown. Once
+- **`onQuit` is one line, and that line is the "save on quit".** There is nothing to call: it forgets the row (`unset`),
+  and the change of the last second is **not** lost, because libdb keeps every unsent change and writes it with the next
+  tick flush (and `close()` writes it at shutdown). So the data of a player who leaves is saved within one tick. Once
   nothing refers to the object, PHP frees it, because libdb holds loaded entities only through
   [weak references](glossary.md#weak-reference). You do not call `save()` and you do not free anything yourself.
 - *Optional: free the memory at once.* If you want the object gone right when the player leaves (a server with very
@@ -495,6 +504,11 @@ final class Main extends PluginBase implements Listener{
   plugin changed the object):
 
   ```php
+  // add these two lines to the `use` lines at the top of Main.php:
+  use kim\present\libdb\DatabaseClosedException;
+  use LogicException;
+
+  // and replace onQuit with:
   public function onQuit(PlayerQuitEvent $event) : void{
       $uuid = $event->getPlayer()->getUniqueId()->toString();
       $data = $this->players[$uuid] ?? null;
@@ -521,16 +535,43 @@ final class Main extends PluginBase implements Listener{
   }
   ```
 
-  (This needs `use LogicException;` and `use kim\present\libdb\DatabaseClosedException;`.) The plugin does not use it:
-  nothing breaks without it.
+  The plugin does not use it: nothing breaks without it.
 
 **Earning coins** (`onBlockBreak`)
 
 - `$data->coins += 1;` is the whole "update". Assigning to a property of a loaded entity marks it changed, and libdb sends
-  one `UPDATE` with the changed columns at the end of the tick, together with every other change of that tick. Breaking
+  one `UPDATE` with the changed columns with the next tick flush, together with every other change that waits for it. Breaking
   a block 100 times in one tick is one statement. A handler skips events that another plugin cancelled.
 - The change is not awaited: losing the last second of a coin reward in a crash does not matter. For data that the player
   must be able to rely on, wait for the write, as `setHome` does below.
+
+**Changing coins from a command** (a snippet, not in the plugin)
+
+The same `+=` works from any command. This is the function behind a command such as `/givecoins <player> <amount>`; it
+works for a player who is online and for one who is not, and it waits for the write so that the message you send
+afterwards is true (`PlayerRow` there is the `PlayerData` of this page: a `uuid` and `coins`):
+
+```php
+/**
+ * What a command such as `/givecoins <player> <amount>` does with the row of a player, online or not: change the
+ * property, then wait until it is written, so that the message that follows is true.
+ *
+ * @param EntityRepository<PlayerRow> $repo
+ *
+ * @return Generator<mixed, mixed, mixed, int> the new balance
+ */
+public static function give(EntityRepository $repo, string $uuid, int $amount) : Generator{
+    $data = yield from $repo->findOrCreate(["uuid" => $uuid]); // the object that is loaded already, if there is one
+    $data->coins += $amount;                                   // the whole update
+    yield from $repo->save($data);                             // send it now and wait for it
+    return $data->coins;
+}
+```
+
+Call it like `setHome` does: inside `Await::f2c(function() : Generator{ try{ $coins = yield from GiveCoins::give(...); }catch(DatabaseException $e){ ... } })`.
+If the player is online, `findOrCreate` returns the very object that `$players` holds, so the cached balance is updated
+as well. A transfer between two players (`/pay`) must not be two separate saves: use a
+[transaction](transactions.md), where it is explained with coins.
 
 **Why coins are cached and homes are queried**
 
@@ -549,7 +590,7 @@ coins are loaded says "still loading, try again in a moment": that lasts one que
   found row and for a new, queued row alike. The world is stored by its **folder name** (`getFolderName()`), and
   `getWorldByName()` of PocketMine looks a world up by the same name, so the two match.
 - `setHome` ends with `yield from ...->save($home)` and sends "Home saved" only after it. Without the `save()` the
-  message would come first and the INSERT at the end of the tick, so a crash in between would lose a home the player
+  message would come first and the INSERT with the tick flush, so a crash in between would lose a home the player
   was told about.
 - `/delhome` is `deleteBy(["owner" => $uuid, "name" => $name])`: it deletes the rows that match, waits until the
   database has done it and returns how many there were, so `0` means "no such home". To delete an object that you
@@ -646,6 +687,10 @@ Create `composer.json` in the plugin folder. **There is no tagged libdb release 
 
 Then run `composer install --no-dev` in the plugin folder. It creates `vendor/` with libdb and `sof3/await-generator`.
 
+Composer may print `Failed to download sof3/await-generator from dist: ... Now trying to download from source`. That is
+harmless: the download from the fast archive failed (a GitHub rate limit or login prompt), Composer used `git` instead
+and went on. It is only a problem if the command ends with an error and no `vendor/` folder.
+
 **If your development computer has PHP below 8.4.** Composer checks the PHP of the machine where you run it, not the PHP
 of your server. A typical beginner has PHP 8.3 on the laptop and 8.4 binaries on the server, and then Composer stops with
 `presentkim/libdb dev-main requires php ^8.4`. Tell Composer to skip that one check, and the check for extensions that
@@ -700,7 +745,8 @@ php -d phar.readonly=0 build.php CoinsHomes CoinsHomes.phar
 
 You should see a line such as `CoinsHomes.phar: 1234 files, plugin.yml and vendor/autoload.php included: yes`. Without
 `-d phar.readonly=0` PHP stops with `creating archive "CoinsHomes.phar" disabled by the php.ini setting phar.readonly`.
-Extra files in the phar (`composer.json`, `composer.lock`) are harmless. After every change of the plugin, build again
+Extra files in the phar (`composer.json`, `composer.lock`, and libdb's own `docs/` and `tools/` folders) are harmless: the
+phar is only larger than it has to be (the shaded build below is the tidy way). After every change of the plugin, build again
 and replace the phar in `plugins/`.
 
 **Why `Main.php` starts with `require_once ... "vendor/autoload.php"`:** the server only knows the classes in `src/` of
@@ -787,6 +833,13 @@ its `/makeplugin` command packs a loaded plugin folder into a phar. It is itself
 2. Copy `DevTools.phar` into your server's `plugins/` folder and restart the server. The log then lists `DevTools`.
 3. Put the plugin folder (**with `vendor/` inside**, from Step 0) into `plugins/`, or run `/makeplugin CoinsHomes` and use
    the phar that the command reports. Its own README has the exact output folder.
+
+### Optional: disable, enable and reload
+
+PocketMine-MP has no supported `/reload`: restart the server to change a plugin. If a plugin manager disables and enables
+your plugin again, the code of this page already does the right thing: `onDisable()` calls `close()` and `onEnable()` calls
+`Database::create()` again, which starts new worker threads, and libdb keeps no static state from the first database.
+Do not keep entities or repositories across it. Details: [Errors: Lifecycle](errors.md#lifecycle-disable-enable-and-reload).
 
 ## What to remember
 

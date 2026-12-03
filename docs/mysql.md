@@ -200,7 +200,7 @@ start fails at `createTable()` ([Configuration](configuration.md#sizing-worker-l
 
 ## SQLite: what survives what
 
-libdb opens a database file in WAL mode with `synchronous = NORMAL`. Once `save()` (or the flush at the end of the tick)
+libdb opens a database file in WAL mode with `synchronous = NORMAL`. Once `save()` (or the tick flush)
 has returned:
 
 | Event | Committed data |

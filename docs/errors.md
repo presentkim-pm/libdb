@@ -172,6 +172,20 @@ moves nothing.
 This is also what `#[Version]` does for entities, and what libdb does for its own batches: an entity `INSERT` of unknown
 outcome is dropped and named, never repeated ([When a flush fails](#when-a-flush-fails)).
 
+### Permanent MySQL errors you may meet
+
+These are not transient: libdb does not retry them, and the entity that caused one is dropped or reverted (see
+[When a flush fails](#when-a-flush-fails)). The usual meaning:
+
+| Code | Name | Usually means |
+|------|------|---------------|
+| 1045 | access denied | wrong user or password, or the account may not connect from this host |
+| 1049 | unknown database | the `schema` does not exist: create it, libdb does not |
+| 1146 | table does not exist | a table was dropped, or you query before `createTable()`/`createMissing()` finished (raw queries do not wait) |
+| 1153 | packet too big | a row or batch is larger than `max_allowed_packet`, see [Operating on MySQL](mysql.md) |
+| 1406 | data too long | a value is longer than its `VARCHAR(n)` in strict mode |
+| 1451, 1452 | foreign key fails | a row still referenced, or a reference to a row that is missing |
+
 ## Where a bad config or connection shows up
 
 | Problem | Where | Looks like |
@@ -184,7 +198,7 @@ outcome is dropped and named, never repeated ([When a flush fails](#when-a-flush
 
 The password is not part of any message. A worker that failed to connect does not give up: the next query tries the
 connection again, so a server that was down when the plugin started works as soon as it is up, and until then every
-query fails with the same error. A failure that nobody awaits (the flush of new rows at the end of a tick) goes to
+query fails with the same error. A failure that nobody awaits (the tick flush of new rows) goes to
 [`onError()` and the log](#onerror-and-the-log). The [getting-started page](getting-started.md#where-errors-show-up) shows the
 `catch` around `createTable()` that turns the first failure into a log line.
 
@@ -204,7 +218,7 @@ a failed one depends on why it failed, and every failure names the entities in a
 `describeDropped()` and its siblings give the same lists as short texts such as `User{name="Steve"}`, for a log line. The
 database error is the previous exception (`getPrevious()`), and `isUniqueViolation()` asks whether it was one.
 
-**From `flush()`, `save()` and `add()`** you get it thrown. **The flush of the tick** logs it and gives it to your `onError()`
+**From `flush()`, `save()` and `add()`** you get it thrown. **The tick flush** logs it and gives it to your `onError()`
 handlers. `close()` throws it for what could not be saved.
 
 - The database **rejected** a statement (a duplicate name, say). libdb sends the statements one by one, so one bad row
@@ -285,8 +299,8 @@ $db->onError(function(DatabaseException $e) : void{
 
 ## `onError()` and the log
 
-`onError()` handlers receive the failures that nobody awaits: the flush of a tick, a flush that a finder started, a query
-started with `$db->async()` without an error callback. They run on the server thread, and several can be registered. A
+`onError()` handlers receive the failures that nobody awaits: the tick flush, a flush that a finder started, a query
+started with `$db->async()->then()` that was given no error callback (`then($onSuccess)` only). They run on the server thread, and several can be registered. A
 handler that throws is logged and does not disturb anything. The same failures are always logged too, at most once every
 30 seconds for the same message (the next line says how often it repeated), so a database that is down does not write a
 stack trace every second.
@@ -364,6 +378,27 @@ It is safe to call twice. `waitAll()` is the same wait without the closing: it f
 finished. Use it in tests, not in normal code.
 
 Write something worth keeping before `onDisable` if you can: `yield from $repo->save($entity)` for important changes.
+
+## Lifecycle: disable, enable and reload
+
+- **There is no supported `/reload`.** PocketMine-MP 5 has no reload command (the source of the axolotl-pm 5.51 build has
+  none under `command/defaults`), and a plugin cannot be reloaded safely in a running server. To change a plugin, restart.
+- **Disable, then enable through a plugin manager** (`disablePlugin()` then `enablePlugin()`, or a plugin that does it) is
+  `onDisable()` then `onEnable()` of the same plugin object. Call `close()` in `onDisable()` and `Database::create()` again
+  in `onEnable()`: the second call opens a new database with **new worker threads** and new connections. `close()` stops
+  and joins the workers of the first one, removes its notifier from the tick sleeper and cancels its tick flush, so nothing
+  of the old database keeps running. Keep the new `Database` in the same property, and drop every entity, repository and
+  `Transaction` you got from the old one: they belong to a closed database and throw `DatabaseClosedException`.
+- **A plugin that uses the database after its own `close()`** gets `DatabaseClosedException` from every query, finder and
+  write (`EntityIntegrityTest::testAClosedDatabaseRefusesEntityWork`). Nothing is sent.
+- **Nothing static leaks between the two databases.** The static state of libdb is: the entity metadata cache (one entry per
+  entity class, built from the class and independent of any database), three `WeakMap`s that tie an entity object to its
+  state (an entry disappears with the entity), and two cached closures of `EntityLink`. `AutoloaderLocator` has no state: it
+  only reads the registered autoloaders. The old database holds no static reference to be freed.
+  `DatabaseLifecycleTest::testAClosedDatabaseCanBeOpenedAgainOnTheSameFile` runs close, create, and a third time, and the
+  real-server job does it with worker threads (SQLite and MySQL).
+- **Two plugins with different, unshaded libdb versions** cannot be loaded together: PHP has one class `Database`. Shade
+  libdb in every plugin you publish ([Publishing your plugin](getting-started.md#publishing-your-plugin-optional)).
 
 ## Next
 

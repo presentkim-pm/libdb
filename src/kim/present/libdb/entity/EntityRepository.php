@@ -78,7 +78,7 @@ final class EntityRepository{
      * {@link addMissingColumns()} fixes it.
      *
      * While it runs, the finders and writes of this entity class (from any repository object of the database, and the
-     * flush at the end of the tick) wait for it, and fail with its exception if it fails: you do not need to wait for
+     * tick flush) wait for it, and fail with its exception if it fails: you do not need to wait for
      * it before you use the entities. Wait for it (`yield from`) to find out whether it succeeded. Transactions do not
      * wait: create the tables before you open them. Raw queries and the query DSL do not wait either.
      *

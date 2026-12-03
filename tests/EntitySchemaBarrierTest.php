@@ -131,7 +131,7 @@ final class EntitySchemaBarrierTest extends TestCase{
         $users = $this->db->entities(User::class);
         [$created] = GeneratorRunner::start($users->createTable());
         $users->persist($this->user("a"));
-        // what the end-of-tick flush does: it flushes the whole database
+        // what the tick flush does: it flushes the whole database
         [$flushed, , $error] = GeneratorRunner::start($this->db->flush());
         self::assertFalse($this->gate->has("INSERT"));
         $this->pump($flushed);

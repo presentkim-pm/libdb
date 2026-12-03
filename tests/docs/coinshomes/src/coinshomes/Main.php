@@ -35,7 +35,7 @@ final class Main extends PluginBase implements Listener{
             $this->getServer()->getPluginManager()->disablePlugin($this);
             return;
         }
-        // failures that nobody awaits end up here (and in the log): the flush at the end of a tick, for example
+        // failures that nobody awaits end up here (and in the log): the tick flush, for example
         $this->db->onError(function(DatabaseException $e) : void{
             $this->getLogger()->error("Database: " . $e->getMessage());
         });
@@ -78,7 +78,7 @@ final class Main extends PluginBase implements Listener{
                 return;
             }
             if(!$player->isConnected()){
-                // left while the row was loading: nothing to keep (a new row is still inserted at the end of the tick,
+                // left while the row was loading: nothing to keep (a new row is still inserted by the tick flush,
                 // which does no harm)
                 return;
             }
@@ -87,8 +87,9 @@ final class Main extends PluginBase implements Listener{
     }
 
     public function onQuit(PlayerQuitEvent $event) : void{
-        // Forgetting the row is enough: libdb still sends a change that is unsent at the end of the tick, and it frees
-        // the object once nothing refers to it
+        // This is the "save on quit", and there is nothing to call: forgetting the row is enough, because libdb sends
+        // every unsent change with the next tick flush (and close() at shutdown) and frees the object once nothing refers
+        // to it
         unset($this->players[$event->getPlayer()->getUniqueId()->toString()]);
     }
 
@@ -96,7 +97,7 @@ final class Main extends PluginBase implements Listener{
     public function onBlockBreak(BlockBreakEvent $event) : void{
         $data = $this->players[$event->getPlayer()->getUniqueId()->toString()] ?? null;
         if($data !== null){
-            $data->coins += 1; // assigning is the whole update: libdb sends it at the end of the tick
+            $data->coins += 1; // assigning is the whole update: libdb sends it with the next tick flush
         }
     }
 
@@ -136,13 +137,13 @@ final class Main extends PluginBase implements Listener{
         $position = $player->getPosition();
         Await::f2c(function() use ($player, $uuid, $name, $position) : Generator{
             try{
-                // the row of this owner and name, or a new one that is inserted at the end of the tick
+                // the row of this owner and name, or a new one that is inserted by the tick flush
                 $home = yield from $this->db->entities(Home::class)->findOrCreate(["owner" => $uuid, "name" => $name]);
                 $home->world = $position->getWorld()->getFolderName();
                 $home->x = $position->x;
                 $home->y = $position->y;
                 $home->z = $position->z;
-                // write it now and wait, so that "saved" is true: without this the INSERT goes out at the end of the tick
+                // write it now and wait, so that "saved" is true: without this the INSERT goes out with the tick flush
                 yield from $this->db->entities(Home::class)->save($home);
             }catch(DatabaseException $e){
                 $this->getLogger()->error($e->getMessage());

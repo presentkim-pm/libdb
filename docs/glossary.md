@@ -16,7 +16,7 @@ The library libdb uses to write code that waits for the database as if it were o
 `yield from` where the answer is needed. See [await-generator in 2 minutes](getting-started.md#await-generator-in-2-minutes).
 
 ### Batch
-Several statements that are sent to a worker as one unit. libdb sends all entity changes of a tick as one batch, in one
+Several statements that are sent to a worker as one unit. libdb sends all entity changes that wait for the [tick flush](#tick-flush) as one batch, in one
 [transaction](#transaction): all of them are written, or none.
 
 ### Case-sensitive
@@ -60,8 +60,7 @@ Tell libdb to forget a saved entity so that its memory is freed. The next finder
 Optional: libdb frees an object that nobody uses by itself (see [weak reference](#weak-reference)).
 
 ### Flush
-Send the changes that are waiting (UPDATE, INSERT and DELETE statements) to the database. libdb flushes at the end of
-every tick, and earlier when you call `save()`, `flush()` or a finder. "Changing a property sends nothing yet: the flush
+Send the changes that are waiting (UPDATE, INSERT and DELETE statements) to the database. libdb flushes with the [tick flush](#tick-flush) (the start of the next tick), and earlier when you call `save()`, `flush()` or a finder. "Changing a property sends nothing yet: the flush
 sends it."
 
 ### Generator
@@ -116,8 +115,18 @@ Renaming the namespace of a library inside your plugin's phar (for example `kim\
 only to publish a plugin, see [Publishing your plugin](getting-started.md#publishing-your-plugin-optional).
 
 ### Tick
-One step of the server's game loop: 50 ms, so 20 per second. PocketMine runs all the work of a step (events, commands,
-movement) and then starts the next one. "At the end of the tick" is the moment where libdb sends the waiting changes.
+One step of the server's game loop: 50 ms, so 20 per second. PocketMine runs all the work of a step (the plugin
+scheduler first, then the worlds and the network: events, commands, movement) and then starts the next one.
+
+### Tick flush
+The moment where libdb sends the entity changes that wait, and the only name these docs use for it. When an entity
+changes (or is persisted), libdb schedules a task of your plugin with a delay of 0 ticks. PocketMine runs such a task in
+the scheduler pass at the **start of the next server tick**, before the worlds and the network of that tick, so
+**everything changed before that task runs shares one batch**: one trip to the worker thread and one transaction. It is
+not the end of the tick in which you changed something, and it is not "the same tick": the change is sent within one tick
+(about 50 ms at 20 TPS on an idle server, later on a tick that runs long), and `save()`, `flush()`, a finder or a
+transaction send it earlier. After a failure with a temporary cause the tick flush is delayed, see
+[Errors](errors.md#when-a-flush-fails). It exists with `Database::create()`; a database from `createDirect()` has none.
 
 ### Transaction
 A group of statements that all take effect together or not at all. See [Transactions](transactions.md).

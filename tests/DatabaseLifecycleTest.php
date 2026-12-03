@@ -31,6 +31,8 @@ use kim\present\libdb\Database;
 use kim\present\libdb\DatabaseClosedException;
 use kim\present\libdb\DatabaseConfig;
 use kim\present\libdb\SqlException;
+use kim\present\libdb\tests\dsl\Sync;
+use kim\present\libdb\tests\dsl\User;
 use kim\present\libdb\Transaction;
 use LogicException;
 use PHPUnit\Framework\TestCase;
@@ -151,6 +153,45 @@ final class DatabaseLifecycleTest extends TestCase{
         $gate->resolve();
         self::assertTrue($txDone());
         self::assertInstanceOf(DatabaseClosedException::class, $txError());
+    }
+
+    /**
+     * Disable and enable in a plugin manager is close() and create() again: the second database starts clean and
+     * finds what the first one saved. The static state of libdb (entity metadata, the weak maps of the entities) is
+     * not tied to a database.
+     */
+    public function testAClosedDatabaseCanBeOpenedAgainOnTheSameFile() : void{
+        $file = tempnam(sys_get_temp_dir(), "libdb");
+        self::assertNotFalse($file);
+        try{
+            $first = Database::createDirect(DatabaseConfig::sqlite($file));
+            $users = $first->entities(User::class);
+            Sync::run($users->createTable());
+            $user = new User();
+            $user->name = "Steve";
+            $user->coins = 7;
+            Sync::run($users->add($user));
+            $user->coins = 8; // an unsent change: close() writes it
+            $first->close();
+            try{
+                Sync::run($users->findById($user->id));
+                self::fail("A closed database refuses work");
+            }catch(DatabaseClosedException){
+            }
+
+            $second = Database::createDirect(DatabaseConfig::sqlite($file));
+            $found = Sync::run($second->entities(User::class)->findOneBy(["name" => "Steve"]));
+            self::assertNotNull($found);
+            self::assertNotSame($user, $found, "the entity of the closed database is not shared");
+            self::assertSame(8, $found->coins);
+            $found->coins = 9;
+            $second->close();
+            $third = Database::createDirect(DatabaseConfig::sqlite($file));
+            self::assertSame(9, Sync::run($third->entities(User::class)->findOneBy(["name" => "Steve"]))?->coins);
+            $third->close();
+        }finally{
+            unlink($file);
+        }
     }
 
     private function rowCount() : int{

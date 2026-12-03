@@ -101,7 +101,7 @@ final class Transaction implements QueryRunner{
      * Returns the repository of an entity class that runs on this transaction. It shares the loaded objects with
      * `$db->entities()`: a row that is already loaded is the same object here. What you change through this
      * repository, and the entities you persist, are written inside the transaction, in one batch right before COMMIT
-     * (never at the end of the tick). If the transaction is rolled back, the entities it touched get the values they
+     * (never by the tick flush). If the transaction is rolled back, the entities it touched get the values they
      * had before the transaction; entities that it loaded or inserted are detached, and removed ones are alive again.
      * When it commits, nothing else is needed: the objects are the same ones.
      *

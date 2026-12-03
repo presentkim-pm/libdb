@@ -17,7 +17,7 @@ How to read the columns:
 
 | Guarantee | Guaranteed | Where | Proof |
 |-----------|:----------:|-------|-------|
-| `Database`, `Transaction`, repositories and entities are used from the server thread only; callbacks and your `yield from` continuations run there | yes | [Transactions: Threads](transactions.md#threads) | CI job "Real server (PocketMine)" (`tests/server/run.sh`: worker threads, end-of-tick flush, `async()`) |
+| `Database`, `Transaction`, repositories and entities are used from the server thread only; callbacks and your `yield from` continuations run there | yes | [Transactions: Threads](transactions.md#threads) | CI job "Real server (PocketMine)" (`tests/server/run.sh`: worker threads, tick flush, `async()`) |
 | Queries that you `yield from` one after the other run in that order | yes (it follows from awaiting) | [Transactions: Ordering](transactions.md#ordering) | no test asserts the general rule; `EntityIntegrityTest::testFindersWaitForTheInsertInFlight` (stepped executor) shows a finder waiting for the write before it, and `DatabaseDirectTest::testSecondTransactionWaitsForTheFirst` a transaction waiting for another |
 | Two queries started without waiting run in start order on a MySQL pool | **no** | [Transactions: Ordering](transactions.md#ordering) | none (documented as not guaranteed; `yield from` the first, or use a transaction) |
 | A transaction sees everything queued before it | yes | [Transactions: Ordering](transactions.md#ordering) | `EntityConcurrencyTest::testACommittedTransactionIsNotOverwrittenByTheFlushQueuedBeforeIt` |
@@ -44,11 +44,13 @@ How to read the columns:
 
 | Guarantee | Guaranteed | Where | Proof |
 |-----------|:----------:|-------|-------|
-| The changes of one tick go out in one batch, changed columns only | yes | [Entities: Guarantees](entities.md#guarantees) | `EntityTest::testFlushSendsOnlyChangedColumnsInOneBatch`, `testPersistAndFlushInsertManyRowsWithIds` |
+| A change is sent by the **tick flush**: a task that runs at the start of the next tick, and everything changed before it runs shares one batch, changed columns only | yes | [Entities: Guarantees](entities.md#guarantees) | `EntityConcurrencyTest::testAChangeSchedulesOneTaskWithADelayOfZeroTicksAndEveryChangeBeforeItRunsSharesIt` (the task has a delay of 0 ticks; that PocketMine runs it at the start of the next tick is the behaviour of its scheduler, seen in the "Real server" job: the property change of `runDialect` is not visible in the same tick and is visible three ticks later); `EntityTest::testFlushSendsOnlyChangedColumnsInOneBatch`, `testPersistAndFlushInsertManyRowsWithIds` |
 | A rejected row does not block the rest; it is dropped (INSERT) or reverted (UPDATE) and named | yes | [Errors: When a flush fails](errors.md#when-a-flush-fails) | `EntityTest::testAFailedInsertDoesNotBlockTheOtherWrites`, `EntityIntegrityTest::testARejectedUpdateIsRevertedAndNeverBlocksLaterFlushes` |
 | A temporary failure keeps the work and retries with a growing delay (20, 40, 80, at most 100 ticks) | yes | [Errors: When a flush fails](errors.md#when-a-flush-fails) | `EntityIntegrityTest::testATemporaryFailureQueuesInsertsAgainWithGrowingDelay`, `testATemporaryFailureKeepsChangesAndRetriesThem`; `EntityConcurrencyTest::testANewChangeDuringTheBackoffBringsTheFlushForwardButNotToTheNextTick` |
 | An INSERT of unknown outcome is dropped and named, never repeated | yes | [Errors: Outcome unknown](errors.md#outcome-unknown) | `EntityIntegrityTest::testAnInsertWithUnknownOutcomeIsDroppedAndReported` |
 | An UPDATE of a `#[Counter]` or `#[Version]` entity of unknown outcome is reverted in memory and not sent again | yes | [Errors](errors.md#an-unknown-outcome-for-counters-and-versions) | `EntityFeatureTest::testAnUpdateOfACounterWithAnUnknownOutcomeIsRevertedAndNotSentAgain` |
+| libdb's own multi-row statements stay below the parameter limit of the database (999 on SQLite before 3.32) | yes | [Dialects](dialects.md#sqlite-and-mysql-differences) | `ParamLimitTest` (the old limit is simulated; no CI job runs a real SQLite older than 3.32) |
+| Your own `IN` lists and raw SQL are split below the parameter limit | **no** | [Dialects](dialects.md#sqlite-and-mysql-differences) | none (libdb sends what you wrote) |
 | Unsent changes survive a crash of the server | **no** | [Entities: When is SQL sent](entities.md#when-is-sql-sent) | none (a batch is written whole or not at all; the unsent ones are lost). `save()` what must not be lost |
 
 ## Errors and retries
@@ -97,6 +99,18 @@ How to read the columns:
 | A wrong password or an unreachable host is reported by the first query, not by `create()` | yes | [Errors: Where a bad config shows up](errors.md#where-a-bad-config-or-connection-shows-up) | CI job "Real server (PocketMine)" for the worker start; `MysqlSslTest::testAMissingCaFileFailsTheConnectionWithAClearMessage` for the message of a failed connect |
 | Text columns that libdb creates are case-sensitive (`utf8mb4_bin` / `BINARY`) unless `#[CaseInsensitive]` | yes | [Schema: Text and collation](schema.md#text-and-collation) | `CompileTest::testCaseInsensitiveColumnsAndTheCaseSensitiveDefault`, `EntityFeatureTest::testCaseInsensitiveColumnsAndDateTimes` |
 | The versions on [Compatibility](compatibility.md) are what CI runs | yes | [Compatibility](compatibility.md) | `CompatibilityDocsTest` |
+
+## Known limitations
+
+Gaps that cannot be closed today, and why. They are limitations of the evidence, not known bugs.
+
+| Gap | Why it is open | What to do meanwhile |
+|-----|----------------|----------------------|
+| No test with **two real PocketMine processes** on one database | CI has one server per job and the real-server plugin runs one `Database` pool; a second server process with synchronised ticks needs a multi-process harness that does not exist yet. `MultiServerTest` runs two `Database` instances in one PHP process in a fixed order | Treat the several-servers rows as "tested for each ordering that the test lists", and run your own two-server test before you depend on `#[Version]` or `#[Counter]` between servers |
+| No measurement over a **real network** to MySQL (WAN or a LAN with latency) | Shared CI runners have MySQL on the same host, and adding latency (`tc netem`) needs privileges that those jobs do not have. The latency formulas on the [Performance](performance.md#network-latency-to-mysql) page are computed, not measured | Use `ping` and `onSlowQuery()` on your own setup |
+| No **libasynql comparison** benchmark | A fair one needs the same server job, the same schema and the same pool sizes for both libraries, and libasynql would have to be added to CI; none exists, so [Moving from libasynql](libasynql.md#libdb-compared-with-libasynql) compares behaviour, not speed | Measure your own hot query before and after the move |
+| No run on **stock PocketMine**, **MariaDB**, an **SQLite older than the one in the binary**, or a **SQLite compiled with another `SQLITE_MAX_VARIABLE_NUMBER`** | CI pins one server build and one PHP binary per job, and MariaDB and old SQLite builds are not in the images; the weekly job only floats the newest versions | See [Compatibility](compatibility.md); test on a copy of your server |
+| `plugin reload` and **disable then enable** in one process are covered by a unit test and one step of the real-server job, not by a long-running soak | A leak over many cycles needs a long job; the static state of libdb was read through instead (see [Lifecycle](errors.md#lifecycle-disable-enable-and-reload)) | Restart the server for updates, as PocketMine recommends |
 
 ## What the proof column does not say
 

@@ -54,8 +54,8 @@ that you can read those numbers:
 - A server that is **in the middle of a tick** (a busy tick) delivers the answer when that tick ends. An awaited result
   therefore arrives **at most one tick after it was ready: about 50 ms at 20 TPS**, and later on a server whose ticks
   run long, because the answer waits behind the tick that is running. The same is true in the other direction for
-  libdb's own entity flush: the changes of a tick are sent at the end of the next tick, so a change reaches the worker
-  within one tick (`entities.md`, "The end-of-tick batch").
+  libdb's own entity flush: the tick flush is a task that runs at the start of the next tick, so a change reaches the
+  worker within one tick ([Entities](entities.md#when-is-sql-sent), "The tick flush").
 - Add the time of the statement itself (the table above, plus the network on MySQL). A `findById` that is not loaded
   yet therefore takes about "its query time" when the server is idle and up to "its query time plus 50 ms" in the worst case when the
   tick is busy. Several `yield from` in a row pay this once each: five sequential queries in one command are five
@@ -73,7 +73,7 @@ MySQL each auto-increment entity is its own INSERT inside the same batch, becaus
 It is still one round trip to the worker and one transaction; the cost is the server executing 1000 statements. For a bulk
 import on MySQL, use `$db->batchInsert()` (DSL) and read the ids back afterwards if you need them.
 
-Runner machines differ from run to run and these are shared VMs: re-run `php tools/benchmark.php` (and `--mysql` with
+Each number is one run, with no variance (min, max or repeat count) recorded: **a known limitation**, because CI runs the benchmark once per job on a shared VM. Runner machines differ from run to run and these are shared VMs: re-run `php tools/benchmark.php` (and `--mysql` with
 the `LIBDB_MYSQL_*` variables set) on your own hardware before you decide anything close.
 
 ## On a real server (threaded)
@@ -95,7 +95,7 @@ Docker service on the same runner. Runner machines differ from run to run, so re
 | Awaited `SELECT`, slowest of 200 | 0.098 ms | 0.325 ms |
 | `flush()` of 1000 new entities (call to done) | 5.5 ms | 8.9 ms |
 | `flush()` of 1000 changed entities (call to done) | 14.7 ms | 10.5 ms |
-| 1000 changed entities, left to the end-of-tick flush: until a raw `SELECT` on the next tick sees all of them | 13 ms, 1 tick | 65 ms, 2 ticks |
+| 1000 changed entities, left to the tick flush: until a raw `SELECT` on the next tick sees all of them | 13 ms, 1 tick | 65 ms, 2 ticks |
 
 What this says:
 
@@ -107,7 +107,7 @@ What this says:
 - **A flush of 1000 changed entities is about 10 to 15 ms from the call to the answer.** The SQLite
   numbers of the table above (about 6 ms) are the same work without the thread: the thread adds serialising the batch
   and the hand-over. Either way it runs on a worker thread, not in your tick.
-- **The end-of-tick flush sends the changes within one tick.** The last row is dominated by the tick: it includes the wait
+- **The tick flush sends the changes within one tick.** The last row is dominated by the tick: it includes the wait
   for the next tick (the delayed task of the test) and one more `SELECT` after the flush ran; it says that the changes were
   in the database one or two ticks after they were made, which is what [Entities](entities.md#when-is-sql-sent) promises.
 
@@ -120,7 +120,7 @@ so the server runs near 20 TPS but has only 10 ms of idle time). Two things are 
 - **Awaited `SELECT` from inside the busy tick.** The task sends one `SELECT` at the start of the tick (the worst place:
   the answer is ready after the statement time, and has to wait for the tick to end), and the time from the call to the
   `yield from` that continues is taken. 75 samples.
-- **End-of-tick flush.** 1000 entities are changed, nothing else is done, and a `SELECT` each tick asks when all of them
+- **Tick flush.** 1000 entities are changed, nothing else is done, and a `SELECT` each tick asks when all of them
   are in the database.
 
 Run with opcache on (the PocketMine PM5 binary ships it; `tests/server/run.sh` keeps it enabled, JIT off as the binary
@@ -135,7 +135,7 @@ length with the load: 50.4 ms.
 | Awaited `SELECT` sent in a busy tick, median | 40.2 ms | 40.2 ms |
 | Awaited `SELECT` sent in a busy tick, 95th percentile | 51.3 ms | 40.2 ms |
 | Awaited `SELECT` sent in a busy tick, slowest of 75 | 63.0 ms | 40.3 ms |
-| 1000 changed entities, left to the end-of-tick flush: until a raw `SELECT` sees all of them | 49 ms, 1 tick | 98 ms, 2 ticks |
+| 1000 changed entities, left to the tick flush: until a raw `SELECT` sees all of them | 49 ms, 1 tick | 98 ms, 2 ticks |
 | *(idle server, same run, for comparison)* awaited `SELECT`, median | 0.057 ms | 0.258 ms |
 
 What this says:
@@ -146,7 +146,7 @@ What this says:
   and MySQL. A query sent at the *end* of a busy tick (from code that runs after the slow part) is back as fast as on an
   idle server. The consequence for your code: do not count on a `yield from` returning before the end of the current tick,
   and start independent queries together so that their waits overlap.
-- **The end-of-tick flush is not slowed by the load.** The changes are sent at the end of the tick that changed them
+- **The tick flush is not slowed by the load.** The changes are sent by the flush task of the next tick
   and are in the database one or two ticks later, the same as on the idle server; the slow tick only moves those ticks.
 
 ### Network latency to MySQL
@@ -171,7 +171,7 @@ that work at any `rtt`: `batchInsert()` (500 rows per statement), entities with 
 flush applies when libdb does not have to read back generated ids), and fewer awaited queries in a row. Also keep MySQL
 in the same data centre as the server: 20 ms per awaited `findById` is visible to a player.
 
-Nothing here was measured over a real network. To see your own value, run `ping` to the database host and use the
+**Known limitation:** nothing here was measured over a real network. The CI jobs run MySQL on the same host as the server, and a job that adds delay (`tc netem`) needs network privileges that shared runners do not give, so the formulas are arithmetic on the measured same-host numbers, not a measurement. To see your own value, run `ping` to the database host and use the
 formulas, or use `onSlowQuery()` ([Observability](observability.md#slow-queries)), which times a query from sending until its answer was read.
 
 ## What the numbers say
@@ -183,7 +183,7 @@ formulas, or use `onSlowQuery()` ([Observability](observability.md#slow-queries)
 - **Writes are batched for you.** A thousand changed entities are one flush: one batch, one transaction, about 6 ms
   here. A thousand `persist()` calls become multi-row INSERTs on SQLite (500 rows per statement at most) and one INSERT per
   entity in the same batch on MySQL (see above). Do not `save()` in a loop
-  and wait for each result: change or persist the entities, then yield once (`$repo->flush()` or let the end of the tick do it).
+  and wait for each result: change or persist the entities, then yield once (`$repo->flush()` or let the tick flush do it).
   Waiting per entity costs one round trip each.
 - **An index is the difference between microseconds and a scan.** `findBy` on an indexed property returns in tens of
   microseconds; on a property without an index it reads every row (about 0.8 ms for 10 000 rows on SQLite here, and growing
@@ -220,12 +220,20 @@ connection); if SQLite becomes the bottleneck, move to MySQL rather than adding 
 ## Batch sizes
 
 - **Entity flush:** inserts of the same shape share one multi-row INSERT, up to 500 rows and 30 000 parameters per
-  statement; updates of entities that changed the same columns are grouped (on MySQL) in groups of 200. You do not
+  statement (999 on SQLite before 3.32, see below); updates of entities that changed the same columns are grouped (on MySQL) in groups of 200. You do not
   choose these numbers.
 - **`batchInsert()` (DSL):** the same limit, 500 rows per statement. Pass any number of items; it splits them. All
   rows must set the same columns.
-- **`inList()` and `IN (:ids)`:** every value is a bound parameter, and the database allows 32 766 (SQLite) or 65 535
-  (MySQL) per statement. Split lists of tens of thousands into chunks of a few thousand.
+- **The parameter limit of the database is respected.** A statement takes 65 535 parameters on MySQL, 32 766 on SQLite
+  3.32 and newer and **999 on SQLite 3.24 to 3.31** (Ubuntu 20.04 ships 3.31). libdb reads `SQLite3::version()` when it
+  opens a SQLite database and caps its own statements: a 500-row INSERT of 5 columns is 2 500 parameters, so on an old
+  SQLite it becomes 199 rows per statement, and a grouped `UPDATE` and the lookup of rows after a rejected `UPDATE` are
+  split the same way. Fewer rows per statement are more statements in the same batch, so an old SQLite is a little
+  slower for a big flush; it does not fail. `ParamLimitTest` proves the splitting with a simulated limit. A SQLite that
+  was compiled with another `SQLITE_MAX_VARIABLE_NUMBER` is not detected.
+- **`inList()` and `IN (:ids)`:** every value is a bound parameter, and libdb does **not** split your list. Split lists
+  of more than 900 values yourself if the server may run SQLite before 3.32, and lists of tens of thousands into chunks
+  of a few thousand anywhere.
 - **Per tick:** a flush that holds many thousands of changes is one batch in one transaction, so it holds the locks of
   every row it touches until it ends. If you generate more than a few thousand changes at once (a world import, a
   mass reward), save them in slices, `yield from $repo->flush()` between them, so that other servers' locks are not held for seconds.

@@ -36,7 +36,7 @@ use SOFe\AwaitGenerator\Await;
 use Throwable;
 
 /**
- * Runs libdb on a real server: worker threads, the end-of-tick entity flush, the packaging. It writes a JSON file
+ * Runs libdb on a real server: worker threads, the tick flush of entities, the packaging. It writes a JSON file
  * (env LIBDB_RESULT, or result.json in the data folder) and stops the server. See tests/server/run.sh.
  */
 final class Main extends PluginBase{
@@ -122,7 +122,7 @@ final class Main extends PluginBase{
             yield from $db->raw("DROP TABLE IF EXISTS $table")->run();
         }
 
-        // createTable of an entity, persist, change a property, the end-of-tick flush
+        // createTable of an entity, persist, change a property, the tick flush
         $repo = $db->entities(Counter::class);
         yield from $repo->createTable();
         $c = new Counter();
@@ -136,7 +136,7 @@ final class Main extends PluginBase{
         $r->check("$label: a property change is not sent at once (read in the same tick)", (int) $immediate === 1, "got " . var_export($immediate, true));
         yield from $this->ticks(3);
         $later = yield from $db->raw("SELECT value FROM counter WHERE id = 1")->fetchValue();
-        $r->check("$label: the end-of-tick flush wrote the change (read 3 ticks later)", (int) $later === 42, "got " . var_export($later, true));
+        $r->check("$label: the tick flush wrote the change (read 3 ticks later)", (int) $later === 42, "got " . var_export($later, true));
 
         // a DSL table, an insert, a select, a transaction that commits and one that rolls back
         $items = new Items();
@@ -195,7 +195,7 @@ final class Main extends PluginBase{
         $r->number("$label.roundtrip_max_ms", $samples === [] ? 0.0 : max($samples));
         $r->check("$label: round trip measured", count($samples) === 200);
 
-        // 1000 entities: insert, then one flush of 1000 changed entities, then the end-of-tick path
+        // 1000 entities: insert, then one flush of 1000 changed entities, then the tick flush path
         $many = [];
         for($i = 0; $i < 1000; ++$i){
             $e = new Counter();
@@ -232,7 +232,7 @@ final class Main extends PluginBase{
         }
         $r->number("$label.endoftick_1000_visible_ms", (hrtime(true) - $t) / 1e6);
         $r->number("$label.endoftick_1000_visible_ticks", $ticks);
-        $r->check("$label: end-of-tick flush of 1000 changed entities", $seen === 1000, "seen $seen after $ticks ticks");
+        $r->check("$label: tick flush of 1000 changed entities", $seen === 1000, "seen $seen after $ticks ticks");
 
         // The same on a busy server: a repeating task that busy-waits about 40 ms in every tick, like a plugin that is
         // slow or a world that is busy. Results of the workers are delivered when the running tick ends, so the task
@@ -283,11 +283,21 @@ final class Main extends PluginBase{
         $r->number("$label.busy_tick_mean_ms", $busyTicks === 0 ? 0.0 : $busyMs / $busyTicks);
         $r->check("$label: the busy task ran (about 40 ms of every tick)", $busyTicks >= 40, "ticks $busyTicks");
         $r->check("$label: awaited SELECT measured on a busy server", count($busySamples) === 75);
-        $r->check("$label: end-of-tick flush of 1000 changed entities on a busy server", $seen === 1000, "seen $seen after $ticks ticks");
+        $r->check("$label: tick flush of 1000 changed entities on a busy server", $seen === 1000, "seen $seen after $ticks ticks");
 
         $r->check("$label: no query failed", $db->getStats()->queriesFailed === 0, (string) $db->getStats()->lastError);
         $db->close();
         $r->check("$label: close() with nothing left unsaved", true);
+
+        // disable then enable in a plugin manager is close() and create() again: new workers, nothing left over
+        $again = Database::create($this, $config);
+        $this->databases[] = $again;
+        $v = yield from $again->raw("SELECT 1 AS v")->fetchValue();
+        $r->check("$label: a second create() after close() runs a query on new workers", $v === 1, "got " . var_export($v, true));
+        $r->check("$label: the second database has $workers workers of its own", count($again->getStats()->workerLoad) === $workers);
+        $copy = yield from $again->entities(Counter::class)->findById(1);
+        $r->check("$label: the second database finds a row the first one wrote", $copy instanceof Counter);
+        $again->close();
     }
 
     /** @return Generator<mixed, mixed, mixed, void> */

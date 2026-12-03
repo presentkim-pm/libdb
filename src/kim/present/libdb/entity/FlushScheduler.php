@@ -29,7 +29,7 @@ namespace kim\present\libdb\entity;
 use Closure;
 
 /**
- * Decides when the flush of the database runs: the next tick after a change, a growing delay after a temporary
+ * Decides when the tick flush of the database runs: a task with a delay of 0 ticks, which PocketMine runs at the start of the next tick after a change, a growing delay after a temporary
  * failure. A change that arrives while a retry is waiting does not have to wait for the whole delay, but it never
  * brings the flush closer than {@link MIN_GAP_SECONDS} to the failure, so a database that is down is tried about once
  * a second at most however much the server changes.

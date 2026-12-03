@@ -9,7 +9,7 @@ Every public class, method, property, constant, attribute and config key of libd
 - [How to use this page](#how-to-use-this-page)
 - [Config keys](#config-keys)
 - [Classes at a glance](#classes-at-a-glance) (one line each)
-- `kim\present\libdb`: [Async](#async), [Database](#database), [DatabaseClosedException](#databaseclosedexception), [DatabaseConfig](#databaseconfig), [DatabaseException](#databaseexception), [DatabaseStats](#databasestats), [DialectType](#dialecttype), [MysqlSsl](#mysqlssl), [QueryRunner](#queryrunner), [SchemaMismatchException](#schemamismatchexception), [SqlException](#sqlexception), [Transaction](#transaction)
+- `kim\present\libdb`: [Async](#async), [Database](#database), [DatabaseClosedException](#databaseclosedexception), [DatabaseConfig](#databaseconfig), [DatabaseException](#databaseexception), [DatabaseStats](#databasestats), [DialectType](#dialecttype), [MysqlSsl](#mysqlssl), [QueryResult](#queryresult), [QueryRunner](#queryrunner), [SchemaMismatchException](#schemamismatchexception), [SqlException](#sqlexception), [Transaction](#transaction)
 - `kim\present\libdb\entity`: [Entity](#entity), [EntityFlushException](#entityflushexception), [EntityQuery](#entityquery), [EntityRepository](#entityrepository), [EntityRowMissingException](#entityrowmissingexception), [StaleEntityException](#staleentityexception)
 - `kim\present\libdb\entity\attribute`: [AutoIncrement](#autoincrement), [Blob](#blob), [CaseInsensitive](#caseinsensitive), [ColumnName](#columnname), [Counter](#counter), [Id](#id), [Index](#index), [Json](#json), [Long](#long), [TableName](#tablename), [Text](#text), [Transient](#transient), [Unique](#unique), [UniqueIndex](#uniqueindex), [Varchar](#varchar), [Version](#version)
 - `kim\present\libdb\expr`: [Expression](#expression), [Op](#op), [OrderBy](#orderby)
@@ -62,6 +62,7 @@ The `database:` section of a plugin config, read by `DatabaseConfig::fromArray()
 | [DatabaseStats](#databasestats) | A snapshot of what a `Database` is doing, from `Database::getStats()`. |
 | [DialectType](#dialecttype) | The SQL dialects that libdb can talk to. |
 | [MysqlSsl](#mysqlssl) | TLS settings of a MySQL connection (the `ssl` section of the config). |
+| [QueryResult](#queryresult) | The result of one statement of `Database::namedBatch()`, one per statement, in the order of the statements. |
 | [QueryRunner](#queryrunner) | Something that can run queries: the `Database` itself or a `Transaction` pinned to one connection. |
 | [SchemaMismatchException](#schemamismatchexception) | Thrown when the columns of an existing table do not match the definition in code, or when a missing column cannot be added to a table that already holds rows. |
 | [SqlException](#sqlexception) | Thrown into the awaiting generator when a query fails on the database. |
@@ -180,7 +181,7 @@ Throws:
 #### `static createDirect(DatabaseConfig $config): Database`
 
 Opens a database that runs every query synchronously in the current thread. For tests and tools. Unlike
-`create()` it does not resolve a relative SQLite path against a data folder, has no end-of-tick flush (call
+`create()` it does not resolve a relative SQLite path against a data folder, has no tick flush (call
 `flush()` or `waitAll()`) and no worker watchdog.
 
 Throws:
@@ -250,7 +251,7 @@ Parameters:
 
 - `array<string, mixed> $args`: value of each variable by name
 
-Returns `Generator<mixed, mixed, mixed, list<QueryResult>>`
+Returns `Generator<mixed, mixed, mixed, list<QueryResult>>`: one `QueryResult` per statement, in order; the results are empty (see `QueryResult`)
 
 Throws:
 
@@ -358,8 +359,8 @@ Parameters:
 
 #### `onError(Closure $handler): void`
 
-Calls the handler for failures that nobody awaits: the flush of the tick that could not write entities, a flush
-that a finder started, a query callback that threw. They are logged as well (at most once every 30 seconds for
+Calls the handler for failures that nobody awaits: the tick flush that could not write entities, a flush
+that a finder started, a query started with `async()` whose `then()` has no error callback. They are logged as well (at most once every 30 seconds for
 the same message). Use it to alert, count or keep a copy of the entities that were dropped. Only a database that
 was opened with `create()` has such failures.
 
@@ -663,6 +664,29 @@ Parameters:
 
 Returns `array{?string, ?string}`: the CA file and the CA directory
 
+### QueryResult
+
+`final class kim\present\libdb\QueryResult`
+
+The result of one statement of `Database::namedBatch()`, one per statement, in the order of the statements.
+`namedBatch()` runs its statements in generic mode (as `-- #&` init statements such as CREATE TABLE), which reports
+no rows: `$rows` is empty, `$affectedRows` is 0 and `$insertId` is null for every statement. The list tells you that
+all statements ran (its length is the number of statements); to read rows or counts use `named()` with
+`fetchAll()`, `execute()` or `insertId()`, which return plain values and not a `QueryResult`.
+
+```php
+$results = yield from $db->namedBatch("homes.init"); // a query with two statements
+count($results);                                      // 2
+```
+
+The properties are read-only and hold plain PHP values.
+
+**Properties**
+
+- `readonly array $rows`: the selected rows, column name => value; always empty in `namedBatch()` results
+- `readonly int $affectedRows`: the rows that the statement changed; always 0 in `namedBatch()` results
+- `readonly ?int $insertId`: the id that an INSERT created; always null in `namedBatch()` results
+
 ### QueryRunner
 
 `interface kim\present\libdb\QueryRunner`
@@ -766,7 +790,7 @@ Throws:
 Returns the repository of an entity class that runs on this transaction. It shares the loaded objects with
 `$db->entities()`: a row that is already loaded is the same object here. What you change through this
 repository, and the entities you persist, are written inside the transaction, in one batch right before COMMIT
-(never at the end of the tick). If the transaction is rolled back, the entities it touched get the values they
+(never by the tick flush). If the transaction is rolled back, the entities it touched get the values they
 had before the transaction; entities that it loaded or inserted are detached, and removed ones are alive again.
 When it commits, nothing else is needed: the objects are the same ones.
 
@@ -1048,7 +1072,7 @@ the entity: a table that lacks a property (an entity that gained one) is reporte
 `addMissingColumns()` fixes it.
 
 While it runs, the finders and writes of this entity class (from any repository object of the database, and the
-flush at the end of the tick) wait for it, and fail with its exception if it fails: you do not need to wait for
+tick flush) wait for it, and fail with its exception if it fails: you do not need to wait for
 it before you use the entities. Wait for it (`yield from`) to find out whether it succeeded. Transactions do not
 wait: create the tables before you open them. Raw queries and the query DSL do not wait either.
 
@@ -1753,7 +1777,8 @@ Throws:
 #### `inList(array $values): Expression`
 
 Returns `this IN (values...)`. An empty list is always false. Every value is a bound parameter, and the
-database limits the parameters of one statement (32766 on SQLite, 65535 on MySQL): split a longer list yourself.
+database limits the parameters of one statement (65535 on MySQL, 32766 on SQLite 3.32 and newer, 999 on older
+SQLite): libdb does not split a longer list for you, split it yourself.
 
 Parameters:
 
@@ -2216,7 +2241,7 @@ Named parameters are rewritten to `?` when the query is created, so the same nam
 A list as the value of a parameter expands to a parenthesized list of placeholders, so write `WHERE id IN :ids`
 (without parentheses) and pass `["ids" => [1, 2, 3]]`: it is sent as `WHERE id IN (?, ?, ?)`. An empty list becomes
 `(NULL)`, so `IN :ids` matches nothing, and `NOT IN :ids` matches nothing either (NOT IN NULL is never true): check
-for an empty list first when that matters. SQLite allows 32766 values in one statement, MySQL 65535 placeholders.
+for an empty list first when that matters. A statement takes at most 65535 placeholders on MySQL, 32766 on SQLite 3.32 and newer and 999 on older SQLite; libdb does not split a longer list.
 
 #### `using(QueryRunner $runner): RawQuery`
 

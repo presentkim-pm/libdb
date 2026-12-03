@@ -159,7 +159,7 @@ final class Database implements QueryRunner{
 
     /**
      * Opens a database that runs every query synchronously in the current thread. For tests and tools. Unlike
-     * {@link create()} it does not resolve a relative SQLite path against a data folder, has no end-of-tick flush (call
+     * {@link create()} it does not resolve a relative SQLite path against a data folder, has no tick flush (call
      * {@link flush()} or {@link waitAll()}) and no worker watchdog.
      *
      * @throws SqlException if the connection cannot be established
@@ -316,7 +316,8 @@ final class Database implements QueryRunner{
      *
      * @param array<string, mixed> $args value of each variable by name
      *
-     * @return Generator<mixed, mixed, mixed, list<QueryResult>>
+     * @return Generator<mixed, mixed, mixed, list<QueryResult>> one {@link QueryResult} per statement, in order; the
+     *                                                           results are empty (see {@link QueryResult})
      * @throws InvalidArgumentException as {@link named()}
      * @throws SqlException when a statement fails; the others are rolled back (on MySQL DDL cannot be rolled back)
      */
@@ -501,8 +502,8 @@ final class Database implements QueryRunner{
     }
 
     /**
-     * Calls the handler for failures that nobody awaits: the flush of the tick that could not write entities, a flush
-     * that a finder started, a query callback that threw. They are logged as well (at most once every 30 seconds for
+     * Calls the handler for failures that nobody awaits: the tick flush that could not write entities, a flush
+     * that a finder started, a query started with {@link async()} whose `then()` has no error callback. They are logged as well (at most once every 30 seconds for
      * the same message). Use it to alert, count or keep a copy of the entities that were dropped. Only a database that
      * was opened with {@link create()} has such failures.
      *

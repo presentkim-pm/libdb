@@ -27,6 +27,8 @@ declare(strict_types=1);
 namespace kim\present\libdb\tests;
 
 use Generator;
+use Closure;
+use kim\present\libdb\entity\FlushScheduler;
 use kim\present\libdb\Database;
 use kim\present\libdb\DatabaseConfig;
 use kim\present\libdb\entity\EntityContext;
@@ -301,6 +303,40 @@ final class EntityConcurrencyTest extends TestCase{
     }
 
     // ---- when the next flush runs ----
+
+    public function testAChangeSchedulesOneTaskWithADelayOfZeroTicksAndEveryChangeBeforeItRunsSharesIt() : void{
+        // the contract of the docs ("tick flush"): a task with a delay of 0 ticks, which PocketMine runs at the start of the
+        // next tick; whatever changes before it runs is part of the same flush
+        $log = new class(){
+            /** @var list<int> */
+            public array $delays = [];
+            /** @var list<Closure() : void> */
+            public array $tasks = [];
+            public int $flushes = 0;
+        };
+        $scheduler = new FlushScheduler(
+            static function(int $ticks, Closure $run) use ($log) : Closure{
+                $log->delays[] = $ticks;
+                $log->tasks[] = $run;
+                return static function() : void{
+                };
+            },
+            static function() use ($log) : void{
+                ++$log->flushes;
+            },
+            static fn() : float => 1000.0,
+            static fn() : bool => false
+        );
+        $scheduler->requestSoon();
+        $scheduler->requestSoon();
+        $scheduler->requestSoon();
+        self::assertSame([0], $log->delays, "three changes before the task runs are one task, scheduled with a delay of 0");
+        self::assertSame(0, $log->flushes, "nothing is sent at the moment of the change");
+        $log->tasks[0]();
+        self::assertSame(1, $log->flushes);
+        $scheduler->requestSoon();
+        self::assertSame([0, 0], $log->delays, "a change after the flush schedules the next one");
+    }
 
     public function testANewChangeDuringTheBackoffBringsTheFlushForwardButNotToTheNextTick() : void{
         $clock = new FakeClock();

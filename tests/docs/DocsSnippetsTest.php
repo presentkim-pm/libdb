@@ -36,6 +36,7 @@ use kim\present\libdb\entity\EntityFlushException;
 use kim\present\libdb\entity\EntityRepository;
 use kim\present\libdb\SqlException;
 use kim\present\libdb\tests\docs\snippets\CoinTransactions;
+use kim\present\libdb\tests\docs\snippets\GiveCoins;
 use kim\present\libdb\tests\docs\snippets\LoadOrCreate;
 use kim\present\libdb\tests\docs\snippets\OutcomeUnknown;
 use kim\present\libdb\tests\docs\snippets\PlayerRow;
@@ -226,6 +227,20 @@ final class DocsSnippetsTest extends TestCase{
         self::assertSame(1, GeneratorRunner::await($repo->count()));
     }
 
+    // ---- docs/getting-started.md ----
+
+    public function testACommandChangesCoinsOfALoadedRowAndOfANewOne() : void{
+        $repo = $this->playerTable();
+        // a player who is not in the table yet gets a row; one whose row is loaded keeps the same object
+        self::assertSame(5, GeneratorRunner::await(GiveCoins::give($repo, "u-1", 5)));
+        $loaded = GeneratorRunner::await($repo->findOrCreate(["uuid" => "u-1"]));
+        self::assertInstanceOf(PlayerRow::class, $loaded);
+        self::assertSame(12, GeneratorRunner::await(GiveCoins::give($repo, "u-1", 7)));
+        self::assertSame(12, $loaded->coins);
+        self::assertSame(12, GeneratorRunner::await($this->db->raw("SELECT coins FROM snippet_players WHERE uuid = 'u-1'")->fetchValue()));
+        self::assertSame(1, GeneratorRunner::await($repo->count()));
+    }
+
     // ---- the pages show the snippets as they are ----
 
     /** @return array<string, array{string, string, string}> page, snippet file, region */
@@ -237,6 +252,7 @@ final class DocsSnippetsTest extends TestCase{
             "transfer recipe" => ["docs/errors.md", "OutcomeUnknown.php", "transfer"],
             "shutdown" => ["docs/errors.md", "Shutdown.php", "shutdown"],
             "findOrCreate recovery" => ["docs/multi-server.md", "LoadOrCreate.php", "load"],
+            "coins from a command" => ["docs/getting-started.md", "GiveCoins.php", "give"],
         ];
     }
 

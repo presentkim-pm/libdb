@@ -22,7 +22,7 @@ These are covered by the policy. Everything else may change in any release.
 
 | Package | Public classes |
 |---------|----------------|
-| `kim\present\libdb` | `Async`; `Database` (its methods that are not tagged `@internal`); `DatabaseConfig`; `DatabaseStats`; `DialectType` (an enum: a new case is not a breaking change, see below); `MysqlSsl`; `QueryRunner` (the interface that Database and Transaction implement, so that you can accept either one, for example in `RawQuery::using()`; do not implement it yourself, its methods are `@internal` and libdb may add to them); `Transaction`; `SqlException` (its getters and `is...()` methods; its constructor and the `fromSqlite()`, `fromMysql()` and `workerUnavailable()` factories are `@internal`: only libdb's drivers create it); the other exceptions `DatabaseException`, `DatabaseClosedException` and `SchemaMismatchException` |
+| `kim\present\libdb` | `Async`; `Database` (its methods that are not tagged `@internal`); `DatabaseConfig`; `DatabaseStats`; `DialectType` (an enum: a new case is not a breaking change, see below); `MysqlSsl`; `QueryResult` (what `namedBatch()` returns, one per statement: read its properties, never create it; its constructor is `@internal`); `QueryRunner` (the interface that Database and Transaction implement, so that you can accept either one, for example in `RawQuery::using()`; do not implement it yourself, its methods are `@internal` and libdb may add to them); `Transaction`; `SqlException` (its getters and `is...()` methods; its constructor and the `fromSqlite()`, `fromMysql()` and `workerUnavailable()` factories are `@internal`: only libdb's drivers create it); the other exceptions `DatabaseException`, `DatabaseClosedException` and `SchemaMismatchException` |
 | `kim\present\libdb\entity` | `Entity` (the property magic `__get()`, `__set()`, `__isset()` and `__unset()` is `@internal` and explained in the class description; `__clone()` throws for a managed entity), `EntityRepository`, `EntityQuery`; the exceptions `EntityFlushException`, `EntityRowMissingException` and `StaleEntityException` |
 | `kim\present\libdb\entity\attribute` | `AutoIncrement`, `Blob`, `CaseInsensitive`, `ColumnName`, `Counter`, `Id`, `Index`, `Json`, `Long`, `TableName`, `Text`, `Transient`, `Unique`, `UniqueIndex`, `Varchar`, `Version` |
 | `kim\present\libdb\schema` | `Column`, `ReferenceOption`, `SchemaInspector`, `Table` |
@@ -33,7 +33,7 @@ A test (`ApiReferenceTest`) compares the class names in this table with the gene
 class that becomes public (or stops being public) fails the build until this table is updated.
 
 **Not public**, whatever the visibility says: classes and methods tagged `@internal`, and the packages `driver`,
-`thread`, `dialect`, `psf` and `migration`. This includes the engine classes of the `entity` package (store, context, flush
+`thread`, `dialect`, `psf` and `migration`. The `schema\type` classes (`ColumnType` and its subclasses) are internal too: `Table::column()` is protected API for table classes and takes one, but you create columns with `integer()`, `varchar()` and the other `Table` methods. This includes the engine classes of the `entity` package (store, context, flush
 scheduler, state) and `Telemetry`. The `Database` methods `getDialect()`, `run()` and `runBatch()` are `public` only so
 that libdb's own classes can call them; they are tagged `@internal` and not covered. `Database::migrate()` is public even
 though `Migrator`, the class behind it, is not. [The API reference](reference.md) lists exactly what is public.
@@ -201,8 +201,10 @@ Whoever tags goes through this list, in order. Nothing is skipped because "it is
    release, the sentences on this page and in the Changelog that say it is not tagged yet.
 5. **Tag** the commit with the bare version, no `v` (`0.1.0`), as an annotated tag, and push it. The version is in the tag
    and the Changelog only: `composer.json` carries no `version` key.
-6. **Packagist** takes the tag from the GitHub webhook. Open the package page and check that the new version is listed
-   with the right commit. For the first release, submit the repository on Packagist once before.
+6. **Packagist** takes the tag from the GitHub webhook. The package `presentkim/libdb` is already on Packagist (it is
+   listed there as `dev-main`, which `repo.packagist.org` serves), so nothing has to be submitted for the first release.
+   Open the package page and check that the new version is listed with the right commit; if the webhook is missing, use
+   "Update" on that page once.
 7. **Check the install** from a clean directory: `composer require presentkim/libdb:~<minor>` finds the version, and the
    test plugin of Getting started builds with it.
 

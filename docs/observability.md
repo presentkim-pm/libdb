@@ -83,7 +83,7 @@ query. The time includes the wait for a free connection, so a long time with a f
 ## Errors that nobody awaits
 
 ```php
-// the flush of a tick, a flush that a finder started, a query without an error callback
+// the tick flush, a flush that a finder started, an async()->then() query without an error callback
 $db->onError(function(\kim\present\libdb\DatabaseException $e) : void{
     $this->getLogger()->emergency("database trouble: " . $e->getMessage());
 });
