@@ -42,15 +42,9 @@ use mysqli_stmt;
  * @internal
  */
 final class MysqlDriver implements Driver{
-    /** Error numbers of a connection that the server dropped: "server has gone away" and "lost connection". */
-    private const array CONNECTION_LOST = [2006, 2013, 4031];
-    /**
-     * Error numbers that say the statement never reached the server, so it is safe to run it again on a new
-     * connection: "server has gone away", and "disconnected because of inactivity" (MySQL 8 `interactive_timeout`).
-     */
-    private const array NEVER_SENT = [2006, 4031];
-
     private ?mysqli $mysqli = null;
+    /** @var int hrtime(true) of the last time that the connection was used successfully or opened */
+    private int $lastUsed = 0;
     /** The transaction of the connection, tracked from the statements that were run. */
     private readonly TransactionTracker $transaction;
     /** @var StatementCache<mysqli_stmt> prepared statements of the current connection */
@@ -81,10 +75,11 @@ final class MysqlDriver implements Driver{
         while(true){
             $started = hrtime(true);
             try{
+                $this->probeIfIdle();
                 return $this->executeOnce($this->connection(), $query);
             }catch(mysqli_sql_exception $e){
                 $code = (int) $e->getCode();
-                if(!in_array($code, self::CONNECTION_LOST, true)){
+                if(!ConnectionLossPolicy::isConnectionLost($code)){
                     //a deadlock rolled back the whole transaction, not just this statement
                     $this->transaction->statementFailed($code);
                     throw SqlException::fromMysql($e->getMessage(), $query->sql, $code, $e);
@@ -93,23 +88,26 @@ final class MysqlDriver implements Driver{
                 //That transaction is poisoned: its next statements fail instead of running one by one on the new
                 //connection outside of any transaction, and its COMMIT fails
                 $wasInTransaction = $this->transaction->connectionLost();
-                $this->mysqli = null;
-                //statements belong to the dead connection
-                $this->cache->clear();
-                //2006 means the statement never reached the server, so running it again on a new connection is safe.
-                //2013 means the connection broke while the server was working on it: the statement may have been
-                //applied (a lost COMMIT may even have committed), so it is reported instead of being run again
+                $this->discardConnection();
                 //mysqlnd also reports a read timeout as 2006, after the statement was sent: that is a 2013 in disguise
                 $timedOut = $this->config->readTimeout > 0 && (hrtime(true) - $started) / 1e9 >= $this->config->readTimeout - 0.05;
-                if($timedOut){
-                    $code = 2013;
-                }
-                if(in_array($code, self::NEVER_SENT, true) && !$wasInTransaction && !$retried){
+                $code = ConnectionLossPolicy::effectiveCode($code, $timedOut);
+                //the number alone does not prove that the statement was never sent (a proxy or a failover can drop a
+                //connection after it took the statement), so only a SELECT is run again. A write is reported as
+                //outcome unknown. The idle probe makes this rare: a dead idle connection is replaced before the
+                //statement of the caller is sent
+                $action = ConnectionLossPolicy::decide(
+                    $code,
+                    $query->mode,
+                    $wasInTransaction,
+                    $retried,
+                    TransactionTracker::isCommitStatement($query->sql)
+                );
+                if($action === LostConnectionAction::RERUN){
                     $retried = true;
                     continue;
                 }
-                $lostCommit = TransactionTracker::isCommitStatement($query->sql);
-                $unknown = $code === 2013 && ($lostCommit || (!$wasInTransaction && $query->mode !== QueryMode::SELECT));
+                $unknown = $action === LostConnectionAction::FAIL_UNKNOWN;
                 throw SqlException::fromMysql(
                     $unknown ? "Outcome unknown, the connection was lost: " . $e->getMessage() : $e->getMessage(),
                     $query->sql,
@@ -119,6 +117,38 @@ final class MysqlDriver implements Driver{
                 );
             }
         }
+    }
+
+    /**
+     * Sends a cheap statement of the driver's own when the connection has been idle for a while, so that a connection
+     * that the server dropped is replaced before the statement of the caller is sent: nothing of the caller's was
+     * sent, so nothing can be applied twice. Not inside a transaction.
+     */
+    private function probeIfIdle() : void{
+        $mysqli = $this->mysqli;
+        if($mysqli === null){
+            return;
+        }
+        $idle = hrtime(true) - $this->lastUsed;
+        if(!ConnectionLossPolicy::needsProbe($idle, $this->transaction->isOpen())){
+            return;
+        }
+        try{
+            $mysqli->query(ConnectionLossPolicy::PROBE_SQL);
+            $this->lastUsed = hrtime(true);
+        }catch(mysqli_sql_exception $e){
+            if(ConnectionLossPolicy::isConnectionLost((int) $e->getCode())){
+                //the next call of connection() opens a new connection
+                $this->discardConnection();
+            }
+            //any other error is left to the statement of the caller
+        }
+    }
+
+    private function discardConnection() : void{
+        $this->mysqli = null;
+        //statements belong to the dead connection
+        $this->cache->clear();
     }
 
     public function executeBatch(array $queries, bool $wrap) : array{
@@ -189,6 +219,7 @@ final class MysqlDriver implements Driver{
         }
         $this->cache->clear();
         $this->mysqli = $mysqli;
+        $this->lastUsed = hrtime(true);
     }
 
     /**
@@ -201,6 +232,7 @@ final class MysqlDriver implements Driver{
                 $result->free();
             }
             $this->transaction->afterStatement($query->sql);
+            $this->lastUsed = hrtime(true);
             return new QueryResult();
         }
 
@@ -243,6 +275,7 @@ final class MysqlDriver implements Driver{
             }
         }
         $this->transaction->afterStatement($query->sql);
+        $this->lastUsed = hrtime(true);
         return $queryResult;
     }
 

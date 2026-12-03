@@ -120,6 +120,53 @@ final class MysqlDatabaseTest extends TestCase{
         }
     }
 
+    public function testAWriteOnAKilledConnectionIsNotRunAgain() : void{
+        $this->killTheConnection();
+        try{
+            GeneratorRunner::await($this->db->raw("INSERT INTO libdb_t (name) VALUES ('once')")->insertId());
+            self::fail("expected the write on a dead connection to fail");
+        }catch(SqlException $e){
+            // 2006 (or 2013 on some clients): either way libdb cannot know that the statement was not sent
+            self::assertTrue($e->isOutcomeUnknown());
+            self::assertFalse($e->isTransient());
+        }
+        // the connection is replaced, and the failed statement was not run on the new one
+        self::assertEquals(
+            0,
+            GeneratorRunner::await($this->db->raw("SELECT COUNT(*) FROM libdb_t WHERE name = 'once'")->fetchValue())
+        );
+    }
+
+    public function testASelectOnAKilledConnectionIsRunAgain() : void{
+        $this->killTheConnection();
+        try{
+            self::assertEquals(1, GeneratorRunner::await($this->db->raw("SELECT 1")->fetchValue()));
+        }catch(SqlException $e){
+            // 2013 ("lost connection") is not a "never sent" code, so the client of this server is not retried
+            self::assertSame(2013, $e->getErrorCode());
+            self::assertFalse($e->isOutcomeUnknown());
+        }
+    }
+
+    /** Ends the connection of the database from the server side, as a restart or `wait_timeout` would. */
+    private function killTheConnection() : void{
+        $id = GeneratorRunner::await($this->db->raw("SELECT CONNECTION_ID()")->fetchValue());
+        self::assertIsNumeric($id);
+        $other = new \mysqli(
+            self::env("LIBDB_MYSQL_HOST", "127.0.0.1"),
+            self::env("LIBDB_MYSQL_USER", "root"),
+            self::env("LIBDB_MYSQL_PASSWORD", ""),
+            self::env("LIBDB_MYSQL_SCHEMA", "libdb_test")
+        );
+        try{
+            $other->query("KILL " . (int) $id);
+        }finally{
+            $other->close();
+        }
+        // the server closes the killed connection a moment later
+        usleep(200_000);
+    }
+
     public function testUniqueViolationIsRecognized() : void{
         GeneratorRunner::await($this->db->raw("CREATE UNIQUE INDEX libdb_t_name ON libdb_t (name)")->run());
         GeneratorRunner::await($this->db->raw("INSERT INTO libdb_t (name) VALUES ('a')")->run());
