@@ -175,7 +175,8 @@ final class NamedQueriesTest extends TestCase{
     public function testNamedBatchReturnsOneEmptyResultPerStatement() : void{
         // the documented contract of the public QueryResult: the list is as long as the statement list, the results are empty
         $results = Sync::run($this->db->namedBatch("homes.init"));
-        self::assertGreaterThanOrEqual(2, count($results));
+        // homes.init has two statements in the SQLite fixture and one in the MySQL fixture
+        self::assertCount(TestDatabase::isMysql() ? 1 : 2, $results);
         foreach($results as $result){
             self::assertSame([], $result->rows);
             self::assertSame(0, $result->affectedRows);
