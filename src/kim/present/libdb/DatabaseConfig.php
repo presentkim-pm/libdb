@@ -47,7 +47,7 @@ final readonly class DatabaseConfig{
     /** The default of {@link $connectTimeout}, in seconds. */
     public const int DEFAULT_CONNECT_TIMEOUT = 5;
     /** The default of {@link $readTimeout}, in seconds. */
-    public const int DEFAULT_READ_TIMEOUT = 30;
+    public const int DEFAULT_READ_TIMEOUT = 60;
 
     private function __construct(
         /** Which database it is: SQLite or MySQL. */
@@ -146,9 +146,12 @@ final readonly class DatabaseConfig{
      * @param int         $connectTimeout seconds to wait for the server to accept a connection
      * @param int         $readTimeout    seconds to wait for the answer to a statement; a statement that takes longer
      *                                    fails with a lost connection (outcome unknown), so raise it for slow
-     *                                    maintenance queries. 0 waits forever
+     *                                    maintenance queries. The default (60) is longer than the default MySQL
+     *                                    `innodb_lock_wait_timeout` (50), so a lock wait ends as a transient error
+     *                                    1205 and not as a timeout of the client. 0 waits forever
      * @param string      $socket         path of a unix socket to connect to instead of host and port, "" for TCP
-     * @param MysqlSsl|null $ssl          TLS settings, null for a plain connection
+     * @param MysqlSsl|null $ssl          TLS settings, null for a plain connection. `new MysqlSsl()` verifies the server
+     *                                    certificate against the CA bundle of the system
      * @param list<string> $initCommands  SQL run on every new connection, such as `SET time_zone = '+00:00'`
      * @param bool        $debugLog       whether to log every query with its time, see {@link $debugLog}
      *
@@ -229,12 +232,12 @@ final readonly class DatabaseConfig{
      * @configkey mysql.schema | string | required | database (schema) name, which must exist
      * @configkey mysql.socket | string | `""` | path of a unix socket to use instead of host and port
      * @configkey mysql.connect-timeout | int | `5` | seconds to wait for the server to accept a connection, at least 1
-     * @configkey mysql.read-timeout | int | `30` | seconds to wait for the answer to a statement; 0 waits forever
-     * @configkey mysql.ssl | bool or map | `false` | `true` for TLS with the system defaults, or a map of the keys below
-     * @configkey mysql.ssl.ca | string | `""` | path of the certificate authority file
+     * @configkey mysql.read-timeout | int | `60` | seconds to wait for the answer to a statement; 0 waits forever. Keep it above the `innodb_lock_wait_timeout` of the server (default 50)
+     * @configkey mysql.ssl | bool or map | `false` | `true` for TLS that verifies the server certificate against the CA bundle of the system, or a map of the keys below
+     * @configkey mysql.ssl.ca | string | `""` | path of the certificate authority file that signed the server certificate; empty uses the CA bundle of the system
      * @configkey mysql.ssl.cert | string | `""` | path of the client certificate
      * @configkey mysql.ssl.key | string | `""` | path of the client key
-     * @configkey mysql.ssl.verify | bool | `true` | verify the server certificate
+     * @configkey mysql.ssl.verify | bool | `true` | verify that the server certificate is signed by a trusted authority and matches the host. `false` encrypts but trusts anyone: only for tests
      * @configkey mysql.init-commands | list of string | `[]` | SQL run on every new connection, such as `SET time_zone = '+00:00'`
      *
      * @param mixed  $data       the config section (a missing `database:` key arrives here as null)

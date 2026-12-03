@@ -71,11 +71,17 @@ final class DatabaseConfigTest extends TestCase{
     public function testMysqlNetworkOptionsHaveSafeDefaults() : void{
         $config = DatabaseConfig::fromArray(["type" => "mysql", "mysql" => ["schema" => "s"]], "/data");
         self::assertSame(5, $config->connectTimeout);
-        self::assertSame(30, $config->readTimeout);
+        self::assertSame(60, $config->readTimeout);
         self::assertSame("", $config->socket);
         self::assertNull($config->ssl);
         self::assertSame([], $config->initCommands);
         self::assertFalse($config->debugLog);
+    }
+
+    public function testTheDefaultReadTimeoutIsLongerThanTheDefaultLockWaitOfMysql() : void{
+        //innodb_lock_wait_timeout is 50 seconds by default: a lock wait must end as the transient error 1205 first
+        $config = DatabaseConfig::fromArray(["type" => "mysql", "mysql" => ["schema" => "s"]], "/data");
+        self::assertGreaterThan(50, $config->readTimeout);
     }
 
     public function testMysqlNetworkOptionsAreRead() : void{
@@ -101,6 +107,13 @@ final class DatabaseConfigTest extends TestCase{
 
         $plain = DatabaseConfig::fromArray(["type" => "mysql", "mysql" => ["schema" => "s", "ssl" => true]], "/data");
         self::assertEquals(new MysqlSsl(), $plain->ssl);
+        //`ssl: true` verifies the certificate against the system CAs: verify is on and no CA file is named
+        self::assertNotNull($plain->ssl);
+        self::assertTrue($plain->ssl->verify);
+        self::assertSame("", $plain->ssl->ca);
+        //a section without `verify` verifies as well, only an explicit false turns it off
+        $section = DatabaseConfig::fromArray(["type" => "mysql", "mysql" => ["schema" => "s", "ssl" => ["ca" => "/etc/ca.pem"]]], "/data");
+        self::assertTrue($section->ssl?->verify);
         self::assertEquals($plain, DatabaseConfig::fromSerialized($plain->toSerialized()));
     }
 
