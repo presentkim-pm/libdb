@@ -35,6 +35,13 @@ use kim\present\libdb\schema\Table;
  * @internal
  */
 abstract class AbstractDialect implements Dialect{
+    /** Most parameters that libdb binds in one statement of its own, whatever the database accepts. */
+    private const int BATCH_PARAMS = 30000;
+
+    public function getBatchParams() : int{
+        return min(self::BATCH_PARAMS, $this->getMaxParams());
+    }
+
     /**
      * Returns the SQL literal for a default value.
      */

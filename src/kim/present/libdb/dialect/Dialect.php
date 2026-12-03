@@ -40,6 +40,18 @@ use kim\present\libdb\schema\Table;
 interface Dialect{
     public function getType() : DialectType;
 
+    /**
+     * The most parameters (`?`) that the database accepts in one statement: 65535 on MySQL, 32766 on SQLite 3.32 and
+     * newer, 999 on older SQLite.
+     */
+    public function getMaxParams() : int;
+
+    /**
+     * The most parameters that libdb binds in one statement of its own (multi-row INSERT, grouped UPDATE, lookup of
+     * several ids): {@link getMaxParams()}, but at most 30000.
+     */
+    public function getBatchParams() : int;
+
     /** Quotes a table, column or index name for use in SQL. */
     public function quoteIdentifier(string $name) : string;
 

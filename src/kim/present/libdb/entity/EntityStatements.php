@@ -45,10 +45,8 @@ use kim\present\libdb\schema\type\ColumnType;
 final class EntityStatements{
     /** Most rows of one multi-row INSERT. */
     private const int INSERT_ROWS = 500;
-    /** Most parameters of one multi-row INSERT, below the limit of SQLite (32766) and MySQL (65535). */
-    private const int INSERT_PARAMS = 30000;
     /** Most entities of one grouped UPDATE. */
-    public const int UPDATE_GROUP = 200;
+    private const int UPDATE_GROUP = 200;
     /** The most shapes of one kind that are remembered. */
     private const int MAX_SHAPES = 512;
 
@@ -205,6 +203,25 @@ final class EntityStatements{
     }
 
     /**
+     * The most entities that one grouped UPDATE takes: 200, fewer when the parameters (two per changed column and
+     * entity, plus one id) would exceed what the database accepts.
+     *
+     * @return int<1, max>
+     */
+    public function updateGroupSize(int $changedColumns) : int{
+        return max(1, min(self::UPDATE_GROUP, intdiv($this->dialect->getBatchParams(), 2 * max(1, $changedColumns) + 1)));
+    }
+
+    /**
+     * The most ids that one lookup of several rows takes: as many as the database accepts parameters, at most 30000.
+     *
+     * @return int<1, max>
+     */
+    public function lookupSize() : int{
+        return max(1, $this->dialect->getBatchParams());
+    }
+
+    /**
      * One UPDATE for several rows that changed the same properties: `SET c = CASE id WHEN ? THEN ? ... END WHERE id IN
      * (...)`.
      *
@@ -259,7 +276,7 @@ final class EntityStatements{
      */
     public function insertMany(array $names, array $rows) : array{
         [$head, $placeholders] = $this->insertShape($names);
-        $size = max(1, min(self::INSERT_ROWS, intdiv(self::INSERT_PARAMS, max(1, count($names)))));
+        $size = max(1, min(self::INSERT_ROWS, intdiv($this->dialect->getBatchParams(), max(1, count($names)))));
         $statements = [];
         foreach(array_chunk($rows, $size) as $chunk){
             $params = [];

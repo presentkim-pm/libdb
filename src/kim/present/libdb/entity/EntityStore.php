@@ -53,7 +53,7 @@ use WeakReference;
  * uses the one of the database store (`$base`), so that a row is one object whoever loads it.
  *
  * Every write method registers its effect when it is CALLED and returns a generator that only waits for the result,
- * so that a forgotten `yield from` still writes at the end of the tick. See entity-states.md for the states.
+ * so that a forgotten `yield from` still writes with the tick flush. See entity-states.md for the states.
  *
  * @internal use {@link EntityRepository}
  */
@@ -152,7 +152,7 @@ final class EntityStore{
         return $this->base ?? $this;
     }
 
-    /** Whether something is waiting that the flush of the tick sends. */
+    /** Whether something is waiting that the tick flush sends. */
     public function hasPending() : bool{
         return $this->dirty !== [] || $this->pending !== [] || $this->removals !== [];
     }
@@ -881,7 +881,7 @@ final class EntityStore{
         $writes = [];
         foreach($groups as $key => $items){
             $chunks = $this->context->isGroupingUpdates() && $statements->canGroup(array_keys($items[0][3]))
-                ? array_chunk($items, EntityStatements::UPDATE_GROUP)
+                ? array_chunk($items, $statements->updateGroupSize(count($items[0][3])))
                 : [];
             if($chunks === []){
                 foreach($items as $item){
@@ -1029,14 +1029,18 @@ final class EntityStore{
         foreach($suspects as [, , , , $id]){
             $ids[] = $id;
         }
-        $result = yield from $this->getRunner()->run($this->statements()->selectByIds(array_values(array_unique($ids))));
+        $statements = $this->statements();
         $idAlias = $this->meta->aliases[$this->meta->id->name];
         $idType = $this->meta->id->column->getType();
         $rows = [];
-        foreach($result->rows as $raw){
-            $rowId = $idType->fromDatabase($raw[$idAlias] ?? null);
-            if(is_int($rowId) || is_string($rowId)){
-                $rows[$rowId] = $raw;
+        // several lookups if the ids do not fit the parameters of one statement (999 on SQLite before 3.32)
+        foreach(array_chunk(array_values(array_unique($ids)), $statements->lookupSize()) as $chunk){
+            $result = yield from $this->getRunner()->run($statements->selectByIds($chunk));
+            foreach($result->rows as $raw){
+                $rowId = $idType->fromDatabase($raw[$idAlias] ?? null);
+                if(is_int($rowId) || is_string($rowId)){
+                    $rows[$rowId] = $raw;
+                }
             }
         }
         foreach($suspects as [$entity, $state, , , $id]){

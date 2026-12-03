@@ -44,8 +44,6 @@ use kim\present\libdb\SqlException;
 final class BatchInsertQuery{
     /** Most rows in one statement. */
     private const int CHUNK_SIZE = 500;
-    /** Most parameters in one statement, below the limit of SQLite (32766) and MySQL (65535). */
-    private const int MAX_PARAMS = 30000;
 
     private bool $orIgnore = false;
 
@@ -113,7 +111,7 @@ final class BatchInsertQuery{
         $placeholders = "(" . implode(", ", array_fill(0, count($names), "?")) . ")";
 
         $queries = [];
-        foreach(array_chunk($rows, max(1, min(self::CHUNK_SIZE, intdiv(self::MAX_PARAMS, count($names))))) as $chunk){
+        foreach(array_chunk($rows, max(1, min(self::CHUNK_SIZE, intdiv($dialect->getBatchParams(), count($names))))) as $chunk){
             $params = new ParamBag();
             foreach($chunk as $row){
                 foreach($row as $value){

@@ -38,6 +38,40 @@ use kim\present\libdb\schema\Table;
  * @internal
  */
 final class SqliteDialect extends AbstractDialect{
+    /** Parameters per statement before SQLite 3.32 (`SQLITE_MAX_VARIABLE_NUMBER` was 999). */
+    public const int LEGACY_MAX_PARAMS = 999;
+    /** Parameters per statement from SQLite 3.32 on. */
+    public const int MAX_PARAMS = 32766;
+    /** `SQLite3::version()['versionNumber']` of 3.32.0. */
+    public const int VERSION_32 = 3032000;
+
+    private readonly int $maxParams;
+
+    /**
+     * @param int|null $maxParams the parameter limit to assume, for tests; null reads the version of the SQLite
+     *                            library that PHP is linked to
+     */
+    public function __construct(?int $maxParams = null){
+        $this->maxParams = max(1, $maxParams ?? self::maxParamsOfThisLibrary());
+    }
+
+    /** The parameter limit of the SQLite library that is loaded, 999 if it cannot be told. */
+    public static function maxParamsOfThisLibrary() : int{
+        if(!class_exists(\SQLite3::class)){
+            return self::LEGACY_MAX_PARAMS;
+        }
+        return self::maxParamsOfVersion(\SQLite3::version()["versionNumber"]);
+    }
+
+    /** The default parameter limit of a SQLite version given as `3032000` for 3.32.0. */
+    public static function maxParamsOfVersion(int $versionNumber) : int{
+        return $versionNumber >= self::VERSION_32 ? self::MAX_PARAMS : self::LEGACY_MAX_PARAMS;
+    }
+
+    public function getMaxParams() : int{
+        return $this->maxParams;
+    }
+
     public function getType() : DialectType{
         return DialectType::SQLITE;
     }

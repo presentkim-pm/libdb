@@ -45,6 +45,10 @@ final class MysqlDialect extends AbstractDialect{
         return DialectType::MYSQL;
     }
 
+    public function getMaxParams() : int{
+        return 65535;
+    }
+
     public function quoteIdentifier(string $name) : string{
         return "`" . str_replace("`", "``", $name) . "`";
     }
