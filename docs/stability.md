@@ -196,7 +196,7 @@ Whoever tags goes through this list, in order. Nothing is skipped because "it is
 3. **The reference is regenerated:** `composer docs` and commit the result. `composer docs:check` is a CI step and must
    pass.
 4. **The pages that name a version are right.** [Compatibility](compatibility.md) (its table is checked against `run.sh`,
-   `ci.yml` and `composer.lock` by a test), the install lines of the README and of
+   `ci.yml` and `run.sh` by a test), the install lines of the README and of
    [Getting started](getting-started.md#step-0-require-libdb-before-and-after-the-first-release), and, for the **first**
    release, the sentences on this page and in the Changelog that say it is not tagged yet.
 5. **Tag** the commit with the bare version, no `v` (`0.1.0`), as an annotated tag, and push it. The version is in the tag

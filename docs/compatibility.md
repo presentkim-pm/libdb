@@ -7,7 +7,7 @@ automated tests run on, and which SQL features each one needs.
 > **Source of truth.** Every version on this page is what the commit that last changed this page says. It has no dates, and
 > it is not a promise about today: the versions that run are the ones in
 > [`ci.yml`](https://github.com/presentkim-pm/libdb/blob/main/.github/workflows/ci.yml),
-> [`tests/server/run.sh`](https://github.com/presentkim-pm/libdb/blob/main/tests/server/run.sh) and `composer.lock`. A test
+> [`tests/server/run.sh`](https://github.com/presentkim-pm/libdb/blob/main/tests/server/run.sh) and `composer.json`. A test
 > (`CompatibilityDocsTest`) fails when the pins in the table of [exact versions](#exact-versions-that-ci-runs) differ from
 > those files, so the table cannot drift unnoticed.
 
@@ -23,7 +23,7 @@ as well, see [the floating versions](#the-floating-versions-job).
 | PHP | 8.5 | **Tested** in three jobs: static analysis and the unit suite on SQLite, the `mysql` group on MySQL 8.4, and the real server (the PHP 8.5 ZTS binary of the same pinned release of pmmp/PHP-Binaries, SQLite and MySQL 8.4). **Not tested**: PHP 8.5 on MySQL 8.0 and 9.7 |
 | PHP | 8.3 and older | Not supported (libdb uses PHP 8.4 features) |
 | PocketMine-MP | axolotl-pm/PocketMine-MP **5.51.3** | **Tested**: a real server of that release runs libdb in CI (SQLite and MySQL, shaded and quick phar, PHP 8.4 and 8.5) |
-| PocketMine-MP | axolotl-pm/pocketmine-mp **5.51.2** | **Tested** for the unit tests only: it is the version in `composer.lock` that static analysis and PHPUnit compile and run against (`require-dev` says `^5.51`) |
+| PocketMine-MP | axolotl-pm/pocketmine-mp, newest `^5.51` | **Tested** for the unit tests only: static analysis and PHPUnit compile and run against the newest release that `require-dev` (`^5.51`) allows when the job runs. A library does not commit its `composer.lock`, so this is not pinned |
 | PocketMine-MP | axolotl-pm 5.51.0 to 5.51.1, and the newer ones | Built for ("5.51 and newer" is the minimum libdb declares), **not individually tested**. The newest release is run once a week by the [floating versions](#the-floating-versions-job) job, which does not block anything |
 | PocketMine-MP | stock `pocketmine/pocketmine-mp` 5.x | **Allowed by the constraint, not tested.** `composer.json` requires `pocketmine/pocketmine-mp ^5.0`, and `axolotl-pm/pocketmine-mp` declares that it replaces it, so a project that requires axolotl-pm already satisfies that line with it (that is what CI compiles against, from `require-dev`), while a project that requires neither gets the **stock** package. libdb uses only `PluginBase`, `Server`, the scheduler, `Thread` and the snooze sleeper, which stock 5.x also has, so it may work, but **no CI job runs against stock PocketMine**, and none against axolotl 5.0 to 5.50. Stock builds may ship a PHP older than 8.4, which libdb refuses. Test on your server first |
 | `pmmpthread`, worker threads | the one in the PHP binary of the pinned release (its CI log prints the version) | **Tested** by the CI job "Real server (PocketMine)": `Database::create()` with its worker threads, SQLite on one worker, MySQL on three. The other jobs use `createDirect()` and a fake executor |
@@ -44,8 +44,8 @@ as well, see [the floating versions](#the-floating-versions-job).
 | Server (real server job) | axolotl-pm/PocketMine-MP **5.51.3** | `SERVER_VERSION` in `run.sh` |
 | php-scoper (shaded build) | humbug/php-scoper **0.18.20** | `SCOPER_VERSION` in `run.sh` |
 | PHP for the unit and MySQL jobs | the newest 8.4 and 8.5 that `shivammathur/setup-php` installs: **not pinned** | `ci.yml` |
-| Unit tests: PocketMine-MP | axolotl-pm/pocketmine-mp **5.51.2** | `composer.lock` |
-| Unit tests: tools | PHPUnit 12.5.45, PHPStan 2.3.7 | `composer.lock` |
+| Unit tests: PocketMine-MP | the newest axolotl-pm/pocketmine-mp `^5.51` when the job runs: **not pinned** (no committed `composer.lock`) | `require-dev` in `composer.json` |
+| Unit tests: tools | the newest PHPUnit and PHPStan that `require-dev` allows: **not pinned** | `require-dev` in `composer.json` |
 | MySQL | the image tags `mysql:8.0`, `mysql:8.4`, `mysql:9.7` as of the commit that last changed this table (a tag moves with the patch releases of that line: **not pinned to a patch version**) | `ci.yml` |
 
 What is pinned never changes by itself, so a green run says the same thing next week. The two rows "not pinned" (the PHP of
@@ -86,7 +86,7 @@ stock PocketMine-MP.
 
 ## Which PocketMine-MP versions a libdb version follows
 
-libdb `0.x` is built for axolotl-pm/PocketMine-MP 5.51 and newer, and tested on 5.51.3 (server) and 5.51.2 (unit tests). A change in PocketMine-MP that libdb
+libdb `0.x` is built for axolotl-pm/PocketMine-MP 5.51 and newer, and tested on 5.51.3 (real server) and the newest 5.51+ (unit tests). A change in PocketMine-MP that libdb
 cannot follow (a removed class, a different thread API) is handled like a new minimum: libdb raises its minimum in a
 minor version with a `Breaking:` entry in the Changelog, never in a patch ([Stability](stability.md#platform-versions)).
 Until then libdb is not promised to work on a newer PocketMine-MP than the ones above.

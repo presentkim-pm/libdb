@@ -30,7 +30,7 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * docs/compatibility.md names the versions that CI runs. This keeps the page and its sources (tests/server/run.sh,
- * .github/workflows/ci.yml and composer.lock) from drifting apart, and keeps dates out of the page.
+ * .github/workflows/ci.yml) from drifting apart, and keeps dates out of the page.
  */
 final class CompatibilityDocsTest extends TestCase{
     private string $page = "";
@@ -54,24 +54,6 @@ final class CompatibilityDocsTest extends TestCase{
         self::assertNotSame([], $tags);
         foreach($tags as $tag){
             self::assertStringContainsString("mysql:" . $tag, $this->page, "ci.yml runs mysql:$tag, the page does not name it");
-        }
-    }
-
-    public function testTheLockedToolVersionsAreOnThePage() : void{
-        $lock = json_decode($this->read("composer.lock"), true);
-        self::assertIsArray($lock);
-        $versions = [];
-        foreach(["packages", "packages-dev"] as $key){
-            $list = $lock[$key] ?? [];
-            foreach(is_array($list) ? $list : [] as $package){
-                if(is_array($package) && is_string($package["name"] ?? null) && is_string($package["version"] ?? null)){
-                    $versions[$package["name"]] = $package["version"];
-                }
-            }
-        }
-        foreach(["phpunit/phpunit" => "PHPUnit ", "phpstan/phpstan" => "PHPStan ", "axolotl-pm/pocketmine-mp" => "axolotl-pm/pocketmine-mp **"] as $name => $prefix){
-            self::assertArrayHasKey($name, $versions);
-            self::assertStringContainsString($prefix . $versions[$name], $this->page, "composer.lock has $name " . $versions[$name]);
         }
     }
 
