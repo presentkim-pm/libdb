@@ -14,16 +14,52 @@ Words that you may not know (*tick*, *flush*, *batch*, *managed*, *identity map*
 
 ## Before you start
 
-- **PHP 8.4.** libdb needs it, so your server must run PHP 8.4: run `php -v` on the server to check. Many hosts still ship PHP 8.2 or 8.3 with PocketMine-MP
-  5: ask your host, or use a PocketMine build that bundles 8.4 (for example
-  [axolotl-pm/PocketMine-MP](https://github.com/axolotl-pm/PocketMine-MP)).
+- **PHP 8.4.** libdb needs it, so the PHP that **starts your server** must be 8.4. See
+  [Getting PHP 8.4](#getting-php-84) below: it is the first thing to check.
 - PHP extensions: `sqlite3` for SQLite, `mysqli` for MySQL. The server's own build already has `pmmpthread`.
 - libdb is a *virion*: a library that is packed into your plugin's phar. A plugin that is only a folder of `.php`
   files does **not** contain libdb and cannot load it. [Section 6](#6-run-it-on-a-server) shows how to get it in, for a
-  quick test and for a release. The easiest way is the
+  quick test (a short `build.php` script) and for a release. The easiest way for a release is the
   [plugin template](https://github.com/presentkim-pm/plugin-template), which does the packing for you.
+- **Composer** on your development machine, to download libdb into the plugin ([section 6](#6-run-it-on-a-server)).
+  libdb has no release yet, so [section 6](#6-run-it-on-a-server) also says how to require it before `0.1.0` exists.
 - Commands that a plugin handles are declared in `plugin.yml`. PocketMine calls `PluginBase::onCommand()` for the ones
   that are declared there, and the method returns `true` when it handled the command (see the file below).
+
+## Getting PHP 8.4
+
+PocketMine-MP starts with the PHP binary that **its own start script** runs (`start.sh` or `start.cmd`), which is often
+not the `php` of your shell. With the official PocketMine-MP binaries that PHP lives in the server's `bin/` folder.
+Check the one that matters, and do not trust `php -v` of another PHP:
+
+```sh
+./bin/php7/bin/php -v     # the path depends on your install: use the php that start.sh runs
+```
+
+If it prints 8.4 or newer, go on. If it prints 8.3 or older:
+
+1. **Use PHP 8.4 binaries for PocketMine-MP.** The official PHP builds of the PocketMine-MP project are published on the
+   [releases page of pmmp/PHP-Binaries](https://github.com/pmmp/PHP-Binaries/releases) (one archive per platform, with
+   `pmmpthread` and the other extensions built in). Download the PHP 8.4 archive for your platform, unpack it into the
+   server folder so that it replaces the old `bin/` folder, and start the server again. The official installer
+   (`curl -sL https://get.pmmp.io | bash -s -`) downloads such a build together with the server. Which PHP version a
+   given PocketMine-MP release is built with differs between releases, and libdb's CI does not run on stock PocketMine-MP
+   ([Compatibility](compatibility.md)), so read the version your `php -v` prints, not this page.
+2. **Or run [axolotl-pm/PocketMine-MP](https://github.com/axolotl-pm/PocketMine-MP)**, the server that libdb is tested
+   on, with a PHP 8.4 build.
+3. **On a host** that you do not control: ask the host for a PHP 8.4 runtime for the server, or use a host that offers one.
+
+What you see on an older PHP: libdb declares `"php": "^8.4"`, so the Composer autoloader of your plugin refuses to load
+it and the plugin does not start. The message comes from Composer's platform check and ends with the PHP version that
+you run:
+
+```
+Composer detected issues in your platform: Your Composer dependencies require a PHP version ">= 8.4.0". You are running 8.3.6.
+```
+
+(It is thrown as a `RuntimeException` the first time `vendor/autoload.php` is loaded. If you built the phar with
+Composer's platform check switched off, there is no such friendly message: use the PHP version check above instead.)
+This does not stop PocketMine-MP itself: the server may run fine on that older PHP, only your plugin fails.
 
 ## await-generator in 2 minutes
 
@@ -44,7 +80,8 @@ Await::f2c(function() : \Generator{
   `\Generator` object. Something has to drive that object.
 - `Await::f2c(fn)` ("function to callback") calls your function, runs it until it needs to wait, and returns at once.
   The rest of the function runs later, on the server thread, when the answer has arrived. Use it at the places where
-  PocketMine calls you: `onEnable`, event handlers, commands.
+  PocketMine calls you: `onEnable`, event handlers, commands. It returns an `Await` object that the examples ignore:
+  you do not need it, the function runs whether you keep it or not.
 - `yield from <libdb call>` waits for the answer and gives you the result. It is only legal inside such a generator
   function. Use `Await::g2c($generator)` if you already hold a generator instead of a function.
 - Everything libdb returns that needs the database (`findById()`, `save()`, `$db->raw(...)->fetchAll()`,
@@ -81,7 +118,7 @@ api: 5.0.0
 main: coinshomes\Main
 commands:
   coins:
-    description: Show your coins, or add some (a demo)
+    description: Show your coins (the add form is a demo, remove it before you publish)
     usage: /coins [add <amount>]
   sethome:
     description: Save your position as a home
@@ -122,6 +159,10 @@ database:
 An entity is a class whose public properties are the columns of a table. libdb creates the table from it.
 
 ```php
+<?php
+
+declare(strict_types=1);
+
 namespace coinshomes;
 
 use kim\present\libdb\entity\attribute\Id;
@@ -142,6 +183,10 @@ One row per player: the uuid is the id and the coins are a number. A player has 
 owner as its id (an entity has exactly one `#[Id]`). It gets a made-up number instead, and the owner is a plain column.
 
 ```php
+<?php
+
+declare(strict_types=1);
+
 namespace coinshomes;
 
 use kim\present\libdb\entity\attribute\AutoIncrement;
@@ -186,18 +231,29 @@ its namespace.
 
 ## 3. Main.php: the whole file
 
+> [!WARNING]
+> **Remove the `/coins add` branch before you publish this plugin.** It is a demo: it lets any player give himself coins.
+> The comment `DEMO ONLY, REMOVE BEFORE YOU PUBLISH` in the file marks the `if` to delete, and `plugin.yml` shows the
+> `add` form in the usage line of `/coins`. Everything else on this page is meant to be kept.
+
 This is the complete `src/coinshomes/Main.php`, with every `use` line, ready to copy. The parts are explained below it.
 The namespaces to remember: the database, the config and `DatabaseException` are in `kim\present\libdb`, entities and
 `EntityFlushException` in `kim\present\libdb\entity`.
 
 ```php
+<?php
+
+declare(strict_types=1);
+
 namespace coinshomes;
 
 use Generator;
 use InvalidArgumentException;
 use kim\present\libdb\Database;
+use kim\present\libdb\DatabaseClosedException;
 use kim\present\libdb\DatabaseException;
 use kim\present\libdb\entity\EntityFlushException;
+use LogicException;
 use pocketmine\command\Command;
 use pocketmine\command\CommandSender;
 use pocketmine\event\Listener;
@@ -290,7 +346,12 @@ final class Main extends PluginBase implements Listener{
             // evict() returns false when a finder handed the object out again meanwhile: the player rejoined while
             // the quit was being saved, and the object stays in use
             if(!isset($this->players[$uuid])){
-                $repo->evict($data);
+                try{
+                    $repo->evict($data);
+                }catch(LogicException | DatabaseClosedException){
+                    // evict() throws when the object changed again after the save (a LogicException) or when the
+                    // database was closed meanwhile. Both are harmless here: the object is freed by the garbage collector
+                }
             }
         });
     }
@@ -308,9 +369,12 @@ final class Main extends PluginBase implements Listener{
                 // used rarely, so the commands below query it each time instead of caching it.
                 $data = $this->players[$uuid] ?? null;
                 if($data === null){
-                    $sender->sendMessage("Your data is still loading");
+                    $sender->sendMessage("Your data is still loading, try again in a moment");
                     return true;
                 }
+                // DEMO ONLY, REMOVE BEFORE YOU PUBLISH: this branch lets any player give himself coins. Delete the whole
+                // "if" below (and the "add" part of the command in plugin.yml); a real plugin changes coins from its
+                // own game logic
                 if(($args[0] ?? "") === "add" && isset($args[1]) && ctype_digit($args[1])){
                     $data->coins += (int) $args[1]; // written at the end of the tick
                 }
@@ -422,6 +486,9 @@ final class Main extends PluginBase implements Listener{
   just waits a few milliseconds. The `try` / `catch` around it is only there to find out that it failed (a wrong
   password, a table that does not match the class), and then the plugin disables itself.
 - In `onDisable`, `$this->db` is not set when the config was rejected, so check it first.
+- `config.yml` has keys that you do not need to touch. `worker-limit` (MySQL connections), `queue-limit` and `debug-log`
+  are tuning knobs with good defaults, and this tutorial leaves them out; [Configuration](configuration.md) says when to
+  change them (almost never).
 - `onError()` receives failures that nobody awaits, such as a flush at the end of a tick. They are also logged.
 - `close()` in `onDisable` writes everything that is unsaved, **also the pending changes of the players who are still
   online**, waits for running queries and closes the connections. So the shutdown needs no extra save loop; the quit
@@ -445,6 +512,13 @@ final class Main extends PluginBase implements Listener{
   it still has an unsent change.
 - `evict()` returns `false` when a finder handed the object out again in the meantime: the player rejoined while the
   quit was saving. Then the object stays in use, so it must not be dropped.
+- **Can `evict()` throw in `onQuit`?** In theory yes, in two cases, and the example catches both. It throws a
+  `LogicException` when the object has an unsent change or a write in flight, and a `DatabaseClosedException` when the
+  database was closed. After `yield from $repo->save($data)` neither should happen: the continuation runs right after the
+  save finished, with no other server code in between, and `$data` was already removed from `$players`, so no command can
+  change it. They can still happen when the server is stopping (`close()` runs while the quit is saved) or when
+  another plugin holds the object. The `catch` makes the handler safe without hiding anything that matters: an object that
+  is not evicted is simply freed by the garbage collector later.
 - If you never evict, nothing breaks: entities are held weakly, so an object that nobody references is garbage
   collected, and the next `findOrCreate` loads it again.
 
@@ -455,16 +529,19 @@ player is **kept in memory**: loaded on join, kept in the `$players` map (the lo
 [identity map](glossary.md)), and read without a query. A home is used rarely (a few times per session),
 so `/home`, `/homes` and `/sethome` simply **query** each time, and answer when the database does. You could cache homes
 too, but then you have to keep the cache right when a home is added or removed; for rare data a query is simpler.
-A command that runs before the coins are loaded says "still loading".
+A command that runs before the coins are loaded says "still loading, try again in a moment". That lasts as long as one
+query takes (milliseconds on SQLite, a network round trip on MySQL), so a player who types the command by hand will
+almost never see it; if you want to be sure, send the message from your own code a moment after the row is loaded.
 
 **Commands and homes** (`onCommand`, `setHome`, `goHome`, `listHomes`)
 
 - `$data->coins += (int) $args[1];` is the whole "update". Assigning to a property of a stored entity marks it
   changed. libdb sends one `UPDATE` with the changed columns at the end of the tick, together with every other change
-  of that tick. (`/coins add` is a demo, so that you can see a change, and it lets anyone give himself coins: remove it
-  before you publish the plugin. A real plugin changes coins from its own game logic.)
+  of that tick. (`/coins add` is a demo, so that you can see a change: **remove it before you publish the plugin**, see the warning at
+  the top of this section. A real plugin changes coins from its own game logic.)
 - A home is found or created by `["owner" => $uuid, "name" => $name]`. Assigning the position afterwards works for a
-  found row and for a new, queued row alike.
+  found row and for a new, queued row alike. The world is stored by its **folder name** (`getFolderName()`), and
+  `getWorldByName()` of PocketMine looks a world up by the same folder name, so the two match: that is not a bug.
 - `setHome` ends with `yield from ...->save($home)` and sends "Home saved" only after it. Without the `save()` the
   message would come first and the INSERT would follow at the end of the tick, so a crash in between would lose a
   home the player was told about. Use this for anything the player must be able to rely on; for a change that does not
@@ -490,47 +567,152 @@ A command that runs before the coins are loaded says "still loading".
 
 The folder of section 1 is source code, not yet a plugin that can run: **libdb and await-generator are not in it**, and
 PocketMine only knows the classes of the plugin itself. Without them the server stops at the first use of
-`Database` with `Class "kim\present\libdb\Database" not found`. There are two ways to get them in.
+`Database` with `Class "kim\present\libdb\Database" not found`. This section gets them in, in two ways: a quick test
+phar for your own server (A), and a release with the libraries shaded (B). Both start with the same `composer.json`.
+
+### Step 0: require libdb (before and after the first release)
+
+Create `composer.json` in the plugin folder. **There is no tagged libdb release yet** (see
+[Stability](stability.md#versions)), so `"~0.1.0"` finds nothing until `0.1.0` is tagged: Composer answers
+`Could not find a matching version of package presentkim/libdb`. Until then require the development branch:
+
+```json
+{
+  "name": "yourname/coinshomes",
+  "require": {
+    "presentkim/libdb": "dev-main"
+  },
+  "replace": {
+    "pocketmine/pocketmine-mp": "*"
+  }
+}
+```
+
+- `dev-main` is the `main` branch of the repository. Composer accepts an explicit `dev-` constraint on a direct
+  requirement without a lower `minimum-stability`. If your Composer version still complains about stability, add
+  `"minimum-stability": "dev"` and `"prefer-stable": true` to the same file.
+- **When `0.1.0` is tagged,** change `"dev-main"` to `"~0.1.0"` (patch releases only, see
+  [Stability](stability.md#versions)), delete `minimum-stability` if you added it, and run
+  `composer update presentkim/libdb`. A plugin that you publish should depend on a tag, not on `dev-main`.
+- `replace` tells Composer that the server provides PocketMine-MP (libdb lists `pocketmine/pocketmine-mp` as a
+  requirement), so Composer does not download PocketMine into your plugin.
+
+Then run `composer install --no-dev` in the plugin folder. It creates `vendor/` with libdb and `sof3/await-generator`
+(add `--ignore-platform-req='ext-*'` if Composer complains about PHP extensions that your computer lacks).
 
 ### A. A quick test on your own server (no shading)
 
-Fine for trying this tutorial. (The autoloader line below is not part of the files above.) Do not publish a plugin built this way: two plugins that bundle different versions of
-the same library would clash.
+Fine for trying this tutorial. Do not publish a plugin built this way: two plugins that bundle different versions of the
+same library would clash.
 
-1. In the plugin folder, create `composer.json`:
+1. **Load the autoloader first.** Add this as the first line of `onEnable()` in `Main.php`, for this test only (it is
+   not part of the files above):
+   `require_once $this->getFile() . "vendor/autoload.php";`.
+   It also works inside a phar: `getFile()` is the path of the plugin, `phar://.../CoinsHomes.phar/` when the plugin
+   is a phar, with a slash at the end.
+2. **Make the phar.** PocketMine-MP loads a plugin from a `.phar` out of the box. The short script `build.php` (shown
+   below this list, and in
+   [`tests/docs/packaging`](https://github.com/presentkim-pm/libdb/tree/main/tests/docs/packaging)) packs the folder (it
+   needs `plugin.yml` and `vendor/` in it) and checks the result:
 
-   ```json
-   {
-     "name": "yourname/coinshomes",
-     "require": {
-       "presentkim/libdb": "~0.1.0"
-     },
-     "replace": {
-       "pocketmine/pocketmine-mp": "*"
-     }
-   }
+   ```sh
+   php -d phar.readonly=0 build.php CoinsHomes CoinsHomes.phar
    ```
 
-   libdb lists `pocketmine/pocketmine-mp` as a requirement. `replace` tells Composer that the server provides it, so it
-   does not download PocketMine into your plugin.
-2. Run `composer install --no-dev` in the plugin folder. It creates `vendor/` with libdb and `sof3/await-generator`
-   (with `--ignore-platform-req='ext-*'` if Composer complains about PHP extensions that your computer lacks).
-3. Load the autoloader first. Add this as the first line of `onEnable()` in `Main.php` (for this test only):
-   `require_once $this->getFile() . "/vendor/autoload.php";`
-4. Put the folder in the server's `plugins/` folder. A plain folder is only loaded when a folder-plugin loader is
-   installed: the [DevTools](https://github.com/pmmp/DevTools) plugin provides one, and it can also pack the folder into
-   a `.phar` with `/makeplugin CoinsHomes` (it includes `vendor/`). Or pack the folder yourself with PHP's `Phar` class.
+   You should see a line such as `CoinsHomes.phar: 1234 files, plugin.yml and vendor/autoload.php included: yes`. Without
+   `-d phar.readonly=0` PHP stops with `creating archive "CoinsHomes.phar" disabled by the php.ini setting phar.readonly`.
+   (Run on a copy of the quick start, the script packed `plugin.yml`, `resources/`, `src/` and `vendor/`.)
+3. **Copy `CoinsHomes.phar` to the server's `plugins/` folder** and continue with [Try it](#try-it).
+
+`build.php`, saved next to the plugin folder:
+
+```php
+<?php
+
+declare(strict_types=1);
+
+// Packs a plugin folder (plugin.yml, resources/, src/ and vendor/) into a .phar that PocketMine-MP can load.
+// Usage: php -d phar.readonly=0 build.php <plugin folder> <output.phar>
+$folder = $argv[1] ?? "";
+$output = $argv[2] ?? "";
+if($folder === "" || !str_ends_with($output, ".phar")){
+    fwrite(STDERR, "Usage: php -d phar.readonly=0 build.php <plugin folder> <output.phar>\n");
+    exit(1);
+}
+$root = realpath($folder);
+if($root === false || !is_file($root . "/plugin.yml")){
+    fwrite(STDERR, "There is no plugin.yml in " . $folder . "\n");
+    exit(1);
+}
+if(is_file($output)){
+    unlink($output);
+}
+$phar = new Phar($output);
+$phar->startBuffering();
+$phar->buildFromDirectory($root);
+$phar->stopBuffering();
+echo $output . ": " . count($phar) . " files, plugin.yml and vendor/autoload.php included: "
+    . (isset($phar["plugin.yml"]) && isset($phar["vendor/autoload.php"]) ? "yes" : "no") . "\n";
+```
+
+**Without a phar: the DevTools plugin.** PocketMine-MP loads plugins from a plain folder only when a folder-plugin
+loader is installed, and the DevTools plugin provides one (it also has a `/makeplugin` command that packs a loaded
+plugin folder into a phar, which makes `build.php` unnecessary). DevTools is itself a plugin that you install:
+
+1. Get `DevTools.phar` for your server version, from the DevTools project of PocketMine-MP (`pmmp/DevTools` on GitHub;
+   look there for its release downloads). Or build it from the server's source, which is how the server project builds
+   it: clone the server repository **with submodules** (`git clone --recursive https://github.com/axolotl-pm/PocketMine-MP`),
+   run `composer install`, then `composer make-devtools`. That script (see `composer.json` of the repository) runs
+   `php -dphar.readonly=0 tests/plugins/DevTools/src/ConsoleScript.php --make ./ --relative tests/plugins/DevTools --out plugins/DevTools.phar`,
+   so the phar appears in the `plugins/` folder of that checkout.
+2. Copy `DevTools.phar` into your server's `plugins/` folder and restart the server. The log then lists `DevTools`.
+3. Put the plugin folder (**with `vendor/` inside**, from Step 0) into `plugins/`, or run `/makeplugin CoinsHomes` and use
+   the phar that the command reports. (Not checked against a running DevTools here: its own README has the exact output folder.)
 
 ### B. A release (shaded phar)
 
 1. **Easiest: start from the [plugin template](https://github.com/presentkim-pm/plugin-template).** Put the files of
-   section 1 into its `src/` and `resources/`, run `composer require presentkim/libdb`, and let its release workflow
-   build the phar: it packs the Composer libraries and shades their namespaces for you (see
-   [the README](../README.md#install)).
-2. **Without the template,** build a phar that contains your `plugin.yml`, `resources/`, `src/` and `vendor/` (as in A,
-   `composer install --no-dev`), and shade `kim\present\libdb` and `SOFe\AwaitGenerator` into a namespace of your own with
-   a tool such as [php-scoper](https://github.com/humbug/php-scoper), in your code and in `vendor/` alike. Do not shade
-   `pocketmine\*`, `pmmp\thread\*` or the extensions. Entities are classes of your plugin, so they are shaded with it.
+   section 1 into its `src/` and `resources/`, require libdb as in Step 0, and let its release workflow build the phar:
+   it packs the Composer libraries and shades their namespaces for you (see [the README](../README.md#install)).
+2. **Without the template,** shade with [php-scoper](https://github.com/humbug/php-scoper). The idea: copy the plugin
+   to a build folder, `composer install --no-dev` there, let php-scoper rewrite `src/` **and** `vendor/` so that
+   `kim\present\libdb` and `SOFe\AwaitGenerator` become `coinshomes\libs\kim\present\libdb` and so on, regenerate the
+   autoloader, then pack with the same `build.php`. Two things must stay unshaded: `pocketmine\*` and `pmmp\*` (the
+   server), and your own namespace (`coinshomes`), so that `main:` in `plugin.yml` still matches.
+
+   `scoper.inc.php` (below this list), then the commands:
+
+   ```sh
+   rm -rf build && mkdir build
+   cp -r plugin.yml resources src composer.json composer.lock scoper.inc.php build/
+   composer install --no-dev --working-dir=build
+   cd build
+   php-scoper add-prefix --output-dir=../scoped --force      # reads scoper.inc.php of the current folder
+   cd ..
+   composer dump-autoload --working-dir=scoped --classmap-authoritative --no-dev
+   php -d phar.readonly=0 build.php scoped CoinsHomes.phar
+   ```
+
+   **Not verified here:** the php-scoper commands and the exclusions are the documented usage of php-scoper (`add-prefix`,
+   `--output-dir`, `--force`, `exclude-namespaces`), but they were not run against libdb (the CI of this repository does not
+   build a shaded plugin). Check the result: the phar must contain `vendor/` with the prefixed namespace, the log must say `Enabled CoinsHomes`, and `Class "..." not found` means that a
+   namespace was missed. Entities are classes of your plugin, so they are rewritten to use the shaded
+   `Entity` and attribute classes. The template of option 1 does all of this and is the tested path.
+
+`scoper.inc.php`, saved next to the plugin folder (it is copied into the build folder by the commands above):
+
+```php
+<?php
+
+declare(strict_types=1);
+
+// Settings for humbug/php-scoper (see docs/getting-started.md, "B. A release"): the libraries move into the
+// namespace "coinshomes\libs", the server's own classes and the plugin itself stay where they are.
+return [
+    "prefix" => "coinshomes\\libs",
+    "exclude-namespaces" => ["pocketmine", "pmmp", "coinshomes"]
+];
+```
 
 ### Try it
 

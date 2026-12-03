@@ -7,8 +7,10 @@ namespace coinshomes;
 use Generator;
 use InvalidArgumentException;
 use kim\present\libdb\Database;
+use kim\present\libdb\DatabaseClosedException;
 use kim\present\libdb\DatabaseException;
 use kim\present\libdb\entity\EntityFlushException;
+use LogicException;
 use pocketmine\command\Command;
 use pocketmine\command\CommandSender;
 use pocketmine\event\Listener;
@@ -101,7 +103,12 @@ final class Main extends PluginBase implements Listener{
             // evict() returns false when a finder handed the object out again meanwhile: the player rejoined while
             // the quit was being saved, and the object stays in use
             if(!isset($this->players[$uuid])){
-                $repo->evict($data);
+                try{
+                    $repo->evict($data);
+                }catch(LogicException | DatabaseClosedException){
+                    // evict() throws when the object changed again after the save (a LogicException) or when the
+                    // database was closed meanwhile. Both are harmless here: the object is freed by the garbage collector
+                }
             }
         });
     }
@@ -119,9 +126,12 @@ final class Main extends PluginBase implements Listener{
                 // used rarely, so the commands below query it each time instead of caching it.
                 $data = $this->players[$uuid] ?? null;
                 if($data === null){
-                    $sender->sendMessage("Your data is still loading");
+                    $sender->sendMessage("Your data is still loading, try again in a moment");
                     return true;
                 }
+                // DEMO ONLY, REMOVE BEFORE YOU PUBLISH: this branch lets any player give himself coins. Delete the whole
+                // "if" below (and the "add" part of the command in plugin.yml); a real plugin changes coins from its
+                // own game logic
                 if(($args[0] ?? "") === "add" && isset($args[1]) && ctype_digit($args[1])){
                     $data->coins += (int) $args[1]; // written at the end of the tick
                 }

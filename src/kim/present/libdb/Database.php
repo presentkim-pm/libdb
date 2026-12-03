@@ -62,7 +62,8 @@ use Throwable;
  * thread: callbacks and generators run there, and entities and repositories must not be passed to other threads.
  *
  * The query builders `select()`, `insert()`, `upsert()`, `batchInsert()`, `update()` and `delete()` and the schema
- * method `createMissing()` come from {@link QueryBuilderTrait}; the same methods exist on {@link Transaction}.
+ * method `createMissing()` are shared with {@link Transaction} (they come from {@link QueryBuilderTrait}) and are
+ * listed at the end of this class in the API reference.
  */
 final class Database implements QueryRunner{
     use QueryBuilderTrait;

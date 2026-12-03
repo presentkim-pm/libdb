@@ -142,6 +142,13 @@ for it, because it would add an empty column next to the old one.
 SQLite. A collation change also changes which values count as equal, so a new unique index can fail
 ([Text and collation](#text-and-collation)).
 
+## Names of indexes
+
+libdb names the indexes it creates `idx_<table>_<columns>` and `uq_<table>_<columns>`. MySQL allows 64 characters for an
+identifier, so a longer generated name is cut to the first 55 characters plus `_` and 8 hex digits of its SHA-1 hash
+(64 in all), see [Operating on MySQL](mysql.md#strict-mode-and-key-length). To see the name that libdb gave an index (for a migration that
+touches the same index), look at the table: `SHOW INDEX FROM homes` on MySQL, `PRAGMA index_list(homes)` on SQLite.
+
 ## Migrations
 
 `migrate()` applies numbered steps once. Each step runs in its own transaction, in ascending version order. The applied

@@ -63,6 +63,8 @@ final class ReferenceBuilder{
             . "It is generated from the source, so it is the exact public surface; the other pages explain how to use it. "
             . "Anything not listed here is internal and may change in any release (see the stability policy in the README).\n\n";
 
+        $this->classes = $classes;
+        $out .= $this->howToUse();
         $out .= $this->configSection();
 
         $byNamespace = [];
@@ -79,6 +81,7 @@ final class ReferenceBuilder{
             )) . "\n";
         }
         $out .= "\n";
+        $out .= $this->classIndex($byNamespace);
         foreach($byNamespace as $namespace => $list){
             $out .= "## Namespace `" . $namespace . "`\n\n";
             foreach($list as $class){
@@ -86,6 +89,44 @@ final class ReferenceBuilder{
             }
         }
         return rtrim($out) . "\n";
+    }
+
+    /** @var list<ReflectionClass<object>> every listed class, set by build() */
+    private array $classes = [];
+
+    /** A short note on how to read the page, for somebody who does not know where to start. */
+    private function howToUse() : string{
+        $out = "## How to use this page\n\n";
+        $out .= "- **Start with three classes:** [Database](#database) (open it, run queries, transactions), "
+            . "[EntityRepository](#entityrepository) (find, save and remove entities) and [Entity](#entity) (the base class of your rows). "
+            . "The [Getting started](getting-started.md) page shows them in a complete plugin.\n";
+        $out .= "- **Find a class** in the list under *Contents*, or in the table *Classes at a glance* (one line each). "
+            . "Search the page (Ctrl+F) for a method name: every method is a heading of the form `#### name(parameters): type`.\n";
+        $out .= "- **The query DSL** (`select`, `insert`, `update`, `delete`, `upsert`, `batchInsert`, `createMissing`, `raw`, ...) "
+            . "is listed under [Database](#database) and under [Transaction](#transaction): both share the methods of one trait, "
+            . "and each class shows them in full.\n";
+        $out .= "- **`Throws:`** lists what the call throws, and `Generator<...>` return types are what `yield from` gives you "
+            . "(see [await-generator in 2 minutes](getting-started.md#await-generator-in-2-minutes)).\n";
+        $out .= "- Everything here is public API. What is not listed is internal, see [Stability](stability.md).\n\n";
+        return $out;
+    }
+
+    /**
+     * One line for every class: the first sentence of its docblock.
+     *
+     * @param array<string, list<ReflectionClass<object>>> $byNamespace
+     */
+    private function classIndex(array $byNamespace) : string{
+        $out = "## Classes at a glance\n\n| Class | What it is |\n|---|---|\n";
+        foreach($byNamespace as $list){
+            foreach($list as $class){
+                $summary = self::parseDoc($class->getDocComment())["summary"];
+                $sentence = preg_match('~^(.+?[.!?])(?:\s|$)~', $summary, $m) === 1 ? $m[1] : $summary;
+                $out .= "| [" . $class->getShortName() . "](#" . $this->anchor($class->getName()) . ") | "
+                    . $this->cell($sentence) . " |\n";
+            }
+        }
+        return $out . "\n";
     }
 
     /** @return list<ReflectionClass<object>> */
@@ -208,6 +249,17 @@ final class ReferenceBuilder{
             $out .= "**Properties**\n\n" . $properties . "\n";
         }
 
+        if($class->isTrait()){
+            $users = [];
+            foreach($this->classes as $other){
+                if(in_array($class->getName(), $other->getTraitNames(), true)){
+                    $users[] = "[" . $other->getShortName() . "](#" . $this->anchor($other->getName()) . ")";
+                }
+            }
+            $names = array_map(static fn(ReflectionMethod $m) : string => "`" . $m->getName() . "()`", $this->methods($class));
+            return $out . "The methods of this trait are listed in full under the classes that use it: " . implode(", ", $users)
+                . ".\n\nMethods: " . implode(", ", $names) . ".\n\n";
+        }
         foreach($this->methods($class) as $method){
             $out .= $this->methodSection($class, $method);
         }
@@ -273,7 +325,7 @@ final class ReferenceBuilder{
         foreach($class->getMethods(ReflectionMethod::IS_PUBLIC) as $method){
             $name = $method->getName();
             if($method->getDeclaringClass()->getName() !== $class->getName()
-                || $method->getFileName() !== $class->getFileName() // methods of a trait are listed with the trait
+                || $method->isInternal() // cases(), from() and tryFrom() of an enum
                 || self::isInternalDoc($method->getDocComment())
                 || ($name !== "__construct" && str_starts_with($name, "__"))
                 || ($name === "__construct" && $method->getNumberOfParameters() === 0)
@@ -282,7 +334,16 @@ final class ReferenceBuilder{
             }
             $methods[] = $method;
         }
-        usort($methods, static fn(ReflectionMethod $a, ReflectionMethod $b) : int => $a->getStartLine() <=> $b->getStartLine());
+        // the methods of the class in source order, then those of its traits (by trait name, in source order): a trait
+        // method is listed under every class that uses it
+        $ownFile = $class->getFileName();
+        usort($methods, static fn(ReflectionMethod $a, ReflectionMethod $b) : int => [
+            $a->getFileName() === $ownFile ? "" : (string) $a->getFileName(),
+            $a->getStartLine()
+        ] <=> [
+            $b->getFileName() === $ownFile ? "" : (string) $b->getFileName(),
+            $b->getStartLine()
+        ]);
         return $methods;
     }
 

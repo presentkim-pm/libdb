@@ -76,7 +76,14 @@ generator throw at the call.
 have been applied. A lost `COMMIT` is the typical case, and so is a statement that ran longer than `read-timeout`. It is
 never also transient. **Never re-run such a statement blindly**: read the data first and decide. For an entity batch,
 libdb already does the safe thing: an `INSERT` that may have gone through is dropped and named, never repeated; an
-`UPDATE` is idempotent, so it is retried.
+`UPDATE` of plain columns is idempotent (it sets the same values again), so it is retried; an `UPDATE` of an entity with
+`#[Counter]` or `#[Version]` is **not** retried, see [below](#an-unknown-outcome-for-counters-and-versions).
+
+The same rule holds for a raw statement after error 2006 or 4031 ("server has gone away"): the number alone does not
+prove that the statement was never sent, so a **write** that finds a dead connection fails with `isOutcomeUnknown()`
+instead of being run again. Only a `SELECT` outside a transaction is run again, once. A connection that was idle for more
+than 10 seconds is probed with a statement of libdb's own first, so a dead idle connection is replaced before your write
+is sent at all, see [Operating on MySQL](mysql.md#idle-connections-and-wait_timeout).
 
 ## Error codes at a glance
 
@@ -96,8 +103,8 @@ transaction is poisoned (every later statement and the `COMMIT` fail until it en
 | 1053 | MySQL | server shutdown in progress | yes | no | no | no |
 | 3024 | MySQL | statement cancelled by `max_execution_time` | yes | no | no | no |
 | 2002, 2003 | MySQL | cannot connect (socket, TCP) | yes | no | no | no |
-| 2006, 4031 | MySQL | server gone away, disconnected for inactivity: the statement **never reached** the server | yes (libdb reconnects once, outside a transaction) | no | no | **yes**, in a transaction |
-| 2013, or a statement that ran into `read-timeout` | MySQL | connection lost **while the server worked** (a lost `COMMIT` too) | **no** when the outcome is unknown (the code is on the transient list, but an unknown outcome is never transient); yes for a lost `SELECT` or a statement inside a transaction | **yes** for a write and for `COMMIT`; a lost `SELECT` or a lost statement inside a transaction is not unknown | no | **yes**, in a transaction |
+| 2006, 4031 | MySQL | server gone away, disconnected for inactivity. The number does not prove that the statement was never sent, so libdb runs again only a `SELECT` (once), never a write. A connection that was idle for 10 seconds is probed first, so this is rare | a `SELECT` outside a transaction is run again once by libdb, and fails with this code only if the second try fails too (transient). Every other statement: **no** | **yes** for a write outside a transaction and for `COMMIT`; no for a `SELECT` and for a statement inside a transaction | no | **yes**, in a transaction |
+| 2013, or a statement that ran into `read-timeout` (2006 after the read timeout counts as 2013) | MySQL | connection lost **while the server worked** (a lost `COMMIT` too) | **no** when the outcome is unknown (the code is on the transient list, but an unknown outcome is never transient); yes for a lost `SELECT` or a statement inside a transaction | **yes** for a write and for `COMMIT`; a lost `SELECT` or a lost statement inside a transaction is not unknown | no | **yes**, in a transaction |
 | `"worker"` | both | the worker thread crashed while running the statement | no | **yes** | no | the transaction is aborted |
 | `"worker"` | both | no worker is running, or the connection of the transaction was lost | yes | no | no | |
 | `"queue-limit"` | both | more than `queue-limit` queries are waiting | yes | no | no | no |
@@ -177,8 +184,42 @@ handlers. `close()` throws it for what could not be saved.
   moves it to one second after the failure.)
 - An **internal error** (a `LogicException` of libdb or of the way it was used) is never treated as a rejected write: the
   entities are kept and sent again like after a temporary failure.
-- The outcome is **unknown**: an INSERT that may have gone through is dropped and named, never repeated. An UPDATE is
-  retried.
+- The outcome is **unknown**: an INSERT that may have gone through is dropped and named, never repeated. An UPDATE of
+  plain columns is retried. An UPDATE of an entity with `#[Counter]` or `#[Version]` is not, see the next section.
+
+### An unknown outcome for counters and versions
+
+An entity class with a `#[Counter]` or a `#[Version]` property sends `coins = coins + 5` and `... WHERE version = ?`. Those
+are not idempotent: running them twice adds 10, or fails on the second version. So when the outcome of such an `UPDATE`
+is unknown (the connection was lost while the server worked, a worker crashed, a read timeout), libdb does **not** send it
+again. What you see:
+
+- the flush throws `EntityFlushException` (or logs it and gives it to `onError()`, for the flush of a tick). The entity is
+  named in `getRevertedEntities()` and `describeReverted()`, and `getPrevious()` is the `SqlException` whose
+  `isOutcomeUnknown()` is `true` (a plain rejected UPDATE has `isOutcomeUnknown()` false);
+- **in memory the entity is reverted** to the last saved values, so a counter shows the value from before the change.
+  **In the database the change may or may not have been applied.** The two can disagree until you read the row;
+- the delta is not kept: nothing will be sent again by itself.
+
+To recover, read the row and decide. Do not repeat the change blindly:
+
+```php
+try{
+    yield from $repo->save($account);
+}catch(EntityFlushException $e){
+    $unknown = $e->getPrevious() instanceof SqlException && $e->getPrevious()->isOutcomeUnknown();
+    if($unknown && in_array($account, $e->getRevertedEntities(), true)){
+        yield from $repo->refresh($account);   // memory shows what the database holds now
+        // compare $account->coins with what you expected: add the delta again only if it is not there
+    }
+}
+```
+
+For a change that must happen exactly once (a purchase, a transfer), do it in a transaction together with a row that
+records it, as in [What to do after an outcome-unknown write](#what-to-do-after-an-outcome-unknown-write). With
+`#[Version]`, a write that went through but was reported lost leaves the database one version ahead of the entity: the
+next `save()` of the old object throws `StaleEntityException` and reloads it, which is the same signal; `refresh()`
+first avoids the extra failure. See also [Versions and counters](entities.md#versions-and-counters).
 
 | Constant | Value |
 |----------|-------|
@@ -215,9 +256,13 @@ of its own.
 
 ## Connection failures (MySQL)
 
-- libdb reconnects once when the connection was already gone **before** a statement was sent (error 2006) and the
-  connection was not inside a transaction. A connection lost *during* a statement (2013) is never retried, because the
-  outcome is unknown.
+- A connection that was idle for more than 10 seconds is probed with `DO 1` before the next statement. If the probe finds
+  the connection dead, libdb reconnects silently: nothing of yours was sent. This is outside a transaction only.
+- A statement that finds the connection dead anyway (error 2006 or 4031, for example because the server dropped it
+  within those 10 seconds) is run again once **only if it is a `SELECT` outside a transaction**. A write fails with
+  `isOutcomeUnknown()`, like a connection lost *during* a statement (2013): libdb cannot tell from the number whether it
+  was sent, and a silent second run could double a raw `INSERT` or an `UPDATE x = x + 1`. There is no setting to turn
+  the probe or the `SELECT` retry off.
 - A connection lost inside a transaction aborts it: every later statement of that transaction fails, `COMMIT` fails, and
   the rollback that ends it does nothing (the server rolled it back already).
 - A worker thread that crashes is noticed within half a second. Its running queries fail with `isOutcomeUnknown()`, a

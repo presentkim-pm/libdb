@@ -64,19 +64,34 @@ back as [await-generator][await-generator-url] generators, so the server thread 
 | Requirement | Version |
 |-------------|---------|
 | PHP | **8.4 or newer**, with `sqlite3` and/or `mysqli` for the database you use |
-| Server | PocketMine-MP 5 (stock or [axolotl-pm/PocketMine-MP][axolotl-url]) with `pmmpthread` |
+| Server | [axolotl-pm/PocketMine-MP][axolotl-url] 5.51 or newer (**tested**), with `pmmpthread`. Stock `pocketmine/pocketmine-mp` 5.x is **not tested**: `composer.json` allows it (`^5.0`), but no CI job runs on it, and it may ship an older PHP than 8.4. Test on your server first, see [Compatibility](docs/compatibility.md) |
 | Library | [`sof3/await-generator`](https://packagist.org/packages/sof3/await-generator) 3.6.1 or newer (Composer installs it) |
-| Database | SQLite 3.24 or newer, or MySQL 8.0 or newer (tested on 8.4). See [Compatibility](docs/compatibility.md) |
+| Database | SQLite 3.24 or newer, or MySQL 8.0 or newer (CI runs 8.0, 8.4 and 9.7). MariaDB is expected to work, not tested. See [Compatibility](docs/compatibility.md) |
 
 > [!IMPORTANT]
 > libdb needs PHP 8.4, so **your server must run PHP 8.4**. Many hosts still ship PHP 8.2 or 8.3 with PocketMine-MP 5.
-> Run `php -v` on the server. If it is older, ask your host, or run a server build that bundles 8.4. On an older PHP,
-> libdb cannot load.
+> Run the PHP that **starts your server** with `-v`. If it is older, get a PHP 8.4 build: see
+> [Getting PHP 8.4](docs/getting-started.md#getting-php-84). On an older PHP, libdb cannot load: Composer stops with
+> `Your Composer dependencies require a PHP version ">= 8.4.0"`.
 
 ## Install
 
+**libdb has no tagged release yet**, so the usual `composer require presentkim/libdb:~0.1.0` finds no version
+until `0.1.0` is tagged. Until then:
+
 ```sh
-composer require presentkim/libdb
+composer require presentkim/libdb:dev-main
+```
+
+The package is on [Packagist][packagist-url], and Composer accepts an explicit `dev-main` for a direct requirement. If
+it still complains about stability, add `"minimum-stability": "dev"` and `"prefer-stable": true` to your `composer.json`.
+
+**After `0.1.0` is tagged**, depend on the tag, not on the branch: replace `dev-main` with `~0.1.0` (patch releases only,
+see [Stability](docs/stability.md#versions)), remove `minimum-stability` again if you added it, and run
+`composer update presentkim/libdb`:
+
+```sh
+composer require presentkim/libdb:~0.1.0
 ```
 
 libdb is a *virion*: a library that is packed into your plugin's phar. Plugins built from
@@ -86,7 +101,9 @@ release, so `composer require` is all they need.
 Without it, pack `vendor/` into your phar and shade `kim\present\libdb` and `SOFe\AwaitGenerator` into a namespace of your
 own (for example with [humbug/php-scoper](https://github.com/humbug/php-scoper)), so that two plugins that bundle different
 versions do not clash. Do not shade `pocketmine\*`, `pmmp\thread\*` or the PHP extensions. Entities are classes of your
-plugin, so they are shaded with it.
+plugin, so they are shaded with it. The concrete steps are in
+[Getting started, section 6](docs/getting-started.md#6-run-it-on-a-server): a `build.php` that makes the phar, a
+php-scoper config and the commands, and how to install the DevTools plugin if you want to load a plugin folder.
 
 -----
 
@@ -127,6 +144,10 @@ database:
 `src/quickstart/PlayerData.php`: one class is one table, public properties are the columns.
 
 ```php
+<?php
+
+declare(strict_types=1);
+
 namespace quickstart;
 
 use kim\present\libdb\entity\attribute\Id;
@@ -145,6 +166,10 @@ final class PlayerData extends Entity{
 `src/quickstart/Main.php`:
 
 ```php
+<?php
+
+declare(strict_types=1);
+
 namespace quickstart;
 
 use Generator;
@@ -218,12 +243,15 @@ no message. A player who joins while `createTable()` is still running is safe: l
 | [Compatibility](docs/compatibility.md) | Supported PHP, SQLite, MySQL and MariaDB versions, what CI tests |
 | [Glossary](docs/glossary.md) | Tick, flush, batch, managed, detached, identity map, WAL, ... |
 
-The [API reference](docs/reference.md) lists every public method. The docblocks are its source: start with
-[`Database`](src/kim/present/libdb/Database.php) and [`EntityRepository`](src/kim/present/libdb/entity/EntityRepository.php).
-New to the words? The [glossary](docs/glossary.md) explains tick, flush, batch and the rest.
+The [API reference](docs/reference.md) lists every public method. It starts with an index of the classes: begin with
+[`Database`](docs/reference.md#database) and
+[`EntityRepository`](docs/reference.md#entityrepository). New to the words? The [glossary](docs/glossary.md) explains tick, flush, batch and the rest.
+
+### Security
+
+Report a vulnerability privately through GitHub, not in a public issue: see [SECURITY.md](SECURITY.md).
 
 ### Stability
-
 libdb is **pre-1.0**: a minor version (`0.x`) may contain breaking changes, a patch version does not. The
 [stability policy](docs/stability.md) says what counts as public API, which data formats libdb writes into your database
 and keeps stable (type mapping, the `libdb_migrations` table, the query-file syntax), and that a deprecated feature

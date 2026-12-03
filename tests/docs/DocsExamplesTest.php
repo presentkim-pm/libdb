@@ -248,6 +248,8 @@ final class DocsExamplesTest extends TestCase{
                 "coinshomes/src/coinshomes/PlayerData.php",
                 "coinshomes/src/coinshomes/Home.php",
                 "coinshomes/src/coinshomes/Main.php",
+                "packaging/build.php",
+                "packaging/scoper.inc.php",
             ]],
         ];
     }
@@ -262,8 +264,11 @@ final class DocsExamplesTest extends TestCase{
         foreach($files as $file){
             $source = file_get_contents(__DIR__ . "/" . $file);
             self::assertIsString($source);
-            // the page shows the file without the opening tag and the strict_types line
-            $shown = trim(preg_replace('/^<\?php\s*(declare\(strict_types=1\);\s*)?/', "", $source) ?? $source);
+            // the page shows the whole file, from the opening tag on, so that it can be copied as it is
+            $shown = trim($source);
+            if(str_ends_with($file, ".php")){
+                self::assertStringStartsWith("<?php\n\ndeclare(strict_types=1);\n", $source, "$file lacks the opening lines");
+            }
             self::assertStringContainsString($shown, $text, "$page no longer shows $file as it is");
         }
     }

@@ -4,6 +4,14 @@
 
 Every public class, method, property, constant, attribute and config key of libdb, with its signature, summary and exceptions. It is generated from the source, so it is the exact public surface; the other pages explain how to use it. Anything not listed here is internal and may change in any release (see the stability policy in the README).
 
+## How to use this page
+
+- **Start with three classes:** [Database](#database) (open it, run queries, transactions), [EntityRepository](#entityrepository) (find, save and remove entities) and [Entity](#entity) (the base class of your rows). The [Getting started](getting-started.md) page shows them in a complete plugin.
+- **Find a class** in the list under *Contents*, or in the table *Classes at a glance* (one line each). Search the page (Ctrl+F) for a method name: every method is a heading of the form `#### name(parameters): type`.
+- **The query DSL** (`select`, `insert`, `update`, `delete`, `upsert`, `batchInsert`, `createMissing`, `raw`, ...) is listed under [Database](#database) and under [Transaction](#transaction): both share the methods of one trait, and each class shows them in full.
+- **`Throws:`** lists what the call throws, and `Generator<...>` return types are what `yield from` gives you (see [await-generator in 2 minutes](getting-started.md#await-generator-in-2-minutes)).
+- Everything here is public API. What is not listed is internal, see [Stability](stability.md).
+
 ## Config keys
 
 The `database:` section of a plugin config, read by `DatabaseConfig::fromArray()` (and so by `Database::create()`). Keys of the section that does not match `type` are ignored; an unknown or mistyped key is reported with its path.
@@ -39,6 +47,62 @@ The `database:` section of a plugin config, read by `DatabaseConfig::fromArray()
 - `kim\present\libdb\expr`: [Expression](#expression), [Op](#op), [OrderBy](#orderby)
 - `kim\present\libdb\query`: [BatchInsertQuery](#batchinsertquery), [DeleteQuery](#deletequery), [InsertQuery](#insertquery), [InsertRow](#insertrow), [QueryBuilderTrait](#querybuildertrait), [RawQuery](#rawquery), [ResultRow](#resultrow), [SelectQuery](#selectquery), [UpdateQuery](#updatequery), [UpsertQuery](#upsertquery)
 - `kim\present\libdb\schema`: [Column](#column), [ReferenceOption](#referenceoption), [SchemaInspector](#schemainspector), [Table](#table)
+
+## Classes at a glance
+
+| Class | What it is |
+|---|---|
+| [Async](#async) | Runs a libdb generator with callbacks, for code that does not use await-generator. |
+| [Database](#database) | An async database. |
+| [DatabaseClosedException](#databaseclosedexception) | Thrown when work is sent to a database that is closed, and into the waiters that were still queued when it closed. |
+| [DatabaseConfig](#databaseconfig) | Connection settings of a `Database`. |
+| [DatabaseException](#databaseexception) | The one type to catch for every failure that libdb reports from the database layer: a rejected query (`SqlException`), an entity that could not be written (`EntityFlushException`), a closed database (`DatabaseClosedException`) and so on. |
+| [DatabaseStats](#databasestats) | A snapshot of what a `Database` is doing, from `Database::getStats()`. |
+| [DialectType](#dialecttype) | The SQL dialects that libdb can talk to. |
+| [MysqlSsl](#mysqlssl) | TLS settings of a MySQL connection (the `ssl` section of the config). |
+| [QueryRunner](#queryrunner) | Something that can run queries: the `Database` itself or a `Transaction` pinned to one connection. |
+| [SchemaMismatchException](#schemamismatchexception) | Thrown when the columns of an existing table do not match the definition in code, or when a missing column cannot be added to a table that already holds rows. |
+| [SqlException](#sqlexception) | Thrown into the awaiting generator when a query fails on the database. |
+| [Transaction](#transaction) | The queries of one database transaction, all running on the same connection. |
+| [Entity](#entity) | Base class of the objects stored in a table. |
+| [EntityFlushException](#entityflushexception) | Thrown by a flush that could not write every entity. |
+| [EntityQuery](#entityquery) | A query for the entities of one repository that the finders cannot express: any condition of the query DSL, order, limit and offset. |
+| [EntityRepository](#entityrepository) | Loads, creates and saves the entities of one class. |
+| [EntityRowMissingException](#entityrowmissingexception) | Describes an entity whose row does not exist any more (for example another server deleted it): its UPDATE matched nothing. |
+| [StaleEntityException](#staleentityexception) | Thrown when an UPDATE of an entity with a `#[Version]` property found the row with another version: it was changed by someone else (another server) after this server read it. |
+| [AutoIncrement](#autoincrement) | Lets the database generate the value of the `Id` property when a new entity is inserted. |
+| [Blob](#blob) | Stores a string property as a binary BLOB column. |
+| [CaseInsensitive](#caseinsensitive) | Makes a string column compare, order and enforce uniqueness without regard to case (SQLite NOCASE, MySQL utf8mb4_unicode_ci). |
+| [ColumnName](#columnname) | Stores the property in a column with another name than the property. |
+| [Counter](#counter) | Marks an int or float property as a counter: changes are sent as deltas (`col = col + ?`), so increments made by several servers are never lost. |
+| [Id](#id) | Marks the primary key property of an entity. |
+| [Index](#index) | Adds an index on the column. |
+| [Json](#json) | Stores an array property as JSON. |
+| [Long](#long) | Stores an int property as a 64-bit integer (BIGINT on MySQL) instead of INT. |
+| [TableName](#tablename) | Names the table of an entity class. |
+| [Text](#text) | Stores a string property as a long TEXT column. |
+| [Transient](#transient) | Leaves the property out of the table: it is not stored and not tracked. |
+| [Unique](#unique) | Forbids two rows from having the same value in this column. |
+| [UniqueIndex](#uniqueindex) | Adds a unique index on the column. |
+| [Varchar](#varchar) | Stores a string property as VARCHAR with a maximum length (the default is 255). |
+| [Version](#version) | Marks an int property as the optimistic lock of the row: every UPDATE sends `version = version + 1` and `WHERE id = ? |
+| [Expression](#expression) | A piece of SQL that evaluates to a value of type T: a column, a bound value, a comparison, an aggregate... |
+| [Op](#op) | Static helpers that build expressions which do not belong to a single operand: `Op::and()`, `Op::or()`, `Op::not()`, a hand-written fragment (`raw()`), `COUNT(*)` and the value of an upsert. |
+| [OrderBy](#orderby) | An expression with a sort direction, used by ORDER BY. |
+| [BatchInsertQuery](#batchinsertquery) | Builds and runs INSERTs of many rows, several rows per statement. |
+| [DeleteQuery](#deletequery) | Builds and runs a DELETE. |
+| [InsertQuery](#insertquery) | Builds and runs an INSERT of one row. |
+| [InsertRow](#insertrow) | The values of one row of a `BatchInsertQuery`: the mapper closure receives one and sets the columns with `set()`. |
+| [QueryBuilderTrait](#querybuildertrait) | The query builder entry points, for classes that run queries: the database and its transactions. |
+| [RawQuery](#rawquery) | A hand-written SQL statement. |
+| [ResultRow](#resultrow) | One row returned by a `SelectQuery`, read by passing the expressions that were selected: `$row->get($users->name)`. |
+| [SelectQuery](#selectquery) | Builds and runs a SELECT. |
+| [UpdateQuery](#updatequery) | Builds and runs an UPDATE. |
+| [UpsertQuery](#upsertquery) | Builds and runs an INSERT that updates the existing row instead when the key already exists. |
+| [Column](#column) | A column of a table. |
+| [ReferenceOption](#referenceoption) | What the database does with a row when the row it references is deleted. |
+| [SchemaInspector](#schemainspector) | Compares tables of the database with their definitions in code, and evolves them by adding columns. |
+| [Table](#table) | Base class of table definitions. |
 
 ## Namespace `kim\present\libdb`
 
@@ -92,7 +156,8 @@ Open it with `create()` in `onEnable()` and call `close()` in `onDisable()`. Use
 thread: callbacks and generators run there, and entities and repositories must not be passed to other threads.
 
 The query builders `select()`, `insert()`, `upsert()`, `batchInsert()`, `update()` and `delete()` and the schema
-method `createMissing()` come from `QueryBuilderTrait`; the same methods exist on `Transaction`.
+method `createMissing()` are shared with `Transaction` (they come from `QueryBuilderTrait`) and are
+listed at the end of this class in the API reference.
 
 #### `static create(PluginBase $plugin, mixed $config): Database`
 
@@ -319,6 +384,64 @@ After this, the loaded entities can still be read, but changing, persisting or s
 Throws:
 
 - `EntityFlushException`: if entities could not be saved, naming them; the database is closed anyway
+
+#### `select(Table $from, Expression ...$columns): SelectQuery`
+
+Starts a SELECT from the table.
+
+Parameters:
+
+- `Expression<mixed> $columns`: the expressions to select; every column of $from if none is given
+
+#### `insert(Table $table): InsertQuery`
+
+Starts an INSERT of one row into the table: set the columns with `set()`, then `execute()` or `insertId()`.
+
+#### `upsert(Table $table, Column ...$conflictKeys): UpsertQuery`
+
+Starts an INSERT that updates the existing row when the key already exists.
+
+Parameters:
+
+- `Column<covariant mixed> $conflictKeys`: the columns that identify an existing row: they must be covered by the primary key or a unique index
+
+Throws:
+
+- `\InvalidArgumentException`: if no key column is given
+
+#### `batchInsert(Table $table, iterable $items, Closure $mapper): BatchInsertQuery`
+
+Starts an INSERT of many rows, one per item.
+
+Parameters:
+
+- `iterable<TItem> $items`
+
+Returns `BatchInsertQuery<TItem>`
+
+#### `update(Table $table): UpdateQuery`
+
+Starts an UPDATE of the table. It refuses to run without a `where()` (or an explicit `all()`), so that a
+forgotten condition does not rewrite the table.
+
+#### `delete(Table $table): DeleteQuery`
+
+Starts a DELETE from the table. It refuses to run without a `where()` (or an explicit `all()`), so that a
+forgotten condition does not empty the table.
+
+#### `createMissing(Table ...$tables): Generator`
+
+Creates the tables and their indexes if they do not exist yet. Tables that are referenced by foreign keys
+must come before the tables that reference them. A table that already exists must have exactly the defined
+columns.
+
+Returns `Generator<mixed, mixed, mixed, void>`
+
+Throws:
+
+- `SqlException`: if the database rejects the query
+- `DatabaseClosedException`: if the database is closed
+- `SchemaMismatchException`: if an existing table has other columns than defined
 
 ### DatabaseClosedException
 
@@ -624,6 +747,64 @@ Throws:
 
 - `InvalidArgumentException`: if the class does not extend `Entity`
 - `LogicException`: if the entity or its table cannot be used, or the transaction has finished
+
+#### `select(Table $from, Expression ...$columns): SelectQuery`
+
+Starts a SELECT from the table.
+
+Parameters:
+
+- `Expression<mixed> $columns`: the expressions to select; every column of $from if none is given
+
+#### `insert(Table $table): InsertQuery`
+
+Starts an INSERT of one row into the table: set the columns with `set()`, then `execute()` or `insertId()`.
+
+#### `upsert(Table $table, Column ...$conflictKeys): UpsertQuery`
+
+Starts an INSERT that updates the existing row when the key already exists.
+
+Parameters:
+
+- `Column<covariant mixed> $conflictKeys`: the columns that identify an existing row: they must be covered by the primary key or a unique index
+
+Throws:
+
+- `\InvalidArgumentException`: if no key column is given
+
+#### `batchInsert(Table $table, iterable $items, Closure $mapper): BatchInsertQuery`
+
+Starts an INSERT of many rows, one per item.
+
+Parameters:
+
+- `iterable<TItem> $items`
+
+Returns `BatchInsertQuery<TItem>`
+
+#### `update(Table $table): UpdateQuery`
+
+Starts an UPDATE of the table. It refuses to run without a `where()` (or an explicit `all()`), so that a
+forgotten condition does not rewrite the table.
+
+#### `delete(Table $table): DeleteQuery`
+
+Starts a DELETE from the table. It refuses to run without a `where()` (or an explicit `all()`), so that a
+forgotten condition does not empty the table.
+
+#### `createMissing(Table ...$tables): Generator`
+
+Creates the tables and their indexes if they do not exist yet. Tables that are referenced by foreign keys
+must come before the tables that reference them. A table that already exists must have exactly the defined
+columns.
+
+Returns `Generator<mixed, mixed, mixed, void>`
+
+Throws:
+
+- `SqlException`: if the database rejects the query
+- `DatabaseClosedException`: if the database is closed
+- `SchemaMismatchException`: if an existing table has other columns than defined
 
 ## Namespace `kim\present\libdb\entity`
 
@@ -1854,6 +2035,16 @@ Throws:
 - `DatabaseClosedException`: if the database is closed
 - `\LogicException`: see `compile()`
 
+#### `where(Expression $condition): static`
+
+Only keeps the rows for which the condition is true. Calling it again adds a condition that must hold too.
+
+Parameters:
+
+- `Expression<bool> $condition`: built with the columns of the table, such as `$users->coins->gt(100)`; combine several with `Op::and()` and `Op::or()`
+
+Returns `$this`
+
 ### InsertQuery
 
 `final class kim\present\libdb\query\InsertQuery`
@@ -1952,63 +2143,9 @@ Returns `array<string, int|float|string|null>`
 The query builder entry points, for classes that run queries: the database and its transactions. Each method only
 creates a builder; nothing is sent until you run the builder (`fetchAll()`, `execute()`, ...).
 
-#### `select(Table $from, Expression ...$columns): SelectQuery`
+The methods of this trait are listed in full under the classes that use it: [Database](#database), [Transaction](#transaction).
 
-Starts a SELECT from the table.
-
-Parameters:
-
-- `Expression<mixed> $columns`: the expressions to select; every column of $from if none is given
-
-#### `insert(Table $table): InsertQuery`
-
-Starts an INSERT of one row into the table: set the columns with `set()`, then `execute()` or `insertId()`.
-
-#### `upsert(Table $table, Column ...$conflictKeys): UpsertQuery`
-
-Starts an INSERT that updates the existing row when the key already exists.
-
-Parameters:
-
-- `Column<covariant mixed> $conflictKeys`: the columns that identify an existing row: they must be covered by the primary key or a unique index
-
-Throws:
-
-- `\InvalidArgumentException`: if no key column is given
-
-#### `batchInsert(Table $table, iterable $items, Closure $mapper): BatchInsertQuery`
-
-Starts an INSERT of many rows, one per item.
-
-Parameters:
-
-- `iterable<TItem> $items`
-
-Returns `BatchInsertQuery<TItem>`
-
-#### `update(Table $table): UpdateQuery`
-
-Starts an UPDATE of the table. It refuses to run without a `where()` (or an explicit `all()`), so that a
-forgotten condition does not rewrite the table.
-
-#### `delete(Table $table): DeleteQuery`
-
-Starts a DELETE from the table. It refuses to run without a `where()` (or an explicit `all()`), so that a
-forgotten condition does not empty the table.
-
-#### `createMissing(Table ...$tables): Generator`
-
-Creates the tables and their indexes if they do not exist yet. Tables that are referenced by foreign keys
-must come before the tables that reference them. A table that already exists must have exactly the defined
-columns.
-
-Returns `Generator<mixed, mixed, mixed, void>`
-
-Throws:
-
-- `SqlException`: if the database rejects the query
-- `DatabaseClosedException`: if the database is closed
-- `SchemaMismatchException`: if an existing table has other columns than defined
+Methods: `select()`, `insert()`, `upsert()`, `batchInsert()`, `update()`, `delete()`, `createMissing()`.
 
 ### RawQuery
 
@@ -2296,6 +2433,16 @@ Throws:
 - `SqlException`: if the database rejects the query
 - `DatabaseClosedException`: if the database is closed
 
+#### `where(Expression $condition): static`
+
+Only keeps the rows for which the condition is true. Calling it again adds a condition that must hold too.
+
+Parameters:
+
+- `Expression<bool> $condition`: built with the columns of the table, such as `$users->coins->gt(100)`; combine several with `Op::and()` and `Op::or()`
+
+Returns `$this`
+
 ### UpdateQuery
 
 `final class kim\present\libdb\query\UpdateQuery`
@@ -2342,6 +2489,16 @@ Throws:
 - `SqlException`: if the database rejects the query
 - `DatabaseClosedException`: if the database is closed
 - `\LogicException`: see `compile()`
+
+#### `where(Expression $condition): static`
+
+Only keeps the rows for which the condition is true. Calling it again adds a condition that must hold too.
+
+Parameters:
+
+- `Expression<bool> $condition`: built with the columns of the table, such as `$users->coins->gt(100)`; combine several with `Op::and()` and `Op::or()`
+
+Returns `$this`
 
 ### UpsertQuery
 

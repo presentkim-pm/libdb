@@ -17,11 +17,16 @@ of `.github/workflows/ci.yml`), on GitHub-hosted runners:
   `php tools/benchmark.php --mysql --quick`: the same scenarios on a 1000-row table.
 - `Database::createDirect()`: queries run in the calling thread, so the numbers are the library plus the database, with
   no thread hand-over. On a real server the main thread does not wait for them (the work runs on worker threads), but
-  each awaited result arrives one tick hand-over later.
+  each awaited result has to cross from the worker to the server thread: immediately on an idle server, at most one tick
+  (about 50 ms) later in the worst case, see [the latency of a real server](#what-the-table-does-not-include-the-latency-of-a-real-server).
 
 ## Results
 
-| Scenario | SQLite `:memory:` | SQLite file (WAL) | MySQL 8.4 (1000 rows) |
+Every row says how many rows its scenario touches, and the columns do **not** all use the same table size: SQLite has a
+table of 10 000 rows and MySQL a table of 1000 rows (the MySQL run uses `--quick`), so compare a row across the columns only
+where it is a per-row number or says the same count. A row with a scan or a `findAll()` names its row count in each cell.
+
+| Scenario | SQLite `:memory:` (10 000-row table) | SQLite file, WAL (10 000-row table) | MySQL 8.4 (1000-row table) |
 |---|---|---|---|
 | `findById`, entity already loaded (identity map hit) | 2.1 us | 2.1 us | 1.7 us |
 | `findById`, row not loaded (query and hydrate) | 17.7 us | 23.8 us | 219 us |
@@ -31,8 +36,32 @@ of `.github/workflows/ci.yml`), on GitHub-hosted runners:
 | DSL `select` by an indexed column, 20 rows | 36.7 us | 42.4 us | 243 us |
 | `raw()` select by an indexed column, 20 rows | 42.1 us | 47.6 us | 222 us |
 | `findBy` on an indexed property, 20 entities | 103 us | 109 us | 269 us |
-| `findBy` on a property without an index (full scan) | 777 us (10 000 rows) | 795 us (10 000 rows) | 729 us (1000 rows) |
+| `findBy` on a property without an index (full scan) | 777 us (scans 10 000 rows) | 795 us (scans 10 000 rows) | 729 us (scans 1000 rows: ten times fewer rows, and each query pays a network round trip) |
 | `findAll()` into entities | 68 ms (10 000 rows, 6.8 us each) | 67 ms (10 000 rows, 6.7 us each) | 16.9 ms (1000 rows, 16.9 us each) |
+
+### What the table does not include: the latency of a real server
+
+Every number above is the library plus the database. On a real server each awaited result also crosses from the worker
+thread to the server thread, and that is **not measured here**: no number from a running server exists in this
+repository (CI has no PocketMine-MP server with `pmmpthread`). What the code does, so that you can estimate it:
+
+- A worker that has an answer puts it in a shared array and calls `wakeupSleeper()` on its notifier
+  (`SqlWorker::onRun()`). The server thread runs the callbacks of the answers (`ThreadedExecutor::collect()`) when the
+  tick sleeper processes its notifications: PocketMine does that in `sleepUntil()`, the wait at the end of every tick,
+  and the wait is interrupted by a notification. So **a server that is idle between ticks delivers the answer
+  immediately** after the worker finished, and `yield from` continues in that same moment, on the server thread.
+- A server that is **in the middle of a tick** (a busy tick) delivers the answer when that tick ends. An awaited result
+  therefore arrives **at most one tick after it was ready: about 50 ms at 20 TPS**, and later on a server whose ticks
+  run long, because the answer waits behind the tick that is running. The same is true in the other direction for
+  libdb's own entity flush: the changes of a tick are sent at the end of the next tick, so a change reaches the worker
+  within one tick (`entities.md`, "The end-of-tick batch").
+- Add the time of the statement itself (the table above, plus the network on MySQL). A `findById` that is not loaded
+  yet therefore takes about "its query time" when the server is idle and up to "its query time plus 50 ms" in the worst case when the
+  tick is busy. Several `yield from` in a row pay this once each: five sequential queries in one command are five
+  hand-overs. Start independent queries together instead (`Await::all()` of await-generator), or use one `transaction()`.
+- Measure your own: log `microtime(true)` before a `yield from` and after, in a command, on your server, and watch it
+  with `onSlowQuery()` ([Observability](observability.md#slow-queries)), which times a query from sending until its answer
+  was read.
 
 Memory: 10 000 loaded entities that you hold take about 12.5 MB (about 1300 bytes each, with 4 properties). When nothing
 refers to them any more they cost nothing: the run ended at the same memory as before the load (+0.02 MB).

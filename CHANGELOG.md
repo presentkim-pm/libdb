@@ -67,6 +67,22 @@ Queries and schema
   `#[CaseInsensitive]` change that per column.
 
 Documentation
+- Install instructions for before the first tag (`dev-main`, a VCS repository entry) and after it (`~0.1.0`), how to get
+  PHP 8.4 for PocketMine-MP and what a plugin prints on an older PHP, a `build.php` that makes a plugin phar, php-scoper
+  settings for a shaded release, and how to install the DevTools plugin
+  ([Getting started](docs/getting-started.md#6-run-it-on-a-server)). Every PHP listing there starts with `<?php` and
+  `declare(strict_types=1);`, and the docs test checks that the pages show the tested files as they are.
+- [SECURITY.md](SECURITY.md): report a vulnerability through GitHub private vulnerability reporting. A release that
+  fixes data loss is flagged in this Changelog with `Data loss:` at the start of its entry
+  ([Stability](docs/stability.md#security-reports-and-data-loss-fixes)). Nothing in "Unreleased" is a data-loss fix.
+- Compatibility: MySQL 8.0 and 9.x are tested (a matrix over `mysql:8.0`, `mysql:8.4` and `mysql:9.7` in CI), the
+  `VALUES()` deprecation of MySQL 8.0.20 in `upsert()` is documented ([Operating on MySQL](docs/mysql.md#server-versions-80-84-9x-and-mariadb)),
+  and the README says that stock PocketMine-MP is not tested.
+- What to alert on in `getStats()` ([Observability](docs/observability.md#what-to-alert-on)), how many threads libdb
+  starts ([Configuration](docs/configuration.md#threads)), and the latency of a real server
+  ([Performance](docs/performance.md#what-the-table-does-not-include-the-latency-of-a-real-server)).
+- `docs/reference.md` starts with a "How to use this page" note and a one-line index of the classes, and lists the shared
+  query-builder methods (`select()`, `insert()`, ...) under `Database` and `Transaction`.
 - [Stability](docs/stability.md), [Compatibility](docs/compatibility.md), the entity [guarantees](docs/entities.md#guarantees),
   one table of [error codes](docs/errors.md#error-codes-at-a-glance), the recipe for an outcome-unknown write, the
   [worst-case shutdown time](docs/errors.md#how-long-can-shutdown-take) and a worked libasynql
@@ -107,10 +123,20 @@ Running and operating
 - After `Database::close()`, sending a query, persisting, saving or changing an entity throws
   `DatabaseClosedException` (it was a `LogicException` in earlier snapshots). Work that was waiting at close fails with
   the same exception.
-- A MySQL connection is retried only on error 2006 (and 4031), and only outside a transaction. A connection lost in the
-  middle of a statement (2013, or a lost `COMMIT`) reports "outcome unknown" instead of risking a double write. The
-  transient MySQL errors are 1040, 1053, 1205, 1213, 2002, 2003, 2006, 3024 and 4031, and 2013 unless the outcome is
-  unknown. The full table is in [docs/errors.md](docs/errors.md#error-codes-at-a-glance).
+- A MySQL connection that was idle for more than 10 seconds is probed with `DO 1` before the next statement and replaced
+  silently if the probe finds it dead: nothing of yours was sent. After error 2006 or 4031 libdb runs a statement again
+  **once, only if it is a `SELECT` outside a transaction**. Any other statement (a raw `INSERT`, `UPDATE`, DDL, `BEGIN`) and
+  a lost `COMMIT` fail with `isOutcomeUnknown()`, like error 2013 (a connection lost in the middle of a statement), instead
+  of risking a double write: the error number alone does not prove that the statement was never sent. A 2006 after
+  `read-timeout` is still treated as 2013. There is no setting to turn this off. The transient MySQL errors are 1040,
+  1053, 1205, 1213, 2002, 2003, 2006, 3024 and 4031, and 2013 unless the outcome is unknown (an unknown outcome is never
+  transient).
+- An `UPDATE` of an entity with `#[Counter]` or `#[Version]` whose outcome is unknown is not retried: the entity is
+  reverted and named in `getRevertedEntities()`, and the change may have been applied. The docs said that every `UPDATE`
+  is retried; they now describe this ([Errors](docs/errors.md#an-unknown-outcome-for-counters-and-versions)).
+- A generated index name (`idx_<table>_<columns>`, `uq_...`) longer than 64 characters, the limit of MySQL, is cut to its
+  first 55 characters plus `_` and 8 hex digits of its SHA-1. Before, `createTable()` failed on MySQL with "identifier
+  name is too long", and SQLite accepted the long name. The full table is in [docs/errors.md](docs/errors.md#error-codes-at-a-glance).
 - `DatabaseConfig::sqlite()` has no `$workers` argument: SQLite always uses one connection.
 - `Transaction` has no public internal methods. They live in an internal class.
 - SQLite connections use WAL with `synchronous = NORMAL`, `temp_store = MEMORY` and a 16 MB page cache.

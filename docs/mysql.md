@@ -8,20 +8,35 @@ around it.
 ## Idle connections and `wait_timeout`
 
 libdb keeps `worker-limit` connections open for as long as the database is open, and does not send keep-alive
-statements. MySQL closes a connection that has been idle longer than `wait_timeout` (28800 s, 8 hours, by default; many
+statements (it only probes a connection that was idle, right before the next statement, see below). MySQL closes a connection that has been idle longer than `wait_timeout` (28800 s, 8 hours, by default; many
 shared hosts set it to 60 s or less). libdb does not connect as an interactive client, so `wait_timeout` is the value
 that counts, not `interactive_timeout`.
 
-What happens to the first statement after the server dropped the connection:
+What happens to the first statement after the server dropped the connection. libdb only knows the error **number**, and
+2006 ("server has gone away") does not prove that the statement was never sent: a proxy or a failover can drop a
+connection after it took the statement (and mysqlnd even reports a read timeout as 2006, which libdb treats as 2013, see
+below). So libdb never re-runs a write because of 2006 or 4031. Two rules keep this quiet in practice:
+
+1. **The idle probe.** A connection that was **not used for more than 10 seconds** is probed with the statement `DO 1`
+   before the next statement of yours. If the probe fails with a lost-connection error (2006, 2013, 4031), libdb
+   reconnects silently, runs `init-commands` again and then sends your statement on the new connection. Nothing of yours
+   was sent, so nothing can be applied twice. The probe costs one round trip, once per idle period, and is not sent inside
+   a transaction.
+2. **A `SELECT` is run again.** If a statement still finds the connection dead (the server dropped it within those 10
+   seconds), libdb reconnects and runs it again **once, only if it is a `SELECT` outside a transaction**.
 
 | Where the statement is | Result |
 |------------------------|--------|
-| outside a transaction, and the statement never reached the server (error 2006, or 4031 "disconnected for inactivity") | libdb reconnects **once**, runs `init-commands` again and re-runs the statement. You see nothing, only a slightly slower query |
+| idle for more than 10 s, outside a transaction | the probe finds the dead connection, libdb reconnects, your statement runs once on the new connection. You see nothing, only a slightly slower statement |
+| dead connection found by a `SELECT` outside a transaction (error 2006 or 4031) | libdb reconnects **once**, runs `init-commands` again and re-runs the `SELECT`. You see nothing |
+| dead connection found by any other statement outside a transaction: `INSERT`, `UPDATE`, `DELETE`, DDL, `BEGIN` (error 2006 or 4031) | **outcome unknown**: `SqlException` with `isOutcomeUnknown()`, not re-run. The connection is replaced for the next statement ([Errors](errors.md#outcome-unknown)) |
 | inside a transaction | the transaction is gone with its connection: every later statement and the `COMMIT` fail, so the whole `transaction()` fails with an `SqlException` (error 2006 for the statement that found the dead connection). Run the transaction again ([Retrying](transactions.md#retrying)) |
 | the connection broke while the server was working (2013), a write or a `COMMIT` | **outcome unknown**, never re-run by libdb ([Errors](errors.md#outcome-unknown)) |
 
-So an idle timeout costs you one failed statement at worst, never a silent duplicate. To avoid it anyway, raise the
-timeout for libdb's own connections in the config; it is applied again after every reconnect:
+So an idle timeout normally costs nothing (the probe), and costs one failed statement at worst, never a silent
+duplicate: for a statement that is sent in the short window after the server dropped an unprobed connection, a write fails
+with an unknown outcome and a `SELECT` is run again. There is no setting to switch the probe or the `SELECT` re-run off.
+To avoid the failure anyway, raise the timeout for libdb's own connections in the config; it is applied again after every reconnect:
 
 ```yaml
 database:
@@ -65,6 +80,25 @@ not just the big row. MySQL 8 defaults to 64 MiB, MariaDB to 16 MiB, and some ho
 - Error 1153 is permanent, so a flush that fails with it drops the entities of that statement and names them in the
   `EntityFlushException` ([Errors](errors.md#when-a-flush-fails)). Look for it in the log after a change that made rows bigger.
 
+## Server versions: 8.0, 8.4, 9.x and MariaDB
+
+CI runs the MySQL tests on `mysql:8.0`, `mysql:8.4` and `mysql:9.7` ([Compatibility](compatibility.md)). MySQL 8.0 reached
+end of life in April 2026: it still works with libdb, but upgrade the server. Things that differ between the servers:
+
+- **`VALUES()` in `upsert()`.** The one statement that uses it is the DSL `upsert()`: on MySQL libdb writes
+  `INSERT ... ON DUPLICATE KEY UPDATE col = VALUES(col)`. MySQL **deprecated** `VALUES()` in that position in 8.0.20, in
+  favour of a row alias (`INSERT ... AS new ... col = new.col`). On 8.0.20 and newer the server answers with a warning
+  ("'VALUES function' is deprecated"), not an error: libdb does not turn warnings into exceptions, so the statement runs
+  and the data is right. It is still accepted by 8.4 and by the 9.x server of the CI job. MariaDB does **not** have the
+  row alias and relies on `VALUES()`, so libdb keeps it; entity writes (`persist()`, `save()`) do not use it. If a future
+  MySQL removes `VALUES()`, libdb will switch to the alias form on MySQL (MariaDB keeps `VALUES()`) and the Changelog
+  will say so.
+- **9.x.** MySQL 9 is an "innovation" series that gets a new minor every few months; libdb is tested on the newest 9.x
+  that exists at the time (the matrix of `ci.yml` is updated when a new one appears) and not on the ones in between.
+  `caching_sha2_password` is the default login plugin since 8.4, and `mysql_native_password` was removed in 9.0: `mysqli`
+  supports the default, but an account that still uses the old plugin must be recreated before it can log in to 9.x.
+- **MariaDB** is expected to work but **not tested**, see [Compatibility](compatibility.md).
+
 ## Strict mode and key length
 
 - libdb does not set `sql_mode`. MySQL 8 is strict by default: a value that is too long for its column is an error. A
@@ -74,6 +108,12 @@ not just the big row. MySQL 8 defaults to 64 MiB, MariaDB to 16 MiB, and some ho
   index therefore must be at most 768 characters, and the columns of a composite index share the 3072 bytes
   (`#[Varchar(36)]` plus `#[Varchar(32)]` is 272 bytes, no problem). A longer indexed column makes `createTable()` fail
   with the server's "specified key was too long" error.
+- **Index names are at most 64 characters on MySQL.** libdb names indexes `idx_<table>_<columns>` and
+  `uq_<table>_<columns>`. A long table name plus several column names can exceed MySQL's 64-character limit for an
+  identifier. libdb then keeps the first 55 characters of the name and appends `_` and the first 8 hex digits of the
+  SHA-1 of the whole name (always exactly 64 characters), so two long names that start alike stay different. A name of
+  64 characters or fewer is used as it is. The same name is used on SQLite. If you create such an index yourself in a
+  migration, use the same name ([Schema](schema.md#migrations)) or let `createTable()` create it.
 
 ## Failover, proxies and replicas
 

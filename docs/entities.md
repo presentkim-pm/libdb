@@ -300,6 +300,11 @@ final class Wallet extends Entity{
   The class may have one.
 - `#[Counter]` works for `int` and `float`. Changing a counter by assignment sends the *difference* to what was read,
   so two servers that each add 5 give +10. A rejected UPDATE of a counter loses the delta.
+- **An UPDATE of an entity with `#[Counter]` or `#[Version]` is never retried when its outcome is unknown** (the
+  connection was lost while the server worked), because running `coins = coins + 5` or `WHERE version = ?` twice is not
+  the same as running it once. The flush reports the entity in `getRevertedEntities()`: in memory it has its last saved
+  values again, and in the database the change may or may not have been applied. Call `refresh()` and compare before you
+  apply the delta again, see [Errors](errors.md#an-unknown-outcome-for-counters-and-versions).
 - Rows with these attributes are updated one row at a time (one UPDATE each), not in a shared statement. That costs more
   statements on a big batch.
 

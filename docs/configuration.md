@@ -67,6 +67,16 @@ Keys are written as they appear in the YAML. "Dialect" says where the key has an
 
 The type of each value is checked. A string where a number belongs, or the reverse, throws `InvalidArgumentException`.
 
+## Threads
+
+libdb starts **one thread per connection and no others**: `worker-limit` threads for a MySQL database, exactly **one** for
+SQLite. The "watchdog" that notices a crashed worker is not a thread: it is a repeating task on the server thread
+(every 10 ticks) that only looks at the workers. Every `Database::create()` has its own pool, so a server with
+N plugins that each open a MySQL database with the default (2) runs `2 * N` libdb worker threads and `2 * N` connections to the
+database; a plugin that opens two databases counts twice. Each worker keeps one MySQL connection (the memory of a worker
+was not measured; it is the thread of `pmmpthread` plus one connection and its prepared statements). `createDirect()`
+(tests) starts no thread.
+
 ## Sizing `worker-limit`
 
 Each worker holds one MySQL connection and runs one statement at a time.

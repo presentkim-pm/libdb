@@ -19,7 +19,7 @@ DSL later, one query at a time.
 | `executeChange()` (returns affected rows) | `$db->update(...)->execute()`, `$db->raw(...)->execute()` or `$db->named(...)->execute()` |
 | `executeGeneric()` | `$db->raw(...)->run()`, `$db->named(...)->run()`, `$db->namedBatch(...)` for several statements, or `$db->createMissing(...)` for tables |
 | `-- #  :name` placeholders | `:name` placeholders in `raw()` and in query files |
-| `-- #  { dialect` blocks inside a query | One file per dialect (`loadQueries(["sqlite" => ..., "mysql" => ...])`), or a per-dialect array `["sqlite" => ..., "mysql" => ...]` for `raw()` |
+| One query file that must run on several dialects | One file per dialect, passed as `loadQueries(["sqlite" => ..., "mysql" => ...])`; the optional `-- #!sqlite` / `-- #!mysql` header of a file must match the dialect it is loaded for. `raw()` takes a per-dialect array `["sqlite" => ..., "mysql" => ...]` too |
 | `list:` variables | A list parameter: `IN :ids` |
 | callbacks | await-generator (`yield from`), or `$db->async(...)->then($ok, $err)`, see [Queries](queries.md#without-await-generator) |
 
@@ -123,6 +123,10 @@ The three operations move into a class that takes the `Database`. Each callback 
 and the error callback becomes a `catch`:
 
 ```php
+<?php
+
+declare(strict_types=1);
+
 namespace migrated;
 
 use Generator;
@@ -171,6 +175,10 @@ final class NamedHomes{
 The plugin class:
 
 ```php
+<?php
+
+declare(strict_types=1);
+
 namespace migrated;
 
 use Generator;
@@ -285,6 +293,10 @@ a malformed query file throws `InvalidArgumentException` at once); `executeChang
 is no SQL and no row array:
 
 ```php
+<?php
+
+declare(strict_types=1);
+
 namespace migrated;
 
 use kim\present\libdb\entity\attribute\AutoIncrement;
@@ -312,6 +324,10 @@ final class MigratedHome extends Entity{
 ```
 
 ```php
+<?php
+
+declare(strict_types=1);
+
 namespace migrated;
 
 use Generator;
@@ -431,7 +447,9 @@ moved so far. Check the result before release B with `SELECT COUNT(*)` on both t
 ## What does not carry over
 
 - **`{`/`}` substitution** of identifiers does not exist. Build table and column names through `Table` objects.
-- **`-- #  { dialect` blocks inside one query** are not supported (see the table above).
+- **Dialect choice inside a query.** libdb picks the dialect per file (the `-- #!` header, see the table above) and parses
+  no per-dialect variants inside a query. It rejects every `-- #` directive it does not know with the message
+  `unknown directive` and the line number, so a file that relies on something libdb lacks fails at `loadQueries()`.
 - **`timestamp` variables** and defaults of lists are not supported in query files.
 - **Callbacks.** libdb answers are generators. Your code becomes a generator started with `Await::f2c()`
   ([await-generator in 2 minutes](getting-started.md#await-generator-in-2-minutes)). Errors are exceptions

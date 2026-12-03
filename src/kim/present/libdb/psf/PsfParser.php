@@ -45,8 +45,9 @@ use InvalidArgumentException;
  * Supported: `-- #! dialect` (optional), nested `-- #{ name` / `-- #}` groups (the name of a query is the names of its
  * groups joined with dots), `-- #&` to separate several statements of one query, and the variables
  * `-- #    :name type [default]` with the types `string`, `int`, `float` and `bool`, a `list:` prefix for a list
- * (`list:int`, used as `IN :ids`) and a `?` prefix for NULL (`?string`). Not supported: `-- #  { dialect` blocks inside
- * a query (use one file for each dialect), `timestamp`, defaults of lists.
+ * (`list:int`, used as `IN :ids`) and a `?` prefix for NULL (`?string`). The dialect is chosen per file: there are no
+ * per-dialect variants inside a query (use one file for each dialect). Any other `-- #` directive is rejected as unknown;
+ * `timestamp` variables and defaults of lists are not supported.
  *
  * @internal
  */

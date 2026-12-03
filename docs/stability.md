@@ -12,7 +12,9 @@ use a tilde constraint (`~0.1.0`) to receive patches only. From 1.0 on, breaking
 
 The [Changelog](../CHANGELOG.md) lists every breaking change under "Changed" with a `Breaking:` prefix, and every
 deprecation under "Deprecated". Nothing is released that is not in it. The first release has not been tagged yet: until it
-is, everything is listed under "Unreleased".
+is, everything is listed under "Unreleased", and a `~0.1.0` constraint finds nothing. Until `0.1.0` exists, require
+`dev-main` (see [Getting started](getting-started.md#step-0-require-libdb-before-and-after-the-first-release)) and switch
+to `~0.1.0` once it is tagged.
 
 ## The public API
 
@@ -68,7 +70,7 @@ change to one of them is a breaking change and is announced in the Changelog wit
 | Table and column names of entities | `#[TableName]`, or the class name in snake case; the property name, or `#[ColumnName]` |
 | Type mapping | the tables in [Entities](entities.md#types): `int` as `INTEGER` / `INT`, `#[Long]` as `BIGINT`, `float` as `REAL` / `DOUBLE`, `bool` as 0 and 1, an array as JSON text, an enum as its value, `DateTimeImmutable` as unix **milliseconds** in a `BIGINT` |
 | Text collation | case-sensitive on both databases (MySQL `utf8mb4_bin`), `#[CaseInsensitive]` as `NOCASE` / `utf8mb4_unicode_ci`. Existing tables are never altered |
-| Indexes | `idx_<table>_<columns>` and, for unique ones, `uq_<table>_<columns>` (columns joined by `_`). The group name of `#[Index("group")]` is only used to collect the columns, it is not part of the index name |
+| Indexes | `idx_<table>_<columns>` and, for unique ones, `uq_<table>_<columns>` (columns joined by `_`). A name longer than 64 characters (MySQL's limit) is cut to its first 55 characters plus `_` and the first 8 hex digits of its SHA-1, on both databases. The group name of `#[Index("group")]` is only used to collect the columns, it is not part of the index name |
 | `libdb_migrations` | the table that `migrate()` keeps: `name` `VARCHAR(64)`, `version` `INT` (`INTEGER` on SQLite), `applied_at` the unix time **in seconds**, primary key `(name, version)`. It is created on the first `migrate()` |
 | Query files (PSF) | the libasynql-compatible syntax that `loadQueries()` reads: `-- #!` dialect header, `-- #{` groups, `-- #&` separators, typed `:variables`. What is accepted today stays accepted. A file that was rejected may be accepted later, never the other way round |
 | SQLite file | opened in WAL mode (the mode stays in the file). libdb adds no tables of its own besides `libdb_migrations` |
@@ -81,7 +83,20 @@ columns in a table that libdb creates, and the exact wording of log lines and ex
 
 Fixes go into the **latest minor version only** (`0.x` while pre-1.0): when `0.3.0` is out, a bug that is found in
 `0.2.4` is fixed in `0.3.1`, and `0.2` gets no release. Security and data-loss fixes may also be released for the previous minor when
-the upgrade is not trivial; the Changelog says so. From 1.0 on, the latest minor of the **current and the previous major**
+the upgrade is not trivial; the Changelog says so.
+
+### Security reports and data-loss fixes
+
+- **Report a vulnerability privately**, not in a public issue: see [SECURITY.md](../SECURITY.md) (GitHub private
+  vulnerability reporting on the repository). A fix is released as a patch version and announced as a GitHub security
+  advisory and in the Changelog.
+- **A release that fixes data loss is flagged in the [Changelog](../CHANGELOG.md).** The entry carries the marker
+  **`Data loss:`** at its start and says which versions are affected, what was lost or could be lost, and what to do
+  (for example "read the rows again", or a migration step). The marker is used for bugs that lose or corrupt data that
+  libdb accepted (a write that was reported as saved and was not, a change that was applied twice, a migration that
+  damages a table), not for every crash. Such a fix is a patch release, and the previous minor gets it too when the
+  upgrade is not trivial, as for security fixes. Watch the Changelog (or the releases of the repository) before you
+  update, and search it for `Data loss:` when you decide how fast to upgrade. From 1.0 on, the latest minor of the **current and the previous major**
 are supported, and the end of support of a major is announced in the Changelog one minor version ahead.
 
 ## Platform versions

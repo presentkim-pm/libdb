@@ -298,8 +298,8 @@ separators, and the variables `-- #    :name type [default]` with the types `str
 prefix for a list (`:ids list:int`, used as `WHERE id IN :ids`) and a `?` prefix for NULL (`?string`). Values are checked
 against the declared types, a variable with a default may be left out, and an unknown or missing one throws
 `InvalidArgumentException`. A malformed file is rejected with the file and the line. Only the file of the connected dialect
-is read. Not supported: `-- #  { dialect` blocks inside a query (use one file for each dialect), `timestamp` variables,
-and defaults of lists. In a transaction body use `$db->named(...)->using($tx)`.
+is read. The dialect is chosen per file, not inside a query (use one file for each dialect), and any other `-- #` directive is
+rejected as unknown. `timestamp` variables and defaults of lists are not supported. In a transaction body use `$db->named(...)->using($tx)`.
 
 ## Without await-generator
 

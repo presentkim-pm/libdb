@@ -4,7 +4,7 @@ api: 5.0.0
 main: coinshomes\Main
 commands:
   coins:
-    description: Show your coins, or add some (a demo)
+    description: Show your coins (the add form is a demo, remove it before you publish)
     usage: /coins [add <amount>]
   sethome:
     description: Save your position as a home
