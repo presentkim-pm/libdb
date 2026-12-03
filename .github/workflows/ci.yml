@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # the tag of the service image: 8.0 (end of life since April 2026, still run because the docs say "8.0 or
+        # the tag of the service image: 8.0 (past its upstream end of life, still run because the docs say "8.0 or
         # newer"), the 8.4 LTS, and the newest 9.x tag that exists on Docker Hub (update it when a new one appears)
         mysql: ["8.0", "8.4", "9.7"]
         php: ["8.4"]
@@ -111,6 +111,69 @@ jobs:
         if: matrix.mysql == '8.4' && matrix.php == '8.4'
         run: php tools/benchmark.php --mysql --quick
 
+  # TLS needs a server whose certificate the test controls, so this job starts MySQL itself (not as a service) with a
+  # certificate that a private CA signed (made here with openssl, valid for 127.0.0.1). tests/MysqlTlsTest.php then checks
+  # the four outcomes that docs/configuration.md ("TLS to MySQL") promises: the right `ca` connects over TLS, the system
+  # CA bundle (`ssl: true` without `ca`) refuses the private CA, an unrelated `ca` refuses it, and `verify: false` still
+  # encrypts. The image generates certificates of its own when none are given, but their name is made up, so a test
+  # against them could only show the refusal, not the success.
+  mysql-tls:
+    name: MySQL over TLS (PHP 8.4)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      LIBDB_MYSQL_HOST: 127.0.0.1
+      LIBDB_MYSQL_PORT: 3307
+      LIBDB_MYSQL_USER: root
+      LIBDB_MYSQL_PASSWORD: root
+      LIBDB_MYSQL_SCHEMA: libdb_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: mysqli, sqlite3, openssl
+          coverage: none
+          ini-values: error_reporting=-1, zend.assertions=1
+
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress --ignore-platform-req='ext-*'
+
+      - name: Start MySQL 8.4 with a certificate from a private CA
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/tls"
+          mkdir -p "$dir"
+          cd "$dir"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=libdb-test-ca" -keyout ca-key.pem -out ca.pem
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=libdb-other-ca" -keyout other-key.pem -out other-ca.pem
+          openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout server-key.pem -out server.csr
+          printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\n' > san.ext
+          openssl x509 -req -in server.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial -days 2 -extfile san.ext -out server-cert.pem
+          # the mysql user inside the container has another uid than the runner
+          chmod 644 *.pem
+          docker run -d --name mysql-tls -p 3307:3306 \
+            -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=libdb_test \
+            -v "$dir":/certs:ro mysql:8.4 \
+            --ssl-ca=/certs/ca.pem --ssl-cert=/certs/server-cert.pem --ssl-key=/certs/server-key.pem
+          # the first start runs a temporary server without networking: only the real one answers on TCP
+          for i in $(seq 1 60); do
+            if docker exec mysql-tls mysqladmin ping -h 127.0.0.1 -proot --silent; then break; fi
+            sleep 2
+          done
+          docker exec mysql-tls mysqladmin ping -h 127.0.0.1 -proot
+          echo "LIBDB_MYSQL_TLS_CA=$dir/ca.pem" >> "$GITHUB_ENV"
+          echo "LIBDB_MYSQL_TLS_OTHER_CA=$dir/other-ca.pem" >> "$GITHUB_ENV"
+
+      - name: Run the TLS tests
+        run: composer test -- --group mysql-tls
+
+      - name: MySQL log
+        if: failure()
+        run: docker logs mysql-tls
+
   # libdb on a real PocketMine-MP server: the worker threads (pmmpthread), the end-of-tick entity flush and the
   # packaging (phar, php-scoper) have no other test. tests/server/run.sh is the whole procedure, run it locally with
   # `tests/server/run.sh shaded` (add the LIBDB_MYSQL_* variables for MySQL). The inputs are PINNED in run.sh: the
@@ -155,17 +218,17 @@ jobs:
           path: tests/server/.work/cache
           key: libdb-server-tools-pinned-${{ matrix.php }}-${{ hashFiles('tests/server/run.sh') }}
 
-      # The shaded plugin (php-scoper over src/ and vendor/, section 6 B of the getting-started page): SQLite and MySQL,
+      # The shaded plugin (php-scoper over src/ and vendor/, "Publishing your plugin", B of the getting-started page): SQLite and MySQL,
       # three worker threads on MySQL. Fails unless every check of tests/server/plugin passes. The markdown tables
       # with the checks and the measured numbers are in the log and in the summary of the run.
       - name: Run the server with the shaded plugin
         run: tests/server/run.sh shaded
 
-      # The quick phar (section 6 A): vendor/ in the phar, loaded by a require_once in onEnable()
+      # The quick phar (section 5, the quick phar): vendor/ in the phar, loaded by a require_once in onEnable()
       - name: Run the server with the quick phar
         run: tests/server/run.sh quick
 
-      # The commands of section 6 B on tests/docs/coinshomes (the plugin of the getting-started page)
+      # The commands of "Publishing your plugin", B on tests/docs/coinshomes (the plugin of the getting-started page)
       - name: Build and start the plugin of the getting-started page
         run: tests/server/run.sh docs
 
