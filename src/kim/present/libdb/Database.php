@@ -132,7 +132,11 @@ final class Database implements QueryRunner{
      */
     public static function create(PluginBase $plugin, mixed $config) : self{
         if(!$config instanceof DatabaseConfig){
+            $unknown = DatabaseConfig::unknownKeys($config);
             $config = DatabaseConfig::fromArray($config, $plugin->getDataFolder());
+            foreach($unknown as $path){
+                $plugin->getLogger()->warning("libdb: unknown key \"$path\" in the database config is ignored, check the spelling");
+            }
         }
         $telemetry = self::createTelemetry($plugin, $config->debugLog);
         $executor = new ThreadedExecutor(
@@ -411,7 +415,7 @@ final class Database implements QueryRunner{
      *
      * @return Generator<mixed, mixed, mixed, int> the highest applied version
      * @throws SqlException when a step or the bookkeeping fails
-     * @throws InvalidArgumentException if a version is lower than 1
+     * @throws InvalidArgumentException if the name is empty or longer than 64 characters, or a version is lower than 1
      * @throws DatabaseClosedException if the database is closed
      */
     public function migrate(string $name, array $steps) : Generator{
@@ -503,14 +507,13 @@ final class Database implements QueryRunner{
     public function getStats() : DatabaseStats{
         [$run, $failed, $flushes, $averageMs, $lastError, $lastErrorAt] = $this->telemetry->snapshot();
         $load = $this->executor->getWorkerLoad();
-        [$dirty, $pending, $stuck] = $this->entityContext->countStates();
+        [$dirty, $pending] = $this->entityContext->countStates();
         return new DatabaseStats(
             $this->executor->getWaitingCount(),
             array_sum($load),
             $load,
             $dirty,
             $pending,
-            $stuck,
             $run,
             $failed,
             $flushes,

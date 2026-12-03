@@ -46,6 +46,8 @@ final class SqlWorker extends Thread{
     /** @var ThreadSafeArray<int, string> */
     private ThreadSafeArray $input;
     private bool $stopped = false;
+    /** The Composer autoloader that loaded libdb in the server thread, "" when there is none (see AutoloaderLocator). */
+    private string $autoloader;
 
     /**
      * @param ThreadSafeArray<int, string> $output
@@ -56,6 +58,7 @@ final class SqlWorker extends Thread{
         private SleeperHandlerEntry $sleeperEntry
     ){
         $this->input = new ThreadSafeArray();
+        $this->autoloader = AutoloaderLocator::locate(self::class) ?? "";
     }
 
     /** Hands a job (see {@link JobCodec::encodeJob()}) to the worker. */
@@ -75,6 +78,9 @@ final class SqlWorker extends Thread{
     }
 
     protected function onRun() : void{
+        if($this->autoloader !== ""){
+            require_once $this->autoloader;
+        }
         $notifier = $this->sleeperEntry->createNotifier();
         $driver = null;
         while(($job = $this->nextJob()) !== null){
