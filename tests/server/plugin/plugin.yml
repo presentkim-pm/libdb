@@ -1,0 +1,5 @@
+name: LibdbServerTest
+version: 1.0.0
+api: 5.0.0
+main: libdbtest\Main
+description: Runs libdb on a real PocketMine-MP server and writes the result to a JSON file (see tests/server/run.sh)

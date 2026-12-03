@@ -96,3 +96,68 @@ jobs:
       - name: Benchmark (MySQL)
         if: matrix.mysql == '8.4'
         run: php tools/benchmark.php --mysql --quick
+
+  # libdb on a real PocketMine-MP server: the worker threads (pmmpthread), the end-of-tick entity flush and the
+  # packaging (phar, php-scoper) have no other test. tests/server/run.sh is the whole procedure, run it locally with
+  # `tests/server/run.sh shaded` (add the LIBDB_MYSQL_* variables for MySQL). The server is the newest release of
+  # axolotl-pm/PocketMine-MP, the PHP is the newest "pm5-php-8.4" binary of pmmp/PHP-Binaries (the one the server
+  # ships with), both cached for a week.
+  server:
+    name: Real server (PocketMine)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: libdb_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      LIBDB_MYSQL_HOST: 127.0.0.1
+      LIBDB_MYSQL_USER: root
+      LIBDB_MYSQL_PASSWORD: root
+      LIBDB_MYSQL_SCHEMA: libdb_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Week of the year (cache key)
+        id: week
+        run: echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the PHP binary, the server phar and php-scoper
+        uses: actions/cache@v4
+        with:
+          path: tests/server/.work/cache
+          key: libdb-server-tools-${{ steps.week.outputs.week }}-${{ hashFiles('tests/server/run.sh') }}
+
+      # The shaded plugin (php-scoper over src/ and vendor/, section 6 B of the getting-started page): SQLite and MySQL,
+      # three worker threads on MySQL. Fails unless every check of tests/server/plugin passes. The markdown tables
+      # with the checks and the measured numbers are in the log and in the summary of the run.
+      - name: Run the server with the shaded plugin
+        run: tests/server/run.sh shaded
+
+      # The quick phar (section 6 A): vendor/ in the phar, loaded by a require_once in onEnable()
+      - name: Run the server with the quick phar
+        run: tests/server/run.sh quick
+
+      # The commands of section 6 B on tests/docs/coinshomes (the plugin of the getting-started page)
+      - name: Build and start the plugin of the getting-started page
+        run: tests/server/run.sh docs
+
+      - name: Upload the results and the server logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-server-results
+          path: |
+            tests/server/.work/result-*.json
+            tests/server/.work/result-*.md
+            tests/server/.work/server-*.log
+          if-no-files-found: warn

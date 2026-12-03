@@ -23,3 +23,5 @@ parameters:
 	# the files that PHPStan must reject: they are analysed by PhpstanTypesTest
 	excludePaths:
 		- tests/phpstan/negative
+		# the downloads and builds of tests/server/run.sh
+		- tests/server/.work (?)
