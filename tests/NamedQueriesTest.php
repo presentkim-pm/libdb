@@ -116,8 +116,11 @@ final class NamedQueriesTest extends TestCase{
             ["warps.by-names", ["names" => "a"], "expects a list of string"],
             ["warps.by-names", ["names" => ["a", 1]], "expects items of list:string"],
             ["nope.nothing", [], "No query named \"nope.nothing\""],
-            ["homes.init", [], "has 2 statements: run it with namedBatch()"],
         ];
+        if(!TestDatabase::isMysql()){
+            // only the SQLite fixture splits homes.init into two statements
+            $cases[] = ["homes.init", [], "has 2 statements: run it with namedBatch()"];
+        }
         foreach($cases as [$name, $args, $message]){
             try{
                 $db->named($name, $args);

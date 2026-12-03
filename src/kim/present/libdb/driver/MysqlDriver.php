@@ -75,6 +75,7 @@ final class MysqlDriver implements Driver{
         }
         $retried = false;
         while(true){
+            $started = hrtime(true);
             try{
                 return $this->executeOnce($this->connection(), $query);
             }catch(mysqli_sql_exception $e){
@@ -94,6 +95,11 @@ final class MysqlDriver implements Driver{
                 //2006 means the statement never reached the server, so running it again on a new connection is safe.
                 //2013 means the connection broke while the server was working on it: the statement may have been
                 //applied (a lost COMMIT may even have committed), so it is reported instead of being run again
+                //mysqlnd also reports a read timeout as 2006, after the statement was sent: that is a 2013 in disguise
+                $timedOut = $this->config->readTimeout > 0 && (hrtime(true) - $started) / 1e9 >= $this->config->readTimeout - 0.05;
+                if($timedOut){
+                    $code = 2013;
+                }
                 if(in_array($code, self::NEVER_SENT, true) && !$wasInTransaction && !$retried){
                     $retried = true;
                     continue;

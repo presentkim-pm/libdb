@@ -56,7 +56,7 @@ final class SchemaInspectorTest extends TestCase{
     public function testCreateMissingIsIdempotentForTheSameDefinition() : void{
         GeneratorRunner::await($this->db->createMissing(self::table(false)));
         GeneratorRunner::await($this->db->createMissing(self::table(false)));
-        $this->expectNotToPerformAssertions();
+        self::assertSame(["id", "name"], GeneratorRunner::await(SchemaInspector::columns($this->db, self::table(false))));
     }
 
     public function testCreateMissingReportsAMissingColumn() : void{

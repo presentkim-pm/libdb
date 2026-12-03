@@ -103,11 +103,15 @@ final class MysqlDatabaseTest extends TestCase{
             readTimeout: 1
         ));
         try{
+            $started = microtime(true);
             try{
                 GeneratorRunner::await($db->raw("SELECT SLEEP(4)")->fetchAll());
                 self::fail("expected the read timeout to end the statement");
             }catch(SqlException $e){
+                // the client reports a timed-out read as 2013 or 2006 depending on the libmysqlclient/mysqlnd version
+                // mysqlnd reports the timeout as 2006; the driver must treat it like 2013 and not run it again
                 self::assertSame(2013, $e->getErrorCode());
+                self::assertLessThan(1.8, microtime(true) - $started, "a timed-out statement must not be retried");
             }
             // the connection is replaced and works again
             self::assertEquals(1, GeneratorRunner::await($db->raw("SELECT 1")->fetchValue()));

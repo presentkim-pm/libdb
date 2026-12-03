@@ -104,6 +104,7 @@ final class ObservabilityTest extends TestCase{
     public function testSlowQueryHandlerAndStats() : void{
         $db = TestDatabase::open();
         try{
+            $before = $db->getStats();
             $slow = [];
             $db->onSlowQuery(0.0, static function(string $sql, float $ms) use (&$slow) : void{
                 $slow[] = [$sql, $ms];
@@ -125,8 +126,8 @@ final class ObservabilityTest extends TestCase{
             }catch(SqlException){
             }
             $stats = $db->getStats();
-            self::assertSame(3, $stats->queriesRun);
-            self::assertSame(1, $stats->queriesFailed);
+            self::assertSame(3, $stats->queriesRun - $before->queriesRun);
+            self::assertSame(1, $stats->queriesFailed - $before->queriesFailed);
             self::assertNotNull($stats->lastError);
             self::assertStringContainsString(SqlException::class, $stats->lastError);
             self::assertNotNull($stats->lastErrorAt);
