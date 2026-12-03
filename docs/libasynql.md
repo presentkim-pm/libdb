@@ -18,10 +18,27 @@ DSL later, one query at a time.
 | `executeInsert()` (returns the insert id) | `$db->insert(...)->insertId()`, `$db->raw(...)->insertId()` or `$db->named(...)->insertId()` |
 | `executeChange()` (returns affected rows) | `$db->update(...)->execute()`, `$db->raw(...)->execute()` or `$db->named(...)->execute()` |
 | `executeGeneric()` | `$db->raw(...)->run()`, `$db->named(...)->run()`, `$db->namedBatch(...)` for several statements, or `$db->createMissing(...)` for tables |
+| `executeSelectRaw($sql, $args, $onSelect, $onError)` | `$db->raw($sql, $args)->fetchAll()`. `$args` is a list for `?` placeholders (libasynql's raw methods use positional `?`) or a map for `:name` |
+| `executeInsertRaw()` | `$db->raw($sql, $args)->insertId()` |
+| `executeChangeRaw()` | `$db->raw($sql, $args)->execute()` (affected rows) |
+| `executeGenericRaw()` | `$db->raw($sql, $args)->run()` |
+| `loadQueryFile($fh)` (what `libasynql::create()` does with each file of its `$sqlMap`) | `$db->loadQueries(["sqlite" => $stream, "mysql" => $stream])`: a text or an open stream such as the result of `getResource()` for each dialect. Only the entry of the dialect of this database is read. Call it as often as you have files (like `loadQueryFile()`); a query name that is loaded twice throws `InvalidArgumentException` |
+| `loadQuery($statement)` (one `GenericStatement` object added to the connector) | **No equivalent.** libdb has no public statement object: the statements come from `loadQueries()`. For a single statement that is built in code, use `raw()` |
+| `setLoggingQueries(true)` / `isLoggingQueries()` | `debug-log: true` in the config (or `debugLog: true` in `DatabaseConfig`). It is fixed when the database opens; there is no runtime switch |
+| `getDialect()` | read `type` of the `DatabaseConfig` you opened the database with. `Database::getDialect()` is `@internal` |
+| `waitAll()` | `$db->waitAll()`, which also flushes unsaved entities first. Use it in tests only; `close()` already waits |
 | `-- #  :name` placeholders | `:name` placeholders in `raw()` and in query files |
 | One query file that must run on several dialects | One file per dialect, passed as `loadQueries(["sqlite" => ..., "mysql" => ...])`; the optional `-- #!sqlite` / `-- #!mysql` header of a file must match the dialect it is loaded for. `raw()` takes a per-dialect array `["sqlite" => ..., "mysql" => ...]` too |
 | `list:` variables | A list parameter: `IN :ids` |
 | callbacks | await-generator (`yield from`), or `$db->async(...)->then($ok, $err)`, see [Queries](queries.md#without-await-generator) |
+
+> [!NOTE]
+> The libasynql method names in the left column are written from memory of libasynql 4.x (`executeGeneric`, `executeChange`,
+> `executeInsert`, `executeSelect`, their `...Raw` twins, `loadQueryFile`, `loadQuery`, `setLoggingQueries`, `waitAll`,
+> `close`). The mapping of the first four and of `close()` is what the worked example below converts and what the test
+> `testTheMigratedHomesWorkWithQueryFilesAndWithEntities` runs. The rows for the `...Raw` methods, `loadQueryFile()`,
+> `loadQuery()` and `setLoggingQueries()` are **not** run against libasynql in any test and the exact signatures
+> were not checked against its source for this page: look at the version you depend on before you rely on a row.
 
 The quickest way over is to keep your SQL: load your query files with `loadQueries()` (or paste each statement into
 `$db->raw()`), then move queries to the DSL or to entities one at a time.
@@ -185,7 +202,6 @@ use Generator;
 use InvalidArgumentException;
 use kim\present\libdb\Database;
 use kim\present\libdb\DatabaseException;
-use kim\present\libdb\entity\EntityFlushException;
 use pocketmine\command\Command;
 use pocketmine\command\CommandSender;
 use pocketmine\player\Player;
@@ -230,7 +246,7 @@ final class Main extends PluginBase{
         }
         try{
             $this->db->close(); // the replacement of $connector->waitAll() and $connector->close()
-        }catch(EntityFlushException $e){
+        }catch(DatabaseException $e){
             $this->getLogger()->error("Not everything was saved: " . $e->getMessage());
         }
     }
@@ -433,7 +449,7 @@ moved so far. Check the result before release B with `SELECT COUNT(*)` on both t
 |---|-----------|-------|
 | Result delivery | callbacks | generators (`yield from`), or `$db->async(...)->then(...)` |
 | Errors | an optional `$onError` callback with `SqlError` | an exception at the `yield from` (`DatabaseException`); failures nobody awaits go to `onError()` and the log |
-| Closing | `waitAll()`, then `close()` | `close()` flushes entities, waits and closes. It **blocks** the server thread and throws `EntityFlushException` when something could not be saved ([Errors](errors.md#shutdown)). `waitAll()` exists too, for tests |
+| Closing | `waitAll()`, then `close()` | `close()` flushes entities, waits and closes. It **blocks** the server thread and throws a `DatabaseException` (an `EntityFlushException` when entities could not be saved) ([Errors](errors.md#shutdown)). `waitAll()` exists too, for tests |
 | Transactions | no transaction API | `$db->transaction()`: one connection, commit or rollback for you, [Transactions](transactions.md) |
 | Statement parameters | `:name` of the query file | `:name` or `?` in `raw()`, `:name` in query files; mixing both in one statement throws `InvalidArgumentException` |
 | Rows | `list<array<string, mixed>>` as the driver returned them | the same for raw and named queries; typed `ResultRow` for the DSL; objects for entities |
@@ -450,7 +466,16 @@ moved so far. Check the result before release B with `SELECT COUNT(*)` on both t
 - **Dialect choice inside a query.** libdb picks the dialect per file (the `-- #!` header, see the table above) and parses
   no per-dialect variants inside a query. It rejects every `-- #` directive it does not know with the message
   `unknown directive` and the line number, so a file that relies on something libdb lacks fails at `loadQueries()`.
-- **`timestamp` variables** and defaults of lists are not supported in query files.
+- **`timestamp` variables** and defaults of lists are not supported in query files. The other libasynql 4.x features that
+  libdb does not read are rejected at `loadQueries()` with the message `unknown directive` and the line number, so they
+  fail at start, not at the first call.
+- **Files that hold both dialects.** libasynql lets one file carry `-- #!sqlite` and `-- #!mysql` sections of the same query
+  names. libdb reads **one file per dialect** and takes the header as a check, not as a switch: split such a file in two
+  (or give each dialect the part that is meant for it) and pass them as `["sqlite" => ..., "mysql" => ...]`. A file whose
+  header names the other dialect is rejected.
+- **`close()` and `waitAll()` during `onDisable()`.** libasynql's `waitAll()` only waits for its queries, and you call
+  `close()` afterwards. libdb's `close()` does both and also flushes unsaved entities first, so a plugin that moves over
+  can drop the separate `waitAll()` call. It blocks the server thread in both libraries.
 - **Callbacks.** libdb answers are generators. Your code becomes a generator started with `Await::f2c()`
   ([await-generator in 2 minutes](getting-started.md#await-generator-in-2-minutes)). Errors are exceptions
   (`DatabaseException`), thrown at the `yield from`, not a separate error callback.

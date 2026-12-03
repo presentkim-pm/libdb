@@ -1,25 +1,26 @@
 # libdb documentation
 
 Start here when you land in `docs/` from a search or a link. Most pages open with a "What you will learn" line and end with a
-"Next" list. The [project README](../README.md) has the pitch, the install steps and a 60-line quick start.
+"Next" list. The [project README](../README.md) has the pitch and the install steps.
 
 ## Which page first?
 
 | You are | Read in this order |
 |---------|--------------------|
-| **New to libdb** and want a plugin that stores data | 1. [Getting started](getting-started.md) (starts with an eight-step fast path), 2. [Entities](entities.md), 3. [Errors](errors.md), 4. [Configuration](configuration.md) |
+| **New to libdb** and want a plugin that stores data | 1. [Getting started](getting-started.md) (one page: an eight-step fast path, then every file of a working plugin; the last part about publishing is optional), 2. [Entities](entities.md), 3. [Errors](errors.md), 4. [Configuration](configuration.md) |
 | **Moving a plugin from libasynql** | 1. [Moving from libasynql](libasynql.md) (your config and `.sql` files work unchanged), 2. [Queries](queries.md), 3. [Entities](entities.md) when you want to drop the SQL files, 4. [Schema](schema.md) |
 | **Running a server** (you deploy plugins that use libdb) | 1. [Operating on MySQL and SQLite](mysql.md), 2. [Configuration](configuration.md), 3. [Several servers](multi-server.md), 4. [Observability](observability.md), 5. [Upgrading libdb](stability.md#upgrading-libdb), 6. [Performance](performance.md) |
-| **Evaluating libdb** before you adopt it | 1. [Stability](stability.md), 2. [Compatibility](compatibility.md), 3. [Performance](performance.md), 4. [Errors](errors.md), 5. [Entities guarantees](entities.md#guarantees) and [Transactions](transactions.md) |
+| **Evaluating libdb** before you adopt it | 1. [Stability](stability.md), 2. [Compatibility](compatibility.md), 3. [Performance](performance.md), 4. [Errors](errors.md), 5. [Guarantees at a glance](guarantees.md), then [Transactions](transactions.md) |
 | **Looking up one method** | [API reference](reference.md) (start with `Database`, `EntityRepository`, `Entity`), and the [Glossary](glossary.md) for words |
 
 ## All pages
 
 | Page | For | What is in it |
 |------|-----|---------------|
-| [Getting started](getting-started.md) | beginner | The first plugin (coins and homes) from nothing to a running server, an await-generator primer, errors, shutdown, packaging |
-| [Glossary](glossary.md) | beginner | Tick, flush, batch, managed, detached, identity map, WAL, ... |
+| [Getting started](getting-started.md) | beginner | The first plugin (coins and homes) from nothing to a running server, an await-generator primer, errors, shutdown. Publishing (shading) is an optional last part |
+| [Glossary](glossary.md) | beginner | Tick, flush, virion, phar, shading, identity map, ... in plain words |
 | [Configuration](configuration.md) | everyone | Every config key with type and default, sizing the pool, PHP constructors |
+| [Guarantees at a glance](guarantees.md) | operator, reviewer | Every guarantee in one table, with where it is documented and which test proves it |
 | [Entities](entities.md) | plugin author | Attributes, types, lifecycle, when SQL is sent, guarantees, finders, one-to-many rows |
 | [Queries](queries.md) | plugin author | Table classes, the typed DSL, raw SQL with list parameters, query files |
 | [Transactions](transactions.md) | plugin author | Threads, ordering, isolation, read-modify-write, retries |

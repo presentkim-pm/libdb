@@ -23,13 +23,14 @@ database:
     password: ""          # quote a numeric password: "1234"
     schema: myplugin
     connect-timeout: 5    # seconds
-    read-timeout: 30      # seconds, 0 = forever
+    read-timeout: 60      # seconds, 0 = forever. Keep it above innodb_lock_wait_timeout (50 s)
     # socket: /run/mysqld/mysqld.sock
-    # ssl:
+    # ssl: true              # TLS, verified against the CA bundle of the system
+    # ssl:                   # or: TLS, verified against your own CA
     #   ca: /etc/ssl/ca.pem
     #   cert: /etc/ssl/client.pem
     #   key: /etc/ssl/client-key.pem
-    #   verify: true
+    #   verify: true         # NEVER false outside a test, see "TLS to MySQL" below
     # init-commands:
     #   - "SET time_zone = '+00:00'"
     #   - "SET SESSION innodb_lock_wait_timeout = 10"
@@ -59,9 +60,9 @@ Keys are written as they appear in the YAML. "Dialect" says where the key has an
 | `mysql.password` | string | `""` | MySQL | A bare number in YAML is rejected so that it cannot change silently: write `password: "1234"`. Hidden from `var_dump()` and from exception messages |
 | `mysql.schema` | string | required | MySQL | The database name. libdb does not create it |
 | `mysql.connect-timeout` | int | `5` | MySQL | Seconds to wait for the server to accept a connection. At least 1 |
-| `mysql.read-timeout` | int | `30` | MySQL | Seconds to wait for the answer to one statement. 0 waits forever. A statement that takes longer fails as a lost connection, with an **unknown outcome** ([Errors](errors.md#outcome-unknown)). Raise it for slow maintenance queries and `migrate()` steps |
+| `mysql.read-timeout` | int | `60` | MySQL | Seconds to wait for the answer to one statement. 0 waits forever. A statement that takes longer fails as a lost connection, with an **unknown outcome** ([Errors](errors.md#outcome-unknown)). Raise it for slow maintenance queries and `migrate()` steps. **Keep it above the `innodb_lock_wait_timeout` of the server** (default 50 s), see [the box below](#mysql-timeouts) |
 | `mysql.socket` | string | `""` | MySQL | Path of a unix socket to use instead of host and port |
-| `mysql.ssl` | `true`, `false` or map | `false` | MySQL | `true` encrypts and verifies the server certificate against the system CAs. A map takes `ca`, `cert`, `key` (file paths, default `""`) and `verify` (default `true`; `false` encrypts but accepts any certificate). Any other value is rejected, never ignored |
+| `mysql.ssl` | `true`, `false` or map | `false` | MySQL | `true` encrypts and **verifies** the server certificate against the CA bundle of the system and checks that it matches `host` ([TLS to MySQL](#tls-to-mysql)). A map takes `ca` (the CA file that signed the server certificate, default `""` = the system bundle), `cert`, `key` (client certificate and key, default `""`) and `verify` (default `true`). **`verify: false` encrypts but accepts any certificate, so it protects against nobody who can reach the connection: tests only.** Any other value is rejected, never ignored |
 | `mysql.init-commands` | list of strings | `[]` | MySQL | SQL run on every new connection, also after a reconnect. Each entry must not be empty |
 | `worker-limit` | int | `2` | MySQL | Number of connections, each served by its own worker thread. 1 to 16. SQLite always uses one and ignores this key |
 | `queue-limit` | int | `10000` | both | The most queries that may wait for a connection or an answer at once. At least 1. It is a **top-level** key of the section, not part of `mysql:` |
@@ -108,9 +109,49 @@ The two timeouts keep a stuck server from blocking a worker, and with it `close(
 `close()` has no timeout of its own: it waits until every running statement has finished or hit one of them. A
 SQLite statement that waits for a lock gives up after 5 seconds with a transient error.
 
+> [!WARNING]
+> **`read-timeout` must stay above `innodb_lock_wait_timeout`.** MySQL waits 50 s (default) for a row lock and then
+> answers error 1205, which libdb reports as **transient** (running the transaction again can succeed). libdb's
+> `read-timeout` defaults to **60 s**, so a normal lock wait ends that way. If you lower `read-timeout` below the
+> lock wait (for example the 30 s of the development snapshots before 0.1.0), the client gives up first: the connection is dropped, the
+> statement fails as error 2013 with `isOutcomeUnknown()`, and the "transient, so retry" advice of
+> [Transactions](transactions.md#retrying) no longer applies to it: an outcome-unknown write must not be repeated
+> blindly. If you shorten the lock wait with `init-commands: SET SESSION innodb_lock_wait_timeout = 10`, leave `read-timeout`
+> as it is. If you raise the lock wait above 60 s, raise `read-timeout` with it.
+
+There is **no timeout for a whole transaction**: only each statement (`read-timeout`) and each lock wait are bounded, see
+[How long can a transaction last?](transactions.md#how-long-can-a-transaction-last).
+
 The server has timeouts of its own that interact with these: `wait_timeout` (idle connections), `innodb_lock_wait_timeout`
-(50 s, longer than the default `read-timeout` of 30 s) and `max_allowed_packet` (against the 500-row batches). They, and
+(50 s, shorter than the default `read-timeout` of 60 s) and `max_allowed_packet` (against the 500-row batches). They, and
 failover and proxies, are in [Operating on MySQL and SQLite](mysql.md).
+
+## TLS to MySQL
+
+`ssl: true` (or a map without `verify: false`) makes libdb refuse the connection unless **the server certificate is signed
+by a trusted authority and is valid for the `host` you connect to** (the host name or IP must be in the certificate's
+subject alternative names, or its common name). What counts as trusted:
+
+- With `ssl.ca: /path/ca.pem`: only the authority in that file. Use it for a server with a private CA or a self-signed
+  certificate (copy the CA certificate of the server, `ca.pem` in the data directory of a MySQL that made its own certificates).
+- Without `ca`: the CA bundle of the system. libdb looks at the `openssl.cafile` and `openssl.capath` of `php.ini`, then at the
+  default locations of the OpenSSL that PHP uses (`openssl_get_cert_locations()`, `/etc/ssl/certs` on Debian), and hands
+  what exists to the driver together with `MYSQLI_OPT_SSL_VERIFY_SERVER_CERT`. A server whose certificate was made by its own
+  CA (the MySQL auto-generated one, for example) is **refused** this way, with an `SqlException` that says
+  `certificate verify failed`: that is the verification doing its job. Give `ca`.
+
+> [!CAUTION]
+> **`verify: false` is not safe.** The traffic is still encrypted, but libdb accepts **any** certificate, so anyone who can
+> sit between the server and MySQL can present their own, read the password and every row and change them. Use it for a
+> test on a machine you control, never for a database across a network you do not own. If you wrote `verify: false` only
+> to get a connection to a server with its own certificates, give `ca` instead.
+
+What is tested: the config parsing and the choice of CA files by unit tests, and the connection itself in the
+`MySQL over TLS` job of the [CI workflow](https://github.com/presentkim-pm/libdb/blob/main/.github/workflows/ci.yml): a server
+with a certificate from a private CA is reached with the right `ca`, refused without `ca` (the system bundle does not know that
+CA) and with an unrelated `ca`, and reached with `verify: false`. Not tested: a certificate that a public CA signed, client
+certificates (`cert` and `key`) against a server that demands them, and `ssl` together with `socket` (a unix socket does not
+leave the machine; do not combine them).
 
 ## PHP constructors
 

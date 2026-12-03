@@ -72,6 +72,7 @@ Queries and schema
   ([Schema](docs/schema.md#finding-drift-of-types-and-nullability-differences)).
 
 Documentation
+- Beginner path: one buildable plugin (Getting started, coins earned by breaking blocks, `onQuit` reduced to one line with `evict()` as an optional refinement), the README quick start is a pointer to it, publishing (shading) and DevTools are an optional last part, and the glossary has linkable entries.
 - Multi-server guarantees are backed by `tests/MultiServerTest.php` (two `Database` instances on one MySQL in the
   `mysql` CI group: `#[Version]`, `#[Counter]`, `invalidate`/`fresh`, `findOrCreate` with a unique index, transaction
   finders), and [Several servers](docs/multi-server.md#what-the-tests-prove-and-what-they-do-not) says what that does and
@@ -93,6 +94,14 @@ Documentation
 - Compatibility: MySQL 8.0 and 9.x are tested (a matrix over `mysql:8.0`, `mysql:8.4` and `mysql:9.7` in CI), the
   `VALUES()` deprecation of MySQL 8.0.20 in `upsert()` is documented ([Operating on MySQL](docs/mysql.md#server-versions-80-84-9x-and-mariadb)),
   and the README says that stock PocketMine-MP is not tested.
+- [Guarantees at a glance](docs/guarantees.md): one table with every guarantee of the Entities, Transactions, Errors and
+  Several servers pages, whether it is guaranteed, where it is documented and which test proves it.
+- The recipes of Transactions (the retry loop, the transfer and the locked spend), Errors (the lost-`COMMIT` transfer and
+  the shutdown snippet) and Several servers (`findOrCreate` recovery) are real files in `tests/docs/snippets`, run by
+  `DocsSnippetsTest` and analysed by PHPStan; the pages must show them as they are.
+- [Compatibility](docs/compatibility.md) has no dates of its own any more: `ci.yml` and `tests/server/run.sh` are the
+  source of truth for versions. [Stability](docs/stability.md#release-checklist) has a release checklist and a yank policy.
+- The libasynql mapping covers the `*Raw` methods and `loadQuery()`.
 - What to alert on in `getStats()` ([Observability](docs/observability.md#what-to-alert-on)), how many threads libdb
   starts ([Configuration](docs/configuration.md#threads)), and the latency of a real server
   ([Performance](docs/performance.md#what-the-table-does-not-include-the-latency-of-a-real-server)).
@@ -121,7 +130,7 @@ Running and operating
 - `DatabaseConfig::fromArray()` reads a libasynql-like config section. `DatabaseConfig::sqlite()` and `mysql()` build
   one in code, and `Database::createDirect()` opens a database in the current thread for tests and tools.
 - Config keys: `worker-limit` (1 to 16), `queue-limit` (default 10000, top level), MySQL `connect-timeout` (5 s),
-  `read-timeout` (30 s), `socket`, `ssl` (`MysqlSsl`), `init-commands` and `debug-log`. The type aliases `sqlite3`,
+  `read-timeout` (60 s, deliberately above the 50 s `innodb_lock_wait_timeout` of MySQL, so that a lock wait ends as the transient error 1205 and not as a client timeout with an unknown outcome), `socket`, `ssl` (`MysqlSsl`), `init-commands` and `debug-log`. The type aliases `sqlite3`,
   `sq3` and `mysqli` are accepted.
 - Observability: `Database::getStats()` (`DatabaseStats`), `onSlowQuery()`, `onError()`, rate-limited error logs and a
   query log with `debug-log: true`.
@@ -153,7 +162,24 @@ Behaviour worth knowing
   retried: the entity is reverted and named, and the change may have been applied
   ([Errors](docs/errors.md#an-unknown-outcome-for-counters-and-versions)).
 - Using `$db` from the body of a `transaction()` (a query, a repository, `flush()` or `save()` that would wait for that
-  transaction) throws a `LogicException` instead of hanging. Use the `Transaction` you were given.
+  transaction) throws a `LogicException` instead of hanging. Use the `Transaction` you were given. `$db->transaction()`
+  inside a transaction body **always** throws a `LogicException`, also when another connection is free (it used to start
+  a second, unrelated transaction on that connection). A plain query on `$db` that finds a free MySQL connection still
+  runs, outside the transaction: that is documented as the hazard it is ([Transactions](docs/transactions.md)).
+- The entity batch of a transaction is sent after the body returned and before `COMMIT`. If it fails, the transaction
+  is rolled back and the exception (`EntityFlushException`, `StaleEntityException`, ...) is thrown from `transaction()`,
+  not into the body; `transaction()` declares it with `@throws`. `close()` and `waitAll()` declare `@throws
+  DatabaseException` (they rethrow whatever stopped the last flush), and the shutdown snippets catch it.
+- There is no timeout for a whole transaction. What bounds one: `read-timeout` per statement, `innodb_lock_wait_timeout`
+  per lock wait, the 5 s busy timeout on SQLite, and nothing for the time of the body between two statements
+  ([Transactions](docs/transactions.md#how-long-can-a-transaction-last)).
+- **TLS verifies the certificate.** `ssl: true` (and a map without `verify: false`) refuses a server whose certificate is
+  not signed by a trusted authority or does not match the host. Trusted is the `ca` file, or without it the CA bundle of the
+  system (the `openssl.cafile` / `openssl.capath` of php.ini, else the default locations of OpenSSL), and the driver is
+  told with `MYSQLI_OPT_SSL_VERIFY_SERVER_CERT` as well as the connection flag. `verify: false` stays, documented as
+  unsafe. A `ca` that is not a readable file fails the connection with a message that names `mysql.ssl.ca`, and the
+  reason of a failed handshake ("certificate verify failed") is part of the `SqlException` message. Tested by unit tests
+  and by the CI job "MySQL over TLS" ([Configuration](docs/configuration.md#tls-to-mysql)).
 - After `Database::close()`, sending a query, persisting, saving or changing an entity throws `DatabaseClosedException`.
   Work that was waiting at close fails with the same exception.
 - A MySQL connection that was idle for more than 10 seconds is probed with `DO 1` before the next statement and replaced

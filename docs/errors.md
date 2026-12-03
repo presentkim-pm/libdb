@@ -29,7 +29,9 @@ lists them all.
 `InvalidArgumentException` and `LogicException` are programming errors. Fix the code, do not catch them in production
 code. The common `LogicException`s:
 
-- using `$db` (or another repository, `flush()`, a finder) inside a `transaction()` body, or a nested `transaction()`;
+- using `$db` (or another repository, `flush()`, a finder) inside a `transaction()` body when that would have to wait for
+  the transaction, or **any** `$db->transaction()` inside a `transaction()` body (it always throws, even when a second
+  connection is free), see [Transactions](transactions.md);
 - using `$tx` after its transaction ended;
 - changing a **detached** entity (removed, evicted, vanished). Changing an entity of a **closed** database is not one of them: it throws `DatabaseClosedException`, a `RuntimeException`;
 - persisting an entity that is already stored, or into a second repository;
@@ -44,7 +46,7 @@ code. The common `LogicException`s:
 | `Database::create()` | | `InvalidArgumentException` for a bad config section. It does not connect: a wrong password or an unreachable host is reported by the first query, see [below](#where-a-bad-config-or-connection-shows-up) |
 | `Database::createDirect()` | `SqlException` if the connection cannot be made | |
 | any query: `select()`, `raw()`, `named()`, `execute()`... | `SqlException`, `DatabaseClosedException` | `InvalidArgumentException` for placeholders that do not match |
-| `transaction()` | `SqlException` (`BEGIN`, `COMMIT`), `DatabaseClosedException`, and whatever your body throws | `LogicException` if called from a transaction body |
+| `transaction()` | `SqlException` (`BEGIN`, `COMMIT`), `DatabaseClosedException`, and whatever your body throws. **Also, after the body returned and before `COMMIT`:** `EntityFlushException` or `StaleEntityException` from the entity batch (the transaction is rolled back first). They are thrown from `transaction()` itself, not into the body | `LogicException` if called from a transaction body |
 | `migrate()` | `SqlException` | `InvalidArgumentException` if a version is below 1 |
 | `createMissing()`, `createTable()`, `addMissingColumns()` | `SqlException`, `SchemaMismatchException` | |
 | `findById`, `findBy`, `findOneBy`, `findAll`, `count`, `refresh`, `where()...fetchAll()` | `SqlException`, `DatabaseClosedException` | `InvalidArgumentException` for an unknown property or a value that does not fit |
@@ -52,8 +54,8 @@ code. The common `LogicException`s:
 | `persist` | `DatabaseClosedException` (thrown at the call: the database is closed) | `LogicException` (already stored, a required property not set) |
 | `add`, `save`, `remove`, `flush` | `EntityFlushException`, `StaleEntityException`, `EntityRowMissingException`, `DatabaseClosedException` | `LogicException` |
 | `deleteBy` | `SqlException` (the entities are attached again) | `InvalidArgumentException` (no criterion) |
-| `waitAll()` | `EntityFlushException` | |
-| `close()` | `EntityFlushException`; in principle the failure that stopped its last flush, so catch `DatabaseException`. Never `DatabaseClosedException`: a second `close()` does nothing | |
+| `waitAll()` | `DatabaseException`: the failure that stopped the last flush, usually an `EntityFlushException`, thrown after everything else has finished | |
+| `close()` | `DatabaseException`: an `EntityFlushException` naming the entities that could not be saved, or the failure that stopped the last flush. Never `DatabaseClosedException`: a second `close()` does nothing | |
 
 Exceptions of a generator are thrown at the `yield from`. `persist()`, `evict()` and the other methods that return no
 generator throw at the call.
@@ -74,7 +76,9 @@ generator throw at the call.
 
 `isOutcomeUnknown()` is true when the connection broke **while the server was working**: the statement may or may not
 have been applied. A lost `COMMIT` is the typical case, and so is a statement that ran longer than `read-timeout`. It is
-never also transient. **Never re-run such a statement blindly**: read the data first and decide. For an entity batch,
+never also transient. (Keep `read-timeout` above MySQL's `innodb_lock_wait_timeout`: with the default of 60 s against the 50 s of
+the server, a lock wait ends as the transient error 1205. With a `read-timeout` **below** the lock wait the client gives up
+first, and an ordinary lock wait becomes an outcome-unknown loss, see [Operating on MySQL](mysql.md#lock-waits-against-read-timeout).) **Never re-run such a statement blindly**: read the data first and decide. For an entity batch,
 libdb already does the safe thing: an `INSERT` that may have gone through is dropped and named, never repeated; an
 `UPDATE` of plain columns is idempotent (it sets the same values again), so it is retried; an `UPDATE` of an entity with
 `#[Counter]` or `#[Version]` is **not** retried, see [below](#an-unknown-outcome-for-counters-and-versions).
@@ -125,25 +129,45 @@ decide. The way to make that cheap is to design writes that are safe to repeat:
 | insert a row that must exist once | a unique key (`#[UniqueIndex]`, `#[Unique]`, a primary key) or `upsert()` / `orIgnore()` | run it again: a duplicate is a unique violation (`isUniqueViolation()`) and means "it did go through" |
 | a transfer or purchase | a transaction that also inserts a row with a unique id of the operation (an "idempotency key") | look for that row: present means it committed, absent means it did not |
 
-A lost `COMMIT` on a coin transfer, in full:
+A lost `COMMIT` on a coin transfer, in full. The function is a real file that the tests run, against a connection whose
+`COMMIT` is lost both ways (applied and not applied):
 
 ```php
-$operation = bin2hex(random_bytes(8)); // the idempotency key: made once, reused by every retry
-try{
-    yield from $db->transaction(function(Transaction $tx) use ($operation, $from, $to) : \Generator{
-        // the unique key makes the transfer happen once: a second attempt fails here with a unique violation
-        yield from $tx->raw("INSERT INTO transfers (id, source, target, amount) VALUES (?, ?, ?, ?)", [$operation, $from, $to, 50])->run();
-        yield from $tx->raw("UPDATE wallets SET coins = coins - 50 WHERE owner = ?", [$from])->run();
-        yield from $tx->raw("UPDATE wallets SET coins = coins + 50 WHERE owner = ?", [$to])->run();
-    });
-}catch(SqlException $e){
-    if($e->isOutcomeUnknown()){
+/**
+ * Moves coins exactly once. Returns true when the transfer happened and false when it certainly did not: call it
+ * again with the same $operation (the idempotency key: make it once, reuse it for every retry).
+ *
+ * @return Generator<mixed, mixed, mixed, bool>
+ * @throws SqlException
+ */
+public static function transfer(Database $db, string $operation, string $from, string $to, int $amount) : Generator{
+    try{
+        yield from $db->transaction(function(Transaction $tx) use ($operation, $from, $to, $amount) : Generator{
+            // the unique key of "transfers" makes the transfer happen once: a second attempt fails here with a
+            // unique violation
+            yield from $tx->raw(
+                "INSERT INTO transfers (id, source, target, amount) VALUES (?, ?, ?, ?)",
+                [$operation, $from, $to, $amount]
+            )->run();
+            yield from $tx->raw("UPDATE wallets SET coins = coins - ? WHERE owner = ?", [$amount, $from])->run();
+            yield from $tx->raw("UPDATE wallets SET coins = coins + ? WHERE owner = ?", [$amount, $to])->run();
+        });
+        return true;
+    }catch(SqlException $e){
+        if(!$e->isOutcomeUnknown()){
+            throw $e;
+        }
         // the COMMIT may have gone through: the row of this operation tells
         $done = yield from $db->raw("SELECT COUNT(*) FROM transfers WHERE id = ?", [$operation])->fetchValue();
-        // 1: it happened, do not repeat it. 0: it did not, run the whole transaction again (same $operation)
+        return $done === 1; // true: it happened, do not repeat it. false: it did not, run it again
     }
 }
 ```
+
+Call it as `yield from OutcomeUnknown::transfer($db, $operation, $from, $to, 50)` with an `$operation` made once
+(`bin2hex(random_bytes(8))`) and reused by every retry. `true` means the transfer happened. `false` means it did not and
+you can call it again with the same `$operation`. A repeat of an operation that did commit fails with a unique violation and
+moves nothing.
 
 This is also what `#[Version]` does for entities, and what libdb does for its own batches: an entity `INSERT` of unknown
 outcome is dropped and named, never repeated ([When a flush fails](#when-a-flush-fails)).
@@ -244,7 +268,7 @@ first avoids the extra failure. See also [Versions and counters](entities.md#ver
 | longest wait | 100 ticks (5 s) |
 | earliest a flush may follow a failure | 1 s |
 
-Inside a transaction the batch is rolled back to where it started and the error is thrown to your body.
+Inside a transaction the entity batch is sent after the body returned. If it fails, the transaction is rolled back and the error is thrown from `transaction()`, not into your body (see [Transactions](transactions.md#failures-inside-a-transaction)).
 
 A typical way to react to a failure of the tick flush, where you hold the entity yourself:
 
@@ -293,8 +317,8 @@ of its own.
 protected function onDisable() : void{
     try{
         $this->db->close();
-    }catch(EntityFlushException $e){
-        $this->getLogger()->error("Not everything was saved: " . $e->getMessage());
+    }catch(DatabaseException $e){
+        $this->logger->error("Not everything was saved: " . $e->getMessage());
     }
 }
 ```
@@ -309,24 +333,24 @@ protected function onDisable() : void{
    saving one throws `DatabaseClosedException`);
 4. fails everything that still waits for a connection, and everything started afterwards, with
    `DatabaseClosedException` ("The database is closed"): the same type for both;
-5. throws `EntityFlushException` if some entities could not be saved, naming them. The database is closed anyway.
+5. throws a `DatabaseException` if some entities could not be saved: an `EntityFlushException` naming them, or the failure that stopped the last flush. The database is closed anyway.
 
-What `onDisable` does with it: catch `DatabaseException` (`EntityFlushException` is one) around `close()`, log the message,
-and carry on: the server is stopping, so there is nothing to retry. `close()` never throws `DatabaseClosedException` itself:
+What `onDisable` does with it: catch `DatabaseException` (`EntityFlushException` is one, and so is the connection failure that
+stopped a flush) around `close()`, as the snippet above does, log the message, and carry on: the server is stopping, so there is nothing to retry. `close()` never throws `DatabaseClosedException` itself:
 a second `close()` returns at once. The exception is for everything that is *sent* after the close (a command, a quit
 handler or a transaction that waited for a connection), so catch it there if such code can run while the server stops.
 
 ### How long can shutdown take?
 
 `close()` has no time limit of its own, but every wait inside it is bounded. Worst cases with the default config (the
-numbers are derived from `connect-timeout` 5 s, `read-timeout` 30 s and the two flush rounds of `close()`):
+numbers are derived from `connect-timeout` 5 s, `read-timeout` 60 s and the two flush rounds of `close()`):
 
 | Situation | Bound |
 |-----------|-------|
 | nothing to save, database healthy | milliseconds |
 | SQLite | a lock held by *another process* delays a statement by up to 5 s (the busy timeout); libdb's own connection is the only one in the process |
 | MySQL **cannot be reached** (down, firewall drops packets) | one connect attempt per flush round: up to `connect-timeout` (5 s) each, so up to about 10 s for the two rounds. A refused connection fails at once |
-| MySQL accepts the connection but **does not answer** | per round, the statement that waits (`BEGIN`, then the `ROLLBACK` of the failed batch on a new connection) is bounded by `read-timeout` (30 s) each, so up to about 60 s per round and **up to about 2 minutes** for the two rounds |
+| MySQL accepts the connection but **does not answer** | per round, the statement that waits (`BEGIN`, then the `ROLLBACK` of the failed batch on a new connection) is bounded by `read-timeout` (60 s) each, so up to about 120 s per round and **up to about 4 minutes** for the two rounds (a `read-timeout` of 30 s gives about 2 minutes) |
 | other queries already queued | each runs before the flush on its connection: add up to `read-timeout` for each one that is stuck |
 
 The second round only runs when the first one put work back because of a temporary failure. To bound it tighter, lower
@@ -343,6 +367,7 @@ Write something worth keeping before `onDisable` if you can: `yield from $repo->
 
 ## Next
 
+- Every guarantee in one table: [Guarantees at a glance](guarantees.md)
 - Seeing what happens: [Observability](observability.md)
 - Retrying a transaction: [Transactions](transactions.md#retrying)
 - Reference for words: [Glossary](glossary.md)

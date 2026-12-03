@@ -42,12 +42,12 @@ The `database:` section of a plugin config, read by `DatabaseConfig::fromArray()
 | `mysql.schema` | string | required | database (schema) name, which must exist |
 | `mysql.socket` | string | `""` | path of a unix socket to use instead of host and port |
 | `mysql.connect-timeout` | int | `5` | seconds to wait for the server to accept a connection, at least 1 |
-| `mysql.read-timeout` | int | `30` | seconds to wait for the answer to a statement; 0 waits forever |
-| `mysql.ssl` | bool or map | `false` | `true` for TLS with the system defaults, or a map of the keys below |
-| `mysql.ssl.ca` | string | `""` | path of the certificate authority file |
+| `mysql.read-timeout` | int | `60` | seconds to wait for the answer to a statement; 0 waits forever. Keep it above the `innodb_lock_wait_timeout` of the server (default 50) |
+| `mysql.ssl` | bool or map | `false` | `true` for TLS that verifies the server certificate against the CA bundle of the system, or a map of the keys below |
+| `mysql.ssl.ca` | string | `""` | path of the certificate authority file that signed the server certificate; empty uses the CA bundle of the system |
 | `mysql.ssl.cert` | string | `""` | path of the client certificate |
 | `mysql.ssl.key` | string | `""` | path of the client key |
-| `mysql.ssl.verify` | bool | `true` | verify the server certificate |
+| `mysql.ssl.verify` | bool | `true` | verify that the server certificate is signed by a trusted authority and matches the host. `false` encrypts but trusts anyone: only for tests |
 | `mysql.init-commands` | list of string | `[]` | SQL run on every new connection, such as `SET time_zone = '+00:00'` |
 
 ## Classes at a glance
@@ -261,8 +261,10 @@ Throws:
 
 Runs the body in a transaction on one connection. The transaction commits when the body returns and rolls back
 when it throws, and then the exception is rethrown. The body must run its queries through the given
-`Transaction`. A query (or a nested transaction) sent to this database from inside the body would have to
-wait for the very transaction that is waiting for it, so it throws a LogicException instead of hanging.
+`Transaction`. A transaction started with this method from inside the body of another one always throws
+a LogicException, whether or not a connection is free (it would be a second, unrelated transaction on another
+connection, or wait for the first one forever). A plain query sent to this database from inside the body throws
+only when it would have to wait for a connection; if one is free it runs outside the transaction.
 
 The body runs on the server thread between yields. SQLite takes the write lock when the transaction begins
 (`BEGIN IMMEDIATE`), so other connections wait until it ends; MySQL uses `BEGIN` and the isolation level of the
@@ -276,6 +278,8 @@ Returns `Generator<mixed, mixed, mixed, T>`: the value returned by the body
 Throws:
 
 - `SqlException`: when BEGIN or COMMIT fails
+- `EntityFlushException`: if the entity changes that are sent before the COMMIT could not be written
+- `StaleEntityException`: if an entity of that batch was changed by someone else (see `Version`)
 - `DatabaseClosedException`: if the database is closed
 - `LogicException`: if this is called from the body of a transaction
 - `\Throwable`: whatever the body throws, after the rollback
@@ -371,13 +375,13 @@ as long as the queries take (a worker that dies fails its queries and does not b
 
 Throws:
 
-- `EntityFlushException`: if saving an entity failed, after everything else has finished
+- `DatabaseException`: the failure that stopped the last flush of the entities (an `EntityFlushException`, or an exception of the connection), after everything else has finished
 
 #### `close(): void`
 
 Saves the unsaved entity changes, waits for the pending queries and closes the connections. Call it in
 `onDisable()`. It blocks the server thread like `waitAll()` (no timeout) and may throw, so catch and log
-the `EntityFlushException`. Safe to call twice; sending a query afterwards throws a
+the `DatabaseException`. Safe to call twice; sending a query afterwards throws a
 `DatabaseClosedException`, and so do transactions that still waited for a connection.
 
 After this, the loaded entities can still be read, but changing, persisting or saving one throws a
@@ -385,7 +389,7 @@ After this, the loaded entities can still be read, but changing, persisting or s
 
 Throws:
 
-- `EntityFlushException`: if entities could not be saved, naming them; the database is closed anyway
+- `DatabaseException`: an `EntityFlushException` if entities could not be saved (it names them), or the failure that stopped the last flush; the database is closed anyway
 
 #### `select(Table $from, Expression ...$columns): SelectQuery`
 
@@ -473,7 +477,7 @@ The public properties are: `type`, `file` (SQLite), `host`, `port`, `username`, 
 - `MAX_WORKERS = 16`: The most worker threads (connections) a config may ask for.
 - `DEFAULT_QUEUE_LIMIT = 10000`: The default of `$queueLimit`.
 - `DEFAULT_CONNECT_TIMEOUT = 5`: The default of `$connectTimeout`, in seconds.
-- `DEFAULT_READ_TIMEOUT = 30`: The default of `$readTimeout`, in seconds.
+- `DEFAULT_READ_TIMEOUT = 60`: The default of `$readTimeout`, in seconds.
 
 **Properties**
 
@@ -517,9 +521,9 @@ Parameters:
 - `int $workers`: number of connections, 1 to `MAX_WORKERS`
 - `int $queueLimit`: the most queries that may be waiting for a free connection or an answer at the same time; a query beyond it fails with a SqlException instead of growing the queue without bound
 - `int $connectTimeout`: seconds to wait for the server to accept a connection
-- `int $readTimeout`: seconds to wait for the answer to a statement; a statement that takes longer fails with a lost connection (outcome unknown), so raise it for slow maintenance queries. 0 waits forever
+- `int $readTimeout`: seconds to wait for the answer to a statement; a statement that takes longer fails with a lost connection (outcome unknown), so raise it for slow maintenance queries. The default (60) is longer than the default MySQL `innodb_lock_wait_timeout` (50), so a lock wait ends as a transient error 1205 and not as a timeout of the client. 0 waits forever
 - `string $socket`: path of a unix socket to connect to instead of host and port, "" for TCP
-- `MysqlSsl|null $ssl`: TLS settings, null for a plain connection
+- `MysqlSsl|null $ssl`: TLS settings, null for a plain connection. `new MysqlSsl()` verifies the server certificate against the CA bundle of the system
 - `list<string> $initCommands`: SQL run on every new connection, such as `SET time_zone = '+00:00'`
 - `bool $debugLog`: whether to log every query with its time, see `$debugLog`
 
@@ -621,24 +625,43 @@ Cases: `SQLITE`, `MYSQL`
 
 `final class kim\present\libdb\MysqlSsl`
 
-TLS settings of a MySQL connection (the `ssl` section of the config). Without `ca` the server certificate is
-checked against nothing useful, so give the CA file whenever `verify` is on.
+TLS settings of a MySQL connection (the `ssl` section of the config).
+
+With `verify` on (the default) the connection is refused unless the certificate of the server is signed by a trusted
+authority and is valid for the host name you connect to. The trusted authorities are the file `ca` when you give
+one, and otherwise the CA bundle of the system: the `openssl.cafile` and `openssl.capath` of php.ini, or the default
+locations of OpenSSL (`trustAnchors()`). A server with a self-signed or private-CA certificate therefore needs
+its `ca` file. `verify: false` still encrypts, but accepts any certificate, so anyone between libdb and the
+server can read and change the traffic, passwords included. Use it only for a test on a machine you trust.
 
 **Properties**
 
-- `readonly string $ca`: path of the CA certificate file, "" for none
+- `readonly string $ca`: path of the CA certificate file that signed the server certificate, "" for the CA bundle of the system
 - `readonly string $cert`: path of the client certificate file, "" for none
 - `readonly string $key`: path of the client private key file, "" for none
-- `readonly bool $verify`: whether the certificate of the server must be valid; turning it off still encrypts the connection, but anyone in the middle can read it
+- `readonly bool $verify`: whether the certificate of the server must be signed by a trusted authority and match the host name; turning it off still encrypts the connection, but anyone in the middle can read and change it
 
 #### `__construct(string $ca = "", string $cert = "", string $key = "", bool $verify = true)`
 
 Parameters:
 
-- `string $ca`: path of the CA certificate file, "" for none
+- `string $ca`: path of the CA certificate file that signed the server certificate, "" for the CA bundle of the system
 - `string $cert`: path of the client certificate file, "" for none
 - `string $key`: path of the client private key file, "" for none
-- `bool $verify`: whether the certificate of the server must be valid; turning it off still encrypts the connection, but anyone in the middle can read it
+- `bool $verify`: whether the certificate of the server must be signed by a trusted authority and match the host name; turning it off still encrypts the connection, but anyone in the middle can read and change it
+
+#### `trustAnchors(?array $locations = null): array`
+
+Returns the files the server certificate is checked against: the CA file and the CA directory to hand to the
+driver. `ca` wins when it is set. Without it the system bundle is used: the `openssl.cafile` / `openssl.capath`
+of php.ini when they exist, else the default locations of the OpenSSL that PHP uses. A value is null when
+nothing exists there, and the driver then leaves the choice to OpenSSL.
+
+Parameters:
+
+- `array<array-key, mixed>|null $locations`: the result of `openssl_get_cert_locations()`, null to ask
+
+Returns `array{?string, ?string}`: the CA file and the CA directory
 
 ### QueryRunner
 

@@ -7,11 +7,10 @@ namespace coinshomes;
 use Generator;
 use InvalidArgumentException;
 use kim\present\libdb\Database;
-use kim\present\libdb\DatabaseClosedException;
 use kim\present\libdb\DatabaseException;
-use LogicException;
 use pocketmine\command\Command;
 use pocketmine\command\CommandSender;
+use pocketmine\event\block\BlockBreakEvent;
 use pocketmine\event\Listener;
 use pocketmine\event\player\PlayerJoinEvent;
 use pocketmine\event\player\PlayerQuitEvent;
@@ -26,7 +25,7 @@ final class Main extends PluginBase implements Listener{
     private array $players = [];
 
     protected function onEnable() : void{
-        // libdb and await-generator are in the vendor/ folder of the plugin (section 6), which the server does not know
+        // libdb and await-generator are in the vendor/ folder of the plugin (section 5), which the server does not know
         require_once $this->getFile() . "vendor/autoload.php";
         $this->saveDefaultConfig();
         try{
@@ -79,8 +78,8 @@ final class Main extends PluginBase implements Listener{
                 return;
             }
             if(!$player->isConnected()){
-                // left while the row was loading: nothing to free. Entities are held weakly, so the object is garbage
-                // collected (a new row is still inserted at the end of the tick, which does no harm)
+                // left while the row was loading: nothing to keep (a new row is still inserted at the end of the tick,
+                // which does no harm)
                 return;
             }
             $this->players[$uuid] = $data;
@@ -88,31 +87,17 @@ final class Main extends PluginBase implements Listener{
     }
 
     public function onQuit(PlayerQuitEvent $event) : void{
-        $uuid = $event->getPlayer()->getUniqueId()->toString();
-        $data = $this->players[$uuid] ?? null;
-        unset($this->players[$uuid]);
-        if($data === null){
-            return;
+        // Forgetting the row is enough: libdb still sends a change that is unsent at the end of the tick, and it frees
+        // the object once nothing refers to it
+        unset($this->players[$event->getPlayer()->getUniqueId()->toString()]);
+    }
+
+    /** The way to earn coins: every block a player breaks gives 1 coin. */
+    public function onBlockBreak(BlockBreakEvent $event) : void{
+        $data = $this->players[$event->getPlayer()->getUniqueId()->toString()] ?? null;
+        if($data !== null){
+            $data->coins += 1; // assigning is the whole update: libdb sends it at the end of the tick
         }
-        Await::f2c(function() use ($data, $uuid) : Generator{
-            $repo = $this->db->entities(PlayerData::class);
-            try{
-                yield from $repo->save($data); // make sure the change is written before the entity is forgotten
-            }catch(DatabaseException $e){
-                $this->getLogger()->error("Cannot save the data of " . $uuid . ": " . $e->getMessage());
-                return;
-            }
-            // evict() returns false when a finder handed the object out again meanwhile: the player rejoined while
-            // the quit was being saved, and the object stays in use
-            if(!isset($this->players[$uuid])){
-                try{
-                    $repo->evict($data);
-                }catch(LogicException | DatabaseClosedException){
-                    // evict() throws when the object changed again after the save (a LogicException) or when the
-                    // database was closed meanwhile. Both are harmless here: the object is freed by the garbage collector
-                }
-            }
-        });
     }
 
     public function onCommand(CommandSender $sender, Command $command, string $label, array $args) : bool{

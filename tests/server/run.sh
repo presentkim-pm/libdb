@@ -4,11 +4,11 @@
 #   tests/server/run.sh [quick|shaded|docs]     default: shaded
 #
 # "docs" does not run the checks: it builds tests/docs/coinshomes (the plugin of docs/getting-started.md) with the exact
-# commands of section 6 B and starts it, to prove that the packaging steps of the docs work.
+# commands of "Publishing your plugin", B and starts it, to prove that the packaging steps of the docs work.
 #
 # 1. downloads (and caches) the PocketMine PHP binary, the Axolotl-PM server phar and, for "shaded", php-scoper. The
 #    versions are PINNED (see "Pinned inputs" below), so that a green run says the same thing every time
-# 2. builds tests/server/plugin as a phar the way docs/getting-started.md section 6 describes: "quick" is the phar with
+# 2. builds tests/server/plugin as a phar the way docs/getting-started.md "Build it and run it" and "Publishing your plugin" describes: "quick" is the phar with
 #    vendor/ (A), "shaded" runs php-scoper over src/ and vendor/ first (B)
 # 3. starts the server headless; the plugin runs the checks on SQLite (and on MySQL when LIBDB_MYSQL_HOST is set),
 #    writes a JSON file and stops the server
@@ -107,7 +107,7 @@ PHP="$PHPDIR/bin/php"
 echo "Inputs ($INPUTS): PHP binary $PHP_TAG ($PHP_MINOR), server $SERVER_VERSION, php-scoper $SCOPER_VERSION"
 "$PHP" -m | grep -q pmmpthread || { echo "The PHP binary has no pmmpthread" >&2; exit 1; }
 
-# 1b. the docs: the commands of docs/getting-started.md section 6 B, run on tests/docs/coinshomes ---------------------
+# 1b. the docs: the commands of docs/getting-started.md "Publishing your plugin", B, run on tests/docs/coinshomes ---------------------
 if [ "$MODE" = docs ]; then
     LIB="$WORK/libdb"
     rm -rf "$LIB" "$WORK/docs" "$WORK/data" "$WORK/plugins"

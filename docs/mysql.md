@@ -52,17 +52,32 @@ statement on the client side, not an idle connection.
 ## Lock waits against `read-timeout`
 
 InnoDB waits `innodb_lock_wait_timeout` (50 s by default) for a row lock, then fails with error 1205, which libdb treats
-as transient. libdb's `read-timeout` defaults to **30 s**, so with both defaults the client gives up first: the
-statement ends as a lost connection with an **unknown outcome**, not as a clean 1205. Keep the lock wait below the read
-timeout:
+as transient (running the transaction again can succeed). libdb's `read-timeout` defaults to **60 s**, longer than that, so
+with both defaults the **server gives up first** and a lock wait ends as a clean, retryable 1205.
+
+The footgun is a `read-timeout` **below** the lock wait (for example the 30 s of the development snapshots before 0.1.0): then the client gives up first, the
+connection is dropped, and the statement ends as a lost connection (2013) with an **unknown outcome**, which the retry advice
+of [Transactions](transactions.md#retrying) says not to re-run. The rule: `read-timeout` > `innodb_lock_wait_timeout`, always.
+Change one, check the other. To fail faster on contention, shorten the lock wait and leave the read timeout alone:
 
 ```yaml
 database:
   mysql:
-    read-timeout: 30
+    read-timeout: 60
     init-commands:
       - "SET SESSION innodb_lock_wait_timeout = 10"
 ```
+
+The test `testTheDefaultReadTimeoutIsLongerThanTheDefaultLockWaitOfMysql` keeps the default above 50 s.
+
+## TLS
+
+`ssl: true` verifies the server certificate and its host name against the system CA bundle, `ssl.ca` against your own CA, and
+`verify: false` encrypts without verifying (tests only). The rules, the exact CA lookup and what is tested are in
+[Configuration: TLS to MySQL](configuration.md#tls-to-mysql). For a MySQL server that makes its own certificates, copy its
+`ca.pem` to the machine of the plugin and set `ssl.ca`; the host you connect to must be a name in the server certificate
+(the auto-generated certificate of MySQL has a made-up common name, so a connection by IP address is refused until you give
+the server a certificate for its address).
 
 ## `max_allowed_packet` and big batches
 
@@ -82,8 +97,8 @@ not just the big row. MySQL 8 defaults to 64 MiB, MariaDB to 16 MiB, and some ho
 
 ## Server versions: 8.0, 8.4, 9.x and MariaDB
 
-CI runs the MySQL tests on `mysql:8.0`, `mysql:8.4` and `mysql:9.7` ([Compatibility](compatibility.md)). MySQL 8.0 reached
-end of life in April 2026: it still works with libdb, but upgrade the server. Things that differ between the servers:
+CI runs the MySQL tests on `mysql:8.0`, `mysql:8.4` and `mysql:9.7` ([Compatibility](compatibility.md)). MySQL 8.0 is past
+its upstream end of life: it still works with libdb, but upgrade the server. Things that differ between the servers:
 
 - **`VALUES()` in `upsert()`.** The one statement that uses it is the DSL `upsert()`: on MySQL libdb writes
   `INSERT ... ON DUPLICATE KEY UPDATE col = VALUES(col)`. MySQL **deprecated** `VALUES()` in that position in 8.0.20, in

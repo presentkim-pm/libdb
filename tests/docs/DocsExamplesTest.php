@@ -52,7 +52,6 @@ final class DocsExamplesTest extends TestCase{
     public static function setUpBeforeClass() : void{
         require_once __DIR__ . "/coinshomes/src/coinshomes/PlayerData.php";
         require_once __DIR__ . "/coinshomes/src/coinshomes/Home.php";
-        require_once __DIR__ . "/quickstart/src/quickstart/PlayerData.php";
         require_once __DIR__ . "/migrated/src/migrated/MigratedHome.php";
         require_once __DIR__ . "/migrated/src/migrated/NamedHomes.php";
         require_once __DIR__ . "/migrated/src/migrated/EntityHomes.php";
@@ -69,7 +68,7 @@ final class DocsExamplesTest extends TestCase{
     }
 
     public function testThePluginsDeclareTheirEntryPoints() : void{
-        foreach(["quickstart" => "quickstart\\Main", "coinshomes" => "coinshomes\\Main", "migrated" => "migrated\\Main"] as $directory => $main){
+        foreach(["coinshomes" => "coinshomes\\Main", "migrated" => "migrated\\Main"] as $directory => $main){
             $yml = file_get_contents(__DIR__ . "/$directory/plugin.yml");
             self::assertIsString($yml);
             self::assertStringContainsString("main: $main\n", $yml);
@@ -92,6 +91,24 @@ final class DocsExamplesTest extends TestCase{
         self::assertInstanceOf(PlayerData::class, $again);
         self::assertNotSame($data, $again);
         self::assertSame(10, $again->coins);
+    }
+
+    public function testEveryBrokenBlockEarnsACoinThatSurvivesTheQuit() : void{
+        // what onBlockBreak() and onQuit() of the example plugin do: add 1, forget the row without evict(), the end of
+        // the tick (here: flush) still writes it
+        $repo = $this->db->entities(PlayerData::class);
+        $data = GeneratorRunner::await($repo->findOrCreate(["uuid" => "u-2"]));
+        self::assertInstanceOf(PlayerData::class, $data);
+        for($i = 0; $i < 3; ++$i){
+            $data->coins += 1;
+        }
+        $uuid = $data->uuid;
+        unset($data);
+        GeneratorRunner::await($repo->flush());
+
+        $again = GeneratorRunner::await($repo->findOrCreate(["uuid" => $uuid]));
+        self::assertInstanceOf(PlayerData::class, $again);
+        self::assertSame(3, $again->coins);
     }
 
     public function testAHomeIsOneRowPerOwnerAndName() : void{
@@ -231,12 +248,6 @@ final class DocsExamplesTest extends TestCase{
     /** @return array<string, array{string, list<string>}> page => the files that it shows whole */
     public static function shownFiles() : array{
         return [
-            "README.md" => ["README.md", [
-                "quickstart/plugin.yml",
-                "quickstart/resources/config.yml",
-                "quickstart/src/quickstart/PlayerData.php",
-                "quickstart/src/quickstart/Main.php",
-            ]],
             "docs/libasynql.md" => ["docs/libasynql.md", [
                 "migrated/resources/sqlite.sql",
                 "migrated/src/migrated/NamedHomes.php",

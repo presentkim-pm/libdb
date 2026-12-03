@@ -8,7 +8,6 @@ use Generator;
 use InvalidArgumentException;
 use kim\present\libdb\Database;
 use kim\present\libdb\DatabaseException;
-use kim\present\libdb\entity\EntityFlushException;
 use pocketmine\command\Command;
 use pocketmine\command\CommandSender;
 use pocketmine\player\Player;
@@ -53,7 +52,7 @@ final class Main extends PluginBase{
         }
         try{
             $this->db->close(); // the replacement of $connector->waitAll() and $connector->close()
-        }catch(EntityFlushException $e){
+        }catch(DatabaseException $e){
             $this->getLogger()->error("Not everything was saved: " . $e->getMessage());
         }
     }

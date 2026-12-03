@@ -3,6 +3,14 @@
 **What you will learn:** which versions of PHP, PocketMine-MP, SQLite and MySQL libdb is built for, which of them the
 automated tests run on, and which SQL features each one needs.
 
+> [!NOTE]
+> **Source of truth.** Every version on this page is what the commit that last changed this page says. It has no dates, and
+> it is not a promise about today: the versions that run are the ones in
+> [`ci.yml`](https://github.com/presentkim-pm/libdb/blob/main/.github/workflows/ci.yml),
+> [`tests/server/run.sh`](https://github.com/presentkim-pm/libdb/blob/main/tests/server/run.sh) and `composer.lock`. A test
+> (`CompatibilityDocsTest`) fails when the pins in the table of [exact versions](#exact-versions-that-ci-runs) differ from
+> those files, so the table cannot drift unnoticed.
+
 "Tested" means that the CI workflow ([`ci.yml`](https://github.com/presentkim-pm/libdb/blob/main/.github/workflows/ci.yml)) runs
 the test suite on **exactly that version**, on every push. Only the versions in the [list below](#exact-versions-that-ci-runs)
 are tested; a range such as "5.51 and newer" is what libdb is built for, not what is run. "Expected to work" means that
@@ -11,19 +19,19 @@ as well, see [the floating versions](#the-floating-versions-job).
 
 | Component | Version | Status |
 |-----------|---------|--------|
-| PHP | 8.4 | **Tested** everywhere: static analysis and the unit suite on SQLite, the `mysql` group on MySQL 8.0, 8.4 and 9.7, and the real server (PHP 8.4.16 ZTS of `php-build-524`) |
-| PHP | 8.5 | **Tested** in three jobs: static analysis and the unit suite on SQLite, the `mysql` group on MySQL 8.4, and the real server (PHP 8.5.0 ZTS of the same `php-build-524` release of pmmp/PHP-Binaries, SQLite and MySQL 8.4). **Not tested**: PHP 8.5 on MySQL 8.0 and 9.7 |
+| PHP | 8.4 | **Tested** everywhere: static analysis and the unit suite on SQLite, the `mysql` group on MySQL 8.0, 8.4 and 9.7, and the real server (the PHP 8.4 ZTS binary of the pinned `php-build-524`) |
+| PHP | 8.5 | **Tested** in three jobs: static analysis and the unit suite on SQLite, the `mysql` group on MySQL 8.4, and the real server (the PHP 8.5 ZTS binary of the same pinned release of pmmp/PHP-Binaries, SQLite and MySQL 8.4). **Not tested**: PHP 8.5 on MySQL 8.0 and 9.7 |
 | PHP | 8.3 and older | Not supported (libdb uses PHP 8.4 features) |
 | PocketMine-MP | axolotl-pm/PocketMine-MP **5.51.3** | **Tested**: a real server of that release runs libdb in CI (SQLite and MySQL, shaded and quick phar, PHP 8.4 and 8.5) |
 | PocketMine-MP | axolotl-pm/pocketmine-mp **5.51.2** | **Tested** for the unit tests only: it is the version in `composer.lock` that static analysis and PHPUnit compile and run against (`require-dev` says `^5.51`) |
 | PocketMine-MP | axolotl-pm 5.51.0 to 5.51.1, and the newer ones | Built for ("5.51 and newer" is the minimum libdb declares), **not individually tested**. The newest release is run once a week by the [floating versions](#the-floating-versions-job) job, which does not block anything |
 | PocketMine-MP | stock `pocketmine/pocketmine-mp` 5.x | **Allowed by the constraint, not tested.** `composer.json` requires `pocketmine/pocketmine-mp ^5.0`, and `axolotl-pm/pocketmine-mp` declares that it replaces it, so a project that requires axolotl-pm already satisfies that line with it (that is what CI compiles against, from `require-dev`), while a project that requires neither gets the **stock** package. libdb uses only `PluginBase`, `Server`, the scheduler, `Thread` and the snooze sleeper, which stock 5.x also has, so it may work, but **no CI job runs against stock PocketMine**, and none against axolotl 5.0 to 5.50. Stock builds may ship a PHP older than 8.4, which libdb refuses. Test on your server first |
-| `pmmpthread`, worker threads | 6.3.0, the one in the PHP binary of the pinned release | **Tested** by the CI job "Real server (PocketMine)": `Database::create()` with its worker threads, SQLite on one worker, MySQL on three. The other jobs use `createDirect()` and a fake executor |
-| SQLite | the one the runner's PHP is linked against: 3.46.1 in the unit jobs, 3.51.1 in the PocketMine binary | **Tested** with those two. Not with a fixed older version |
+| `pmmpthread`, worker threads | the one in the PHP binary of the pinned release (its CI log prints the version) | **Tested** by the CI job "Real server (PocketMine)": `Database::create()` with its worker threads, SQLite on one worker, MySQL on three. The other jobs use `createDirect()` and a fake executor |
+| SQLite | the one the PHP of the job is linked against (the unit jobs and the PocketMine binary link different ones; the CI log prints each) | **Tested** with those two. Not with a fixed older version |
 | SQLite | **3.24** up to that | Expected to work, **not tested**: 3.24 (2018) is the first with `ON CONFLICT ... DO UPDATE` (upserts); older ones fail on `upsert()`. `RENAME COLUMN` in your own migration needs 3.25 |
 | MySQL | 8.4 | **Tested** (CI runs the `mysql` test group on `mysql:8.4` with PHP 8.4 and 8.5, and the benchmark, and the real server job uses it too) |
-| MySQL | 8.0 | **Tested** (CI runs the `mysql` test group on `mysql:8.0`, PHP 8.4). MySQL 8.0 reached end of life in April 2026: it works, but plan the upgrade. libdb uses `JSON` columns, `ON DUPLICATE KEY UPDATE`, `utf8mb4_bin` and `utf8mb4_unicode_ci`, which 8.0 has |
-| MySQL | 9.x | **Tested** on the newest 9.x tag that the CI matrix names (`mysql:9.7` today; the matrix in `ci.yml` is the list), not on the ones before it. `mysql_native_password` accounts do not exist in 9.x, see [Operating on MySQL](mysql.md#server-versions-80-84-9x-and-mariadb) |
+| MySQL | 8.0 | **Tested** (CI runs the `mysql` test group on `mysql:8.0`, PHP 8.4). MySQL 8.0 is past its upstream end of life: it works, but plan the upgrade. libdb uses `JSON` columns, `ON DUPLICATE KEY UPDATE`, `utf8mb4_bin` and `utf8mb4_unicode_ci`, which 8.0 has |
+| MySQL | 9.x | **Tested** on the newest 9.x tag that the CI matrix names (the matrix in `ci.yml` is the list), not on the ones before it. `mysql_native_password` accounts do not exist in 9.x, see [Operating on MySQL](mysql.md#server-versions-80-84-9x-and-mariadb) |
 | MariaDB | 10.6 and newer | Expected to work, **not tested in CI** (the upsert needs `VALUES()`, which MariaDB keeps). The author ran the whole `mysql` group once by hand on MariaDB 10.11.14, and it passed, which is evidence and not a promise. The driver talks the same protocol, but a few things differ: its `JSON` type is `LONGTEXT` (libdb stores JSON text, so the data is fine, but the server does not validate it), the default collation differs, and a few server-specific error numbers differ from the ones in [Errors](errors.md#error-codes-at-a-glance). Try it on a copy first |
 | 32-bit PHP, Windows hosts | | Not tested |
 | PHP extensions | `sqlite3` for SQLite, `mysqli` for MySQL | The server's own build has them and `pmmpthread`; `composer.json` lists them under `suggest`, not `require` |
@@ -32,13 +40,13 @@ as well, see [the floating versions](#the-floating-versions-job).
 
 | Input | Version | Where it is pinned |
 |-------|---------|--------------------|
-| PocketMine PHP binary (real server job) | [pmmp/PHP-Binaries `php-build-524`](https://github.com/pmmp/PHP-Binaries/releases/tag/php-build-524): PHP 8.4.16 and PHP 8.5.0, ZTS, `pmmpthread` 6.3.0. On 2026-12-03 the tags `pm5-php-8.4-latest` and `pm5-php-8.5-latest` pointed at this very commit | `PHP_TAG` in [`tests/server/run.sh`](https://github.com/presentkim-pm/libdb/blob/main/tests/server/run.sh) |
+| PocketMine PHP binary (real server job) | [pmmp/PHP-Binaries `php-build-524`](https://github.com/pmmp/PHP-Binaries/releases/tag/php-build-524): PHP 8.4 and PHP 8.5, ZTS, with `pmmpthread` (the job log prints the patch versions) | `PHP_TAG` in [`tests/server/run.sh`](https://github.com/presentkim-pm/libdb/blob/main/tests/server/run.sh) |
 | Server (real server job) | axolotl-pm/PocketMine-MP **5.51.3** | `SERVER_VERSION` in `run.sh` |
 | php-scoper (shaded build) | humbug/php-scoper **0.18.20** | `SCOPER_VERSION` in `run.sh` |
 | PHP for the unit and MySQL jobs | the newest 8.4 and 8.5 that `shivammathur/setup-php` installs: **not pinned** | `ci.yml` |
 | Unit tests: PocketMine-MP | axolotl-pm/pocketmine-mp **5.51.2** | `composer.lock` |
 | Unit tests: tools | PHPUnit 12.5.45, PHPStan 2.3.7 | `composer.lock` |
-| MySQL | the image tags `mysql:8.0`, `mysql:8.4`, `mysql:9.7` (a tag moves with the patch releases of that line: **not pinned to a patch version**) | `ci.yml` |
+| MySQL | the image tags `mysql:8.0`, `mysql:8.4`, `mysql:9.7` as of the commit that last changed this table (a tag moves with the patch releases of that line: **not pinned to a patch version**) | `ci.yml` |
 
 What is pinned never changes by itself, so a green run says the same thing next week. The two rows "not pinned" (the PHP of
 the unit jobs and the MySQL patch level) move on their own; each CI log prints the versions it ran. A new pin is a change
@@ -56,8 +64,8 @@ that the pins (and this page) need a look. A release should not be tagged while 
 
 The CI job "Real server (PocketMine)" (`tests/server/run.sh`, plugin in `tests/server/plugin`) starts a real
 **axolotl-pm/PocketMine-MP** server: the `PocketMine-MP.phar` of release 5.51.3, on the PHP binary of
-`php-build-524` that pmmp/PHP-Binaries publishes for PocketMine-MP 5 (PHP 8.4.16 and, in the second matrix entry,
-PHP 8.5.0, both ZTS with `pmmpthread` 6.3.0, `sqlite3`, `mysqli` and opcache with the JIT off). Stock `pmmp/PocketMine-MP`
+`php-build-524` that pmmp/PHP-Binaries publishes for PocketMine-MP 5 (PHP 8.4 and, in the second matrix entry,
+PHP 8.5, both ZTS with `pmmpthread`, `sqlite3`, `mysqli` and opcache with the JIT off). Stock `pmmp/PocketMine-MP`
 is **not** run there. The plugin is built as a phar in two ways and started with each:
 
 - **shaded**: php-scoper over `src/` and `vendor/` (the release build of [Getting started](getting-started.md#b-a-release-shaded-phar)),

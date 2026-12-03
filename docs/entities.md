@@ -166,7 +166,8 @@ scheduler: call `flush()`, `save()`, `add()`, `$db->flush()`, `$db->waitAll()` o
 ## Guarantees
 
 What libdb promises about entity writes. `Database::create()` and several MySQL workers are assumed, as in a server.
-([Transactions](transactions.md#guarantees) has the same for raw queries.)
+([Transactions](transactions.md#guarantees) has the same for raw queries, and [Guarantees at a glance](guarantees.md) collects
+them all with the test that proves each.)
 
 | Question | Answer |
 |----------|--------|
@@ -323,7 +324,8 @@ yield from $db->transaction(function(Transaction $tx) : \Generator{
 ```
 
 - What you change through `$tx`, and the entities you persist through it, are sent in one batch right before `COMMIT`,
-  never at the end of the tick.
+  never at the end of the tick. That batch is sent **after the body returned**: if it fails, the transaction is rolled back and
+  the exception is thrown from `transaction()`, not into the body ([Transactions](transactions.md#failures-inside-a-transaction)).
 - A transaction finder always reads the row (`FOR UPDATE` on MySQL) and merges it into the shared object, except for
   columns with unsent changes. Finding, inside a transaction, an entity that was queued in the database after the
   transaction began throws `LogicException`: `yield from $repo->save()` first.

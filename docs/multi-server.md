@@ -7,6 +7,12 @@ database, and which libdb features keep your data correct: `#[Version]`, `#[Coun
 libdb is built for one server per database. It also works with several, if you know the points below. (A SQLite file
 belongs to one server. Several servers need MySQL.)
 
+> [!NOTE]
+> **How this is tested:** the guarantees of this page are checked with **two `Database` instances inside one PHP process**
+> on one MySQL schema, which stand in for two servers. No test runs two PocketMine processes. What that proves and what
+> it does not is in [the last section](#what-the-tests-prove-and-what-they-do-not). The one-page overview of every
+> guarantee is [Guarantees at a glance](guarantees.md).
+
 ## Loaded entities are a cache of this process
 
 When a row is loaded, libdb keeps the object in memory and returns it again for every later finder (the *identity map*,
@@ -69,20 +75,33 @@ fails with a unique violation. So:
 2. Do not wait for the end-of-tick flush to find out. `yield from $repo->save($entity)` and handle the violation:
 
 ```php
-$data = yield from $repo->findOrCreate(["uuid" => $uuid]);
-try{
-    yield from $repo->save($data);                          // the INSERT is sent now
-}catch(EntityFlushException $e){
-    if(!$e->isUniqueViolation()){
-        throw $e;
+/**
+ * Returns the row of the player, creating it if no server has yet.
+ *
+ * @param EntityRepository<PlayerRow> $repo
+ *
+ * @return Generator<mixed, mixed, mixed, PlayerRow>
+ */
+public static function load(EntityRepository $repo, string $uuid) : Generator{
+    $data = yield from $repo->findOrCreate(["uuid" => $uuid]);
+    try{
+        yield from $repo->save($data);                          // the INSERT is sent now
+    }catch(EntityFlushException $e){
+        if(!$e->isUniqueViolation()){
+            throw $e;
+        }
+        // another server inserted the row first. $data was dropped (it is a plain object again): read the real row
+        $data = yield from $repo->findOneBy(["uuid" => $uuid]);
+        if($data === null){
+            throw $e; // a different unique column clashed
+        }
     }
-    // another server inserted the row first. $data was dropped (it is a plain object again): read the real row
-    $data = yield from $repo->findOneBy(["uuid" => $uuid]);
-    if($data === null){
-        throw $e; // a different unique column clashed
-    }
+    return $data;
 }
 ```
+
+This is a real function that the tests run (`PlayerRow` is an entity with `#[Id] string $uuid`). `save()` sends the INSERT now, so the
+race is seen here and not at the end of the tick.
 
 If you skip step 2, a violation in the end-of-tick flush is only logged and given to `onError()`, and the entity you
 hold is a plain object that is no longer stored. Its changes go nowhere.
@@ -111,7 +130,7 @@ with PHP 8.5), and is skipped on SQLite.
 | A stale `#[Version]` write is rejected and reported | `testAStaleVersionedWriteOfServerBIsRejectedAndBIsReloaded`, `testTheStaleWriteOfServerBIsReportedByTheSaveToo` | server A writes first; B's flush (and B's `save()`) throws `StaleEntityException`, B's entity is reloaded with A's values, and writing again after the reload succeeds with the next version |
 | `#[Counter]` deltas add up | `testCounterDeltasOfBothServersAddUp` | both load the row, both change the counter before either flushes (5 and 7 give 12), then 20 interleaved rounds; the database holds the sum, and `findById(fresh: true)` shows it |
 | `invalidate()`, `invalidateAll()`, `refresh()`, `findById(fresh: true)` see the other server's write | `testInvalidateAndFreshReadsSeeTheOtherServersWrite` | a plain finder on B answers with the old value (the cache is stale, by design), and each of the four tools reads A's committed value |
-| `findOrCreate` races on a unique index, and the recovery above works | `testFindOrCreateRacingOnAUniqueIndexOneServerLosesAndRecovers` | both find nothing and queue the same `#[Unique]` name; A's INSERT wins, B's `save()` throws `EntityFlushException` with `isUniqueViolation()`, B's entity is no longer managed, and `findOneBy()` returns A's row |
+| `findOrCreate` races on a unique index, and the recovery above works | `testFindOrCreateRacingOnAUniqueIndexOneServerLosesAndRecovers`; the snippet itself runs in `DocsSnippetsTest::testLoadOrCreateReturnsTheRowThatTheOtherServerInsertedFirst` (SQLite, the other server's INSERT is injected between the two steps) | both find nothing and queue the same `#[Unique]` name; A's INSERT wins, B's `save()` throws `EntityFlushException` with `isUniqueViolation()`, B's entity is no longer managed, and `findOneBy()` returns A's row |
 | A transaction finder sees the other server's committed row | `testATransactionFinderSeesTheOtherServersCommittedRow` | B's entity finder in `transaction()` (which reads with `FOR UPDATE`) returns A's committed value and a row that only A inserted, and so does `select()->forUpdate()` |
 
 **What this proves:** the SQL that libdb sends (`WHERE version = ?`, `coins = coins + ?`, the unique index, the re-read of a
@@ -137,6 +156,7 @@ instances like these) before you rely on it.
 
 ## Next
 
+- Every guarantee in one table: [Guarantees at a glance](guarantees.md)
 - Optimistic locks and exceptions: [Errors](errors.md)
 - Locking rows: [Transactions](transactions.md)
 - Adding a column to a live table: [Schema](schema.md)

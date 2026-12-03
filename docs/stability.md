@@ -181,8 +181,54 @@ a while two versions of libdb write the same tables.
 - Whatever you do, stop the servers that you roll back first, and do not mix a restored backup with servers that still run:
   the rows that they wrote after the backup are lost with it.
 
+## Releasing
+
+### Release checklist
+
+Whoever tags goes through this list, in order. Nothing is skipped because "it is only a patch".
+
+1. **CI is green on every job** of the commit to be tagged: `PHP 8.4` and `PHP 8.5`, all `MySQL` jobs (8.0, 8.4, 9.7, and 8.4
+   on PHP 8.5), `MySQL over TLS`, and both `Real server (PocketMine)` jobs. A red weekly "Latest inputs" job is not a gate, but do
+   not tag over one without a reason written in the Changelog ([Compatibility](compatibility.md#the-floating-versions-job)).
+2. **The Changelog is ready.** Everything under `Unreleased` (or `0.1.0 (unreleased)` for the first release) moves under a
+   heading `## <version> (YYYY-MM-DD)` and a new empty `Unreleased` section is added above it. Every breaking change has a
+   `Breaking:` entry, every deprecation a "Deprecated" entry, a data-loss fix starts with `Data loss:`.
+3. **The reference is regenerated:** `composer docs` and commit the result. `composer docs:check` is a CI step and must
+   pass.
+4. **The pages that name a version are right.** [Compatibility](compatibility.md) (its table is checked against `run.sh`,
+   `ci.yml` and `composer.lock` by a test), the install lines of the README and of
+   [Getting started](getting-started.md#step-0-require-libdb-before-and-after-the-first-release), and, for the **first**
+   release, the sentences on this page and in the Changelog that say it is not tagged yet.
+5. **Tag** the commit with the bare version, no `v` (`0.1.0`), as an annotated tag, and push it. The version is in the tag
+   and the Changelog only: `composer.json` carries no `version` key.
+6. **Packagist** takes the tag from the GitHub webhook. Open the package page and check that the new version is listed
+   with the right commit. For the first release, submit the repository on Packagist once before.
+7. **Check the install** from a clean directory: `composer require presentkim/libdb:~<minor>` finds the version, and the
+   test plugin of Getting started builds with it.
+
+### Yank policy
+
+A release that turns out to be broken is **never deleted**: a deleted tag breaks every `composer.lock` that already
+points at it and makes the history impossible to check. Instead:
+
+1. **A patch release follows** with the fix, as soon as there is one (`0.1.1` for a broken `0.1.0`). It is the version that
+   a `~0.1.0` constraint picks up by itself.
+2. **The Changelog marks the broken release as yanked**: its heading gets `[YANKED]` and one line says what was wrong, which
+   versions are affected, and which version to use. For a bug that loses or corrupts data the fixing entry starts with
+   `Data loss:` as described [above](#security-reports-and-data-loss-fixes).
+3. **The GitHub release** of the broken tag is edited to say the same and marked as a pre-release, so it is not shown as the
+   latest one. The tag stays.
+4. **Packagist:** the version stays listed. If it must not be picked by an unconstrained `composer require`, the fix
+   release is the answer (Composer takes the newest stable version); an advisory in the Changelog covers anyone who pinned
+   the broken one.
+
+A bad *tag* (the wrong commit, tagged by mistake and not yet seen by anyone) may be corrected within the first hour, with a
+note in the Changelog. Once a tag was installed by anyone, it is left alone and the next patch release replaces it.
+
 ## Next
 
 - Upgrading, and mixed versions on one database: [Upgrading libdb](#upgrading-libdb) (above)
+- Every guarantee in one table: [Guarantees at a glance](guarantees.md)
+- Making a release: [Release checklist](#release-checklist)
 - Which PHP, server and database versions are tested: [Compatibility](compatibility.md)
 - What changed: [Changelog](../CHANGELOG.md)
