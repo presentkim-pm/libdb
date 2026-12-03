@@ -160,8 +160,7 @@ final class EntityStore{
     /**
      * Counts the entities that wait to be written, for {@link \kim\present\libdb\Database::getStats()}.
      *
-     * @return array{int, int, int} entities with unsaved changes, entities waiting for an INSERT or DELETE (or on
-     *                              their way), and 0: a rejected UPDATE is reverted, nothing stays stuck
+     * @return array{int, int} entities with unsaved changes, entities waiting for an INSERT or DELETE (or on their way)
      */
     public function countStates() : array{
         $dirty = 0;
@@ -171,7 +170,7 @@ final class EntityStore{
                 ++$dirty;
             }
         }
-        return [$dirty, count($this->pending) + count($this->inserting) + count($this->removals), 0];
+        return [$dirty, count($this->pending) + count($this->inserting) + count($this->removals)];
     }
 
     /**

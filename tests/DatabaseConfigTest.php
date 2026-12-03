@@ -133,6 +133,22 @@ final class DatabaseConfigTest extends TestCase{
         DatabaseConfig::fromArray(null, "/data");
     }
 
+    public function testUnknownKeysAreListedWithTheirPath() : void{
+        self::assertSame([], DatabaseConfig::unknownKeys(["type" => "sqlite", "sqlite" => ["file" => "a"]]));
+        self::assertSame([], DatabaseConfig::unknownKeys(null));
+        self::assertSame(
+            ["worker-limt", "mysql.hots", "mysql.ssl.verfy"],
+            DatabaseConfig::unknownKeys([
+                "type" => "MySQLi",
+                "worker-limt" => 4,
+                "worker-limit" => 4,
+                "sqlite" => ["anything" => 1],
+                "mysql" => ["schema" => "s", "hots" => "x", "ssl" => ["ca" => "c", "verfy" => false]]
+            ])
+        );
+        self::assertSame(["sqlite.path"], DatabaseConfig::unknownKeys(["type" => "sq3", "sqlite" => ["path" => "x"]]));
+    }
+
     public function testSerializationRoundTrip() : void{
         foreach([DatabaseConfig::sqlite("x.db"), DatabaseConfig::mysql("h", "u", "p", "s", 3310, 3)] as $config){
             self::assertEquals($config, DatabaseConfig::fromSerialized($config->toSerialized()));

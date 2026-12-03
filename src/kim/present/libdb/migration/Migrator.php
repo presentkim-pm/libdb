@@ -40,6 +40,7 @@ use kim\present\libdb\Transaction;
  */
 final class Migrator{
     private const string TABLE = "libdb_migrations";
+    private const int MAX_NAME_LENGTH = 64;
 
     private function __construct(){}
 
@@ -47,9 +48,19 @@ final class Migrator{
      * @param array<int, Closure(Transaction) : Generator<mixed, mixed, mixed, mixed>> $steps version => step
      *
      * @return Generator<mixed, mixed, mixed, int> the highest applied version, 0 if there is none
-     * @throws InvalidArgumentException if a version is lower than 1
+     * @throws InvalidArgumentException if the name is empty or longer than 64 characters, or a version is lower than 1
      */
     public static function migrate(Database $db, string $name, array $steps) : Generator{
+        if($name === ""){
+            throw new InvalidArgumentException("Migration name must not be empty");
+        }
+        //the column is VARCHAR(64), which MySQL counts in characters; SQLite would accept any length
+        $length = preg_match_all('/./su', $name);
+        if(($length === false ? strlen($name) : $length) > self::MAX_NAME_LENGTH){
+            throw new InvalidArgumentException(
+                "Migration name \"$name\" is longer than " . self::MAX_NAME_LENGTH . " characters"
+            );
+        }
         foreach($steps as $version => $_){
             if($version < 1){
                 throw new InvalidArgumentException("Migration versions start at 1, got $version");
@@ -91,7 +102,7 @@ final class Migrator{
         $integer = $dialect->getType() === DialectType::SQLITE ? "INTEGER" : "INT";
         $bigInteger = $dialect->getType() === DialectType::SQLITE ? "INTEGER" : "BIGINT";
         $options = $dialect->getType() === DialectType::SQLITE ? "" : " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
-        return "CREATE TABLE IF NOT EXISTS $table ($name VARCHAR(64) NOT NULL, $version $integer NOT NULL, "
+        return "CREATE TABLE IF NOT EXISTS $table ($name VARCHAR(" . self::MAX_NAME_LENGTH . ") NOT NULL, $version $integer NOT NULL, "
             . "$appliedAt $bigInteger NOT NULL, PRIMARY KEY ($name, $version))$options";
     }
 }

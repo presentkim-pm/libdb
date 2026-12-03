@@ -214,7 +214,8 @@ final readonly class DatabaseConfig{
      * Reads a config section shaped like the libasynql one (`type`, `sqlite`, `mysql`, `worker-limit` and
      * `queue-limit`), plus the keys of libdb listed below. The type may also be spelled `sqlite3`, `sq3` or `mysqli`.
      * The sqlite section only reads `file`, and keys of the section that does not match `type` are ignored. A key of
-     * the wrong type, or a required key that is missing, is rejected with its path in the message.
+     * the wrong type, or a required key that is missing, is rejected with its path in the message. A key that libdb does
+     * not know is ignored here; {@link unknownKeys()} finds them and {@link Database::create()} warns about them.
      *
      * @configkey type | string | required | `sqlite` or `mysql` (spellings `sqlite3`, `sq3`, `mysqli` are accepted)
      * @configkey debug-log | bool | `false` | log every query with its time, see {@link $debugLog}
@@ -282,6 +283,42 @@ final readonly class DatabaseConfig{
             initCommands: self::readStringList($section, "init-commands", "mysql.init-commands"),
             debugLog: $debugLog
         );
+    }
+
+    /**
+     * Lists the keys of a config section that libdb does not read, as paths such as `worker-limt` or `mysql.hots`, so
+     * that a typo does not silently fall back to a default. {@link Database::create()} logs each one as a warning;
+     * {@link fromArray()} itself ignores them. Only the section of the chosen `type` is checked, because the other one
+     * may stay in the file, and a section that is not a map is left to {@link fromArray()} to reject.
+     *
+     * @return list<string> the paths of the unknown keys, empty if there are none
+     */
+    public static function unknownKeys(#[\SensitiveParameter] mixed $data) : array{
+        if(!is_array($data)){
+            return [];
+        }
+        $unknown = [];
+        $check = static function(array $map, string $prefix, array $known) use (&$unknown) : void{
+            foreach(array_keys($map) as $key){
+                if(!in_array($key, $known, true)){
+                    $unknown[] = $prefix . $key;
+                }
+            }
+        };
+        $check($data, "", ["type", "sqlite", "mysql", "worker-limit", "queue-limit", "debug-log"]);
+        $type = is_string($data["type"] ?? null) ? strtolower($data["type"]) : "";
+        $type = self::TYPE_ALIASES[$type] ?? $type;
+        $section = $data[$type] ?? null;
+        if(($type === "sqlite" || $type === "mysql") && is_array($section)){
+            $check($section, $type . ".", $type === "sqlite" ? ["file"] : [
+                "host", "port", "username", "password", "schema", "socket", "connect-timeout", "read-timeout", "ssl",
+                "init-commands"
+            ]);
+            if($type === "mysql" && is_array($section["ssl"] ?? null)){
+                $check($section["ssl"], "mysql.ssl.", ["ca", "cert", "key", "verify"]);
+            }
+        }
+        return $unknown;
     }
 
     /**

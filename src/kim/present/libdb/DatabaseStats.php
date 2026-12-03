@@ -37,8 +37,6 @@ final readonly class DatabaseStats{
      * @param list<int> $workerLoad       queries in flight, for each worker (connection)
      * @param int       $dirtyEntities    loaded entities with changes that are not written yet
      * @param int       $pendingEntities  new entities that are not inserted yet
-     * @param int       $stuckEntities    always 0: a rejected UPDATE is reverted instead of staying unsaved. Kept so that
-     *                                    code that reads it keeps working
      * @param int       $queriesRun       queries that finished (successfully or not) since the database opened
      * @param int       $queriesFailed    queries that finished with an error
      * @param int       $flushCount       entity flushes since the database opened
@@ -52,7 +50,6 @@ final readonly class DatabaseStats{
         public array $workerLoad,
         public int $dirtyEntities,
         public int $pendingEntities,
-        public int $stuckEntities,
         public int $queriesRun,
         public int $queriesFailed,
         public int $flushCount,

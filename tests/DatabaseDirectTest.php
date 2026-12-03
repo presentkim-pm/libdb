@@ -193,6 +193,23 @@ final class DatabaseDirectTest extends TestCase{
         }])));
     }
 
+    public function testMigrationNameLimitIsEnforced() : void{
+        $step = [1 => function(Transaction $tx) : \Generator{
+            return yield from $tx->raw("INSERT INTO t (name) VALUES ('x')")->execute();
+        }];
+        self::assertSame(1, GeneratorRunner::await($this->db->migrate(str_repeat("a", 64), $step)));
+        self::assertSame(1, GeneratorRunner::await($this->db->migrate(str_repeat("é", 64), $step)));
+        foreach([str_repeat("a", 65), str_repeat("é", 65), ""] as $name){
+            try{
+                GeneratorRunner::await($this->db->migrate($name, $step));
+                self::fail("Expected an InvalidArgumentException");
+            }catch(\InvalidArgumentException $e){
+                self::assertStringContainsString("Migration name", $e->getMessage());
+            }
+        }
+        self::assertSame(2, $this->rowCount());
+    }
+
     public function testFailedMigrationStepIsNotRecorded() : void{
         $failing = [1 => function(Transaction $tx) : \Generator{
             yield from $tx->raw("INSERT INTO t (name) VALUES ('x')")->execute();

@@ -204,16 +204,14 @@ final class EntityContext{
     /**
      * Counts the entities that wait to be written, for {@link \kim\present\libdb\Database::getStats()}.
      *
-     * @return array{int, int, int} entities with unsaved changes, new entities not inserted yet, entities whose last
-     *                              UPDATE was rejected
+     * @return array{int, int} entities with unsaved changes, entities waiting for an INSERT or DELETE (or on their way)
      */
     public function countStates() : array{
-        $counts = [0, 0, 0];
+        $counts = [0, 0];
         foreach($this->stores as $store){
-            [$dirty, $pending, $stuck] = $store->countStates();
+            [$dirty, $pending] = $store->countStates();
             $counts[0] += $dirty;
             $counts[1] += $pending;
-            $counts[2] += $stuck;
         }
         return $counts;
     }

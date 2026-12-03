@@ -136,7 +136,6 @@ final class ObservabilityTest extends TestCase{
             self::assertSame([0], $stats->workerLoad);
             self::assertSame(0, $stats->dirtyEntities);
             self::assertSame(0, $stats->pendingEntities);
-            self::assertSame(0, $stats->stuckEntities);
         }finally{
             $db->close();
         }
