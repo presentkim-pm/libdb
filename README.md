@@ -74,7 +74,7 @@ This also installs [`sof3/await-generator`](https://packagist.org/packages/sof3/
 
 | Requirement | Version                                                           |
 |-------------|-------------------------------------------------------------------|
-| Server      | [axolotl-pm/PocketMine-MP][axolotl-url] (fork of PocketMine-MP 5) |
+| Server      | [axolotl-pm/PocketMine-MP][axolotl-url] or stock PocketMine-MP 5 (libdb only uses pmmpthread and snooze, which both provide) |
 | PHP         | **8.4** or newer, with `sqlite3` and/or `mysqli` for the database you use |
 
 > Using it in a plugin: plugins built from [presentkim-pm/plugin-template][plugin-template-url] bundle Composer
@@ -112,13 +112,22 @@ database:
 ```
 
 Only the section of the chosen `type` is read. `sqlite.file` defaults to `data.sqlite`, `mysql.schema` is required, and
-other keys are ignored. A wrong type or a missing key throws an `InvalidArgumentException` that names the key.
+other keys are ignored. A wrong type, a missing key or a missing `database:` section throws an `InvalidArgumentException`
+that names the key. Details:
+
+- `worker-limit` is 1 to 16.
+- `queue-limit` (default 10000) is the most queries that may wait for a connection or an answer at once. Beyond it a
+  query fails with a transient `SqlException` instead of growing the queue without bound.
+- Quote a numeric password in YAML (`password: "1234"`), a bare number is rejected so that it cannot change silently.
+- A relative `sqlite.file` must stay inside the data folder (no `..` escape); use an absolute path to put it elsewhere.
+- The password is hidden from `var_dump()` and from exception messages.
 
 ### Open and close
 
 ```php
 use kim\present\libdb\Database;
 use pocketmine\plugin\PluginBase;
+use SOFe\AwaitGenerator\Await;
 
 final class MyPlugin extends PluginBase{
     private Database $db;
@@ -205,12 +214,20 @@ yield from $repo->save($user);    // optional: send this entity's change now and
 yield from $repo->refresh($user); // reload from the database, drops unsent changes
 yield from $repo->remove($user);  // DELETE now. $user is detached: reading works, changing it throws
 yield from $repo->flush();        // send everything of this repository now
+
+// more
+$repo->isStored($user);                       // true if loaded or inserted, and not removed, evicted or closed
+$player = yield from $repo->findOrNew(["name" => "Steve"], fn(User $u) => $u->coins = 100); // stored, or new and queued
+$deleted = yield from $repo->deleteBy(["rank" => Rank::MEMBER]); // int: DELETE ... WHERE, loaded matches are detached
+$repo->evict($user);                          // forget the object (it must be saved); the next load makes a new one
 ```
 
 Everything that is waiting at the end of a tick, changes and new rows of every repository, is sent as **one batch**:
 one trip to the worker and one transaction. Rows of the same shape share one multi-row `INSERT`, and an `UPDATE` only
-sets the columns you changed. `findBy()`, `findOneBy()` and `count()` send what is waiting first, so a query always
-sees your own changes.
+sets the columns you changed (on MySQL, rows that changed the same columns share one `UPDATE ... CASE`). The finders
+(`findBy()`, `findOneBy()`, `findAll()`, `count()`, a `findById()` miss, `refresh()` and the `query()` of a repository)
+first wait for the writes that are on their way and send the ones that are waiting, so a query always sees your own
+changes, also with several MySQL connections. Their SQL is built once per shape and reused.
 
 How a class is read:
 
@@ -241,26 +258,110 @@ How a class is read:
 - Loading a row twice gives the same object, so a change made through one reference is seen by the other. A query never
   overwrites an object that is already loaded: call `refresh()` if something else changed the row. Entities are held
   weakly, so an object nobody references can be loaded again later
-- Loaded objects are created without running your constructor. Stored entities cannot be cloned
+- Loaded objects are created without running your constructor, so `#[Transient]` fields and anything your constructor
+  prepares are not set up. Override the protected `onLoad()` of `Entity` for that: it runs after a row was loaded and
+  after `refresh()`, never for objects you created yourself. Stored entities cannot be cloned
+- A scalar property is read as a copy: `$r = &$user->coins; $r = 999;` changes `$r` only. Arrays are handed out by
+  reference so `$user->tags[] = "x"` works; libdb compares the JSON of an array that was handed out at the next flush.
+  Do not keep a reference to an array property across ticks (read the property again when you change it), and note
+  that a detached entity always returns a copy
+- One object can be persisted by one repository only. Persisting it again, into another repository or a transaction,
+  throws a `LogicException`
 - The end-of-tick flush exists with `Database::create()`. With `Database::createDirect()` nothing is scheduled: call
   `flush()`, `save()`, `add()`, `$db->flush()`, `$db->waitAll()` or `$db->close()`. `waitAll()` and `close()` flush first
-- A batch is all or nothing. If it fails, libdb sends its statements one by one, so one bad row does not hold up the
-  others: a rejected `INSERT` (a duplicate name, say) is dropped and its error is logged or thrown from the call that
-  flushed, and a rejected `UPDATE` keeps its change for the next flush. Inside a transaction the batch is rolled back to where it
-  started and the error is thrown to your body, which decides what happens to the transaction
+- A batch is all or nothing. What happens to a failed one depends on why it failed, and every failure names the
+  entities in an `EntityFlushException` (`getDropped()`, `getRetained()`, `getQueued()`; the database error is its
+  previous exception). From `flush()`, `save()` and `add()` you get it thrown, the flush of the tick logs it, and
+  `close()` throws it for what could not be saved:
+  - the database **rejected** a statement (a duplicate name, say): libdb sends the statements one by one, so one bad
+    row does not hold up the others. A rejected `INSERT` is dropped, the object is a plain object again. A rejected
+    `UPDATE` keeps its change and is sent again by the next explicit `flush()` or `save()` (the flush of the tick
+    leaves it alone, or every tick would fail again)
+  - the failure was **temporary** (`SqlException::isTransient()`: lock timeout, deadlock, a lost connection): the batch
+    is not split. New entities are queued again and changed ones stay unsaved, and libdb flushes again after 20 ticks,
+    then 40, 80 and so on up to 400 ticks
+  - the outcome is **unknown** (`isOutcomeUnknown()`: the connection broke while the server worked): an `INSERT` that
+    may have gone through is dropped and named, never repeated; an `UPDATE` is idempotent and is retried
+
+  Inside a transaction the batch is rolled back to where it started and the error is thrown to your body, which decides
+  what happens to the transaction
+- After `$db->close()` the loaded entities can be read, but changing, persisting or saving one throws a
+  `LogicException` ("The database is closed")
+
+#### Player data: load on join, save on quit
+
+```php
+use kim\present\libdb\entity\attribute\Id;
+use kim\present\libdb\entity\attribute\Table;
+use kim\present\libdb\entity\attribute\Varchar;
+use kim\present\libdb\entity\Entity;
+use pocketmine\event\Listener;
+use pocketmine\event\player\PlayerJoinEvent;
+use pocketmine\event\player\PlayerQuitEvent;
+use SOFe\AwaitGenerator\Await;
+
+#[Table("player_data")]
+final class PlayerData extends Entity{
+    #[Id, Varchar(36)]
+    public string $uuid;
+    public int $coins = 0;
+    public int $joins = 0;
+}
+
+final class DataListener implements Listener{
+    /** @var array<string, PlayerData> */
+    private array $data = [];
+
+    public function __construct(private readonly Database $db){}
+
+    public function onJoin(PlayerJoinEvent $event) : void{
+        $player = $event->getPlayer();
+        Await::f2c(function() use ($player) : \Generator{
+            $uuid = $player->getUniqueId()->toString();
+            // the stored row, or a new object that is inserted at the end of the tick
+            $data = yield from $this->db->entities(PlayerData::class)->findOrNew(["uuid" => $uuid]);
+            if(!$player->isConnected()){
+                return; // left while the row was loading
+            }
+            $data->joins++;
+            $this->data[$uuid] = $data;
+        });
+    }
+
+    public function onQuit(PlayerQuitEvent $event) : void{
+        $uuid = $event->getPlayer()->getUniqueId()->toString();
+        $data = $this->data[$uuid] ?? null;
+        unset($this->data[$uuid]);
+        if($data !== null){
+            // changes are sent by the flush of the tick; evict() would need them saved first
+            Await::f2c(function() use ($data) : \Generator{
+                $repo = $this->db->entities(PlayerData::class);
+                yield from $repo->save($data);
+                $repo->evict($data); // free the memory, the next join loads the row again
+            });
+        }
+    }
+}
+```
 
 Auto increment ids of queued rows: on SQLite the ids of one multi-row `INSERT` are consecutive and libdb computes them
 from the last one. MySQL may skip ids inside a multi-row `INSERT` (`auto_increment_increment`, `innodb_autoinc_lock_mode`),
 so on MySQL every new row that needs a generated id gets its own statement. They still travel in the same batch.
 
-Inside a transaction use `$tx->entities(User::class)`. Its changes and new rows are sent in one batch right before
-`COMMIT`, are rolled back with the transaction, and the entities are detached when it ends: changing one afterwards
-throws a `LogicException`.
+Inside a transaction use `$tx->entities(User::class)`. It shares the objects of `$db->entities(User::class)`: a row that
+is already loaded is the same object in both, so there is no second copy to go stale. What you change through `$tx`
+and the entities you persist through it are sent in one batch right before `COMMIT`, never at the end of the tick.
+When the transaction commits there is nothing more to do, the objects are the same ones. When it is rolled back, the
+entities it touched get back the values they had before it (and their unsent changes), entities it loaded or inserted
+are detached because the database no longer agrees with them, and entities it removed are alive again. One entity can
+be used by one running transaction at a time: another one that touches it throws a `LogicException`.
 
 ```php
+use kim\present\libdb\Transaction;
+
 yield from $db->transaction(function(Transaction $tx) : \Generator{
     $user = yield from $tx->entities(User::class)->findById(1);
-    $user->coins -= 50; // sent before COMMIT
+    $user->coins -= 50; // sent before COMMIT, restored if the body throws
 });
 ```
 
@@ -469,6 +570,25 @@ The transaction commits when the body returns and rolls back when it throws, and
 `$tx` offers the same builders as `$db`: `select`, `insert`, `update`, `delete`, `upsert`, `batchInsert` and `raw`, and
 `$tx->entities()` for entities (see the quick start).
 Do not keep `$tx` after the body ends, it throws a `LogicException`.
+
+### Errors, ordering and shutdown
+
+- `SqlException` carries the failed SQL, the driver error code (`getErrorCode()`), `isTransient()` (lock timeout, deadlock,
+  a dropped connection, a worker that is not running: running the same work again later can succeed) and
+  `isOutcomeUnknown()` (the connection broke while the server was working, so the statement may have been applied; a lost
+  `COMMIT` is the typical case). Never re-run an outcome-unknown statement blindly.
+- MySQL reconnects once when the connection was already gone before a statement was sent (error 2006) and the connection
+  was not inside a transaction. A connection lost during a statement (2013) is never retried.
+- A worker thread that crashes is noticed within half a second: its running queries fail with `isOutcomeUnknown()`, and the
+  worker is replaced (at most 3 times per connection). A transaction that was running on it is aborted.
+- Using `$db` instead of the given `Transaction` inside a `transaction()` body throws a `LogicException` rather than
+  waiting forever for the transaction that waits for it.
+- Only queries you await in sequence are ordered. With several MySQL workers, two queries you start without awaiting the
+  first may run on different connections and finish in either order.
+- `close()` fails whatever still waits for a connection with a `SqlException` ("The database is closed").
+- SQLite runs on one connection in WAL mode with `synchronous = NORMAL`; reads queue behind writes. A read-only connection
+  pool is not implemented.
+- A DSL `inList()` with more than 1000 values is sent as is; SQLite and MySQL accept it, but split huge lists yourself.
 
 ### Schema and migrations
 

@@ -12,3 +12,25 @@
 - Transactions that commit or roll back automatically, pinned to one connection through `Transaction`
 - `createMissing()` to create tables and indexes, and `migrate()` for versioned schema changes
 - libasynql-like config section through `DatabaseConfig::fromArray()`, plus `Database::createDirect()` for tests and tools
+- Entities: `Entity::onLoad()` hook after a row is loaded or refreshed; `EntityRepository::isStored()`, `findOrNew()`, `deleteBy()` and `evict()`; `EntityFlushException`
+
+### 🐛 Fixes
+- `SqlException` now carries `getErrorCode()`, `isTransient()` and `isOutcomeUnknown()`; the drivers classify SQLite BUSY/LOCKED and MySQL 1205, 1213, 2006, 2013 and 2002
+- MySQL reconnects and retries only on error 2006 outside a transaction; a connection lost mid-statement (2013, a lost COMMIT) reports "outcome unknown" instead of risking a double apply
+- A crashed worker thread fails its running queries at once, is replaced (bounded), and no longer leaves transactions, `waitAll()` or the flush stuck; a throwing callback no longer stops the delivery of the other results; a malformed job no longer kills the worker
+- `close()` fails queries and transactions that wait for a slot instead of leaving them hanging, and releasing a slot after close is safe
+- Using `$db` inside a `transaction()` body throws a `LogicException` instead of hanging
+- `DatabaseConfig`: missing `database:` section, a numeric YAML password, `worker-limit` outside 1 to 16 and a SQLite path that escapes the data folder are rejected with a clear message; the password is hidden from `var_dump()` and not chained into connection errors
+- Raw SQL: `?` inside quotes and comments is no longer counted as a placeholder (`Op::raw` too), MySQL `#` comments and `--` followed by a space are understood, and `--` without a space stays an operator on MySQL
+- SQLite: `synchronous = NORMAL` under WAL, `temp_store = MEMORY`, 16 MB page cache
+- Entities: a failed flush no longer loses work silently. A temporary failure (lock timeout, deadlock, lost connection) queues new entities again and keeps changes, and flushes again after 20 ticks, doubling up to 400, without splitting the batch (so no busy timeout per statement). A rejected `INSERT` is dropped, a rejected `UPDATE` stays unsaved until an explicit flush or save, an `INSERT` with unknown outcome is dropped and named. Every failure is reported by an `EntityFlushException` that names the entities, and `close()` throws it for what could not be saved
+- Entities: finders (`findBy`, `findOneBy`, `findAll`, `count`, a `findById` miss, `refresh`, the `query()` of a repository) wait for the writes in flight, so they see your own changes with several MySQL connections; an object is never created twice for a row that is being inserted; `save()` and `remove()` of an entity whose INSERT is on its way wait for it instead of throwing; an entity is still managed if its generated id could be read
+- Entities: `$tx->entities()` shares the objects of `$db->entities()`, so a stale copy no longer overwrites a committed change. A rolled back transaction restores the values of the entities it touched; the "detached after the transaction" rule is gone
+- Entities: `$r = &$entity->coins; $r = 999;` no longer bypasses change tracking (scalars are read as copies); a detached entity returns copies of its arrays; persisting one object into two repositories throws; after `Database::close()` persisting, saving or changing an entity throws `LogicException("The database is closed")`
+- Entities: clear errors for a class that is not an `Entity`, an id of the wrong type and a criterion on an unknown property
+- Entities: the UPDATE, by-id SELECT and INSERT SQL is built once per shape and reused, rows are hydrated without per-property lookups, and an array property is compared with its snapshot only when it was handed out since the last flush; on MySQL rows that changed the same columns share one `UPDATE ... CASE`
+- Entities: the bookkeeping moved out of the object (`libdbState()` / `libdbAttach()` are gone), so an entity has no public helper that could clash with your own members
+
+### ✨ Features (runtime)
+- `queue-limit` config key (default 10000) and `DatabaseConfig::MAX_WORKERS`
+- `Expression::like($pattern, escape: "\\")` and `Op::escapeLike()` to match user text literally
