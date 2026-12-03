@@ -45,11 +45,17 @@ jobs:
         run: php tools/benchmark.php
 
   mysql:
-    name: MySQL (PHP 8.4)
+    name: MySQL ${{ matrix.mysql }} (PHP 8.4)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # the tag of the service image: 8.0 (end of life since April 2026, still run because the docs say "8.0 or
+        # newer"), the 8.4 LTS, and the newest 9.x tag that exists on Docker Hub (update it when a new one appears)
+        mysql: ["8.0", "8.4", "9.7"]
     services:
       mysql:
-        image: mysql:8.4
+        image: mysql:${{ matrix.mysql }}
         env:
           MYSQL_ROOT_PASSWORD: root
           MYSQL_DATABASE: libdb_test
@@ -86,5 +92,7 @@ jobs:
 
       # The same tables on MySQL, with the round trip to the service container. --quick (1000 rows) keeps the run short
       # because every query is a network call; drop it for a full run when the job time allows.
+      # the numbers of docs/performance.md come from 8.4, so only that job runs it
       - name: Benchmark (MySQL)
+        if: matrix.mysql == '8.4'
         run: php tools/benchmark.php --mysql --quick
