@@ -56,6 +56,9 @@ use kim\present\libdb\schema\type\TextType;
  * The factories throw a `LogicException` for a name that is used twice in one table.
  */
 abstract class Table{
+    /** The longest identifier that MySQL accepts. */
+    private const int MAX_INDEX_NAME = 64;
+
     /** @var array<string, Column<covariant mixed>> columns by name, in declaration order */
     private array $columns = [];
     /** @var list<string>|null primary key columns in key order, if set explicitly */
@@ -259,7 +262,8 @@ abstract class Table{
     }
 
     /**
-     * Adds an index over the columns, named `idx_<table>_<columns>`.
+     * Adds an index over the columns, named `idx_<table>_<columns>` (cut to 64 characters with a hash suffix when the
+     * name is longer, see {@link indexName()}).
      *
      * @param Column<covariant mixed> ...$columns
      *
@@ -270,7 +274,7 @@ abstract class Table{
     }
 
     /**
-     * Adds a unique index over the columns, named `uq_<table>_<columns>`.
+     * Adds a unique index over the columns, named `uq_<table>_<columns>` (cut to 64 characters like `idx_`).
      *
      * @param Column<covariant mixed> ...$columns
      *
@@ -318,6 +322,20 @@ abstract class Table{
         foreach($columns as $column){
             $names[] = $this->requireOwnColumn($column)->getName();
         }
-        $this->indexes[] = new Index($prefix . "_" . $this->name . "_" . implode("_", $names), $names, $unique);
+        $name = self::indexName($prefix . "_" . $this->name . "_" . implode("_", $names));
+        $this->indexes[] = new Index($name, $names, $unique);
+    }
+
+    /**
+     * Keeps a generated index name within the 64 characters that MySQL allows for an identifier: a longer name is cut
+     * to 55 characters and gets `_` and the first 8 hex digits of its SHA-1 hash, so two long names that start alike
+     * stay different. The same name is used on SQLite, so a database can move between them. A name of 64 characters
+     * or less is not changed.
+     */
+    private static function indexName(string $name) : string{
+        if(mb_strlen($name) <= self::MAX_INDEX_NAME){
+            return $name;
+        }
+        return mb_substr($name, 0, self::MAX_INDEX_NAME - 9) . "_" . substr(sha1($name), 0, 8);
     }
 }

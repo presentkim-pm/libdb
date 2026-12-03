@@ -69,6 +69,30 @@ final class CompileTest extends TestCase{
         ], $dialect->compileCreateTable(new Scores()));
     }
 
+    public function testLongIndexNamesFitTheMysqlLimitAndStayDistinct() : void{
+        $table = new class() extends \kim\present\libdb\schema\Table{
+            public function __construct(){
+                parent::__construct("player_inventory_snapshot_history");
+                $first = $this->integer("last_modified_timestamp_in_seconds");
+                $second = $this->integer("last_modified_timestamp_in_milliseconds");
+                $short = $this->integer("slot");
+                $this->index($first);
+                $this->index($second);
+                $this->uniqueIndex($short);
+            }
+        };
+        $names = array_map(static fn($index) => $index->name, $table->getIndexes());
+        foreach($names as $name){
+            self::assertLessThanOrEqual(64, strlen($name));
+        }
+        self::assertCount(3, array_unique($names));
+        // a name that fits is kept as it is; a longer one keeps its start and ends with the hash of the whole name
+        self::assertSame("uq_player_inventory_snapshot_history_slot", $names[2]);
+        $long = "idx_player_inventory_snapshot_history_last_modified_timestamp_in_seconds";
+        self::assertSame(substr($long, 0, 55) . "_" . substr(sha1($long), 0, 8), $names[0]);
+        self::assertSame(64, strlen($names[0]));
+    }
+
     public function testCreateTableMysql() : void{
         $dialect = new MysqlDialect();
         self::assertSame([
