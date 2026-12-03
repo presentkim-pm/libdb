@@ -39,7 +39,6 @@ use kim\present\libdb\entity\EntityContext;
 use kim\present\libdb\entity\EntityFlushException;
 use kim\present\libdb\entity\EntityMetadata;
 use kim\present\libdb\entity\EntityRepository;
-use kim\present\libdb\query\ResultRow;
 use kim\present\libdb\SqlException;
 use kim\present\libdb\tests\dsl\Account;
 use kim\present\libdb\tests\dsl\Rank;
@@ -361,7 +360,7 @@ final class EntityTest extends TestCase{
         $top = GeneratorRunner::await($this->users->findBy([], ["coins" => "DESC", "name" => "ASC"], 3));
         self::assertIsArray($top);
         self::assertSame(["c", "b", "d"], $names($top));
-        $fifty = GeneratorRunner::await($this->users->findBy(["coins" => 50], ["name" => "desc"]));
+        $fifty = GeneratorRunner::await($this->users->findBy(["coins" => 50], ["name" => "DESC"]));
         self::assertIsArray($fifty);
         self::assertSame(["d", "b"], $names($fifty));
         self::assertSame(2, GeneratorRunner::await($this->users->count(["coins" => 50])));
@@ -377,18 +376,15 @@ final class EntityTest extends TestCase{
         self::assertSame("c", $one->name);
 
         $col = $this->users->column("coins");
-        $query = $this->users->query()
-            ->where($col->gt(40))
+        $query = $this->users->where($col->gt(40))
             ->orderBy($col->desc(), $this->users->column("name"))
             ->limit(2);
-        $rows = GeneratorRunner::await($query->fetchAll());
-        self::assertIsArray($rows);
-        $selected = [];
-        foreach($rows as $row){
-            self::assertInstanceOf(ResultRow::class, $row);
-            $selected[] = $row;
-        }
-        $wrapped = $this->users->wrapRows($selected);
+        $wrapped = GeneratorRunner::await($query->fetchAll());
+        self::assertIsArray($wrapped);
+        self::assertSame(3, GeneratorRunner::await($this->users->where($col->gt(40))->limit(1)->count()));
+        $skipped = GeneratorRunner::await($this->users->where($col->gt(40))->orderBy($col->desc(), $this->users->column("name"))->offset(1)->fetchOne());
+        self::assertInstanceOf(User::class, $skipped);
+        self::assertSame("b", $skipped->name);
         self::assertSame(["c", "b"], $names($wrapped));
         self::assertSame($one, $wrapped[0]);
 
@@ -456,9 +452,9 @@ final class EntityTest extends TestCase{
             self::fail("The unique violation must be reported");
         }catch(EntityFlushException $e){
             // the dropped entity is named, and the database error is the cause
-            self::assertCount(1, $e->getDropped());
-            self::assertStringContainsString("Steve", $e->getDropped()[0]);
-            self::assertSame([], $e->getQueued());
+            self::assertCount(1, $e->describeDropped());
+            self::assertStringContainsString("Steve", $e->describeDropped()[0]);
+            self::assertSame([], $e->describeQueued());
             self::assertInstanceOf(SqlException::class, $e->getPrevious());
         }
         self::assertSame(9, $this->row(1, ["coins"])["coins"] ?? null);

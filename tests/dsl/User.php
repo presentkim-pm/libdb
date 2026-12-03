@@ -29,13 +29,13 @@ namespace kim\present\libdb\tests\dsl;
 use kim\present\libdb\entity\attribute\AutoIncrement;
 use kim\present\libdb\entity\attribute\Id;
 use kim\present\libdb\entity\attribute\Index;
-use kim\present\libdb\entity\attribute\Table;
+use kim\present\libdb\entity\attribute\TableName;
 use kim\present\libdb\entity\attribute\Transient;
 use kim\present\libdb\entity\attribute\Unique;
 use kim\present\libdb\entity\attribute\Varchar;
 use kim\present\libdb\entity\Entity;
 
-#[Table("users")]
+#[TableName("users")]
 final class User extends Entity{
     #[Id, AutoIncrement]
     public int $id;

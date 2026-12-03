@@ -26,56 +26,138 @@ declare(strict_types=1);
 
 namespace kim\present\libdb\entity;
 
-use RuntimeException;
+use kim\present\libdb\DatabaseException;
+use kim\present\libdb\SqlException;
 use Throwable;
 
 /**
  * Thrown by a flush that could not write every entity. It names the entities, so that nothing is lost silently, and
  * carries the first database error as its previous exception.
+ *
+ * The entities are sorted by what happened to them:
+ * - dropped: the INSERT (or DELETE) was rejected for good or its outcome is unknown. A dropped INSERT is a plain
+ *   object again, a dropped DELETE leaves the row and the entity alive;
+ * - reverted: the UPDATE was rejected for good. The entity shows the values that were last saved again;
+ * - queued: a temporary error (lock timeout, lost connection): the work is retried by itself;
+ * - stale: the row had another version (`#[Version]`); the entity was reloaded and its change dropped;
+ * - missing: the row does not exist any more; the entity is detached.
  */
-final class EntityFlushException extends RuntimeException{
+final class EntityFlushException extends DatabaseException{
     /**
      * @internal created by libdb
      *
-     * @param list<string> $dropped  entities that were not inserted and are no longer queued
-     * @param list<string> $retained entities with changes that stay unsaved until the next flush() or save()
-     * @param list<string> $queued   entities that are queued again and retried automatically with a growing delay
+     * @param list<array{Entity, string}> $dropped  entity and description
+     * @param list<array{Entity, string}> $reverted
+     * @param list<array{Entity, string}> $queued
+     * @param list<array{Entity, string}> $stale
+     * @param list<array{Entity, string}> $missing
      */
     public function __construct(
         string $message,
         private readonly array $dropped,
-        private readonly array $retained,
+        private readonly array $reverted,
         private readonly array $queued,
+        private readonly array $stale = [],
+        private readonly array $missing = [],
         ?Throwable $previous = null
     ){
-        parent::__construct($message, 0, $previous);
+        parent::__construct($message, $previous);
     }
 
     /**
-     * Entities whose INSERT failed for good, or whose outcome is unknown. They are plain objects again and are not
-     * retried: persist them again after fixing the cause.
-     *
-     * @return list<string> descriptions such as `User{name="Steve"}`
+     * Whether the first database error was a unique violation: the entity clashes with an existing row.
      */
-    public function getDropped() : array{
-        return $this->dropped;
+    public function isUniqueViolation() : bool{
+        $previous = $this->getPrevious();
+        return $previous instanceof SqlException && $previous->isUniqueViolation();
     }
 
     /**
-     * Entities whose UPDATE was rejected. Their changes are kept and sent again by the next explicit flush or save.
+     * Entities whose INSERT or DELETE failed for good, or whose outcome is unknown. A dropped new entity is a plain
+     * object again and is not retried: persist it again after fixing the cause.
      *
-     * @return list<string>
+     * @return list<Entity>
      */
-    public function getRetained() : array{
-        return $this->retained;
+    public function getDroppedEntities() : array{
+        return self::entities($this->dropped);
+    }
+
+    /**
+     * Entities whose UPDATE was rejected for good. They show the values that were last saved again.
+     *
+     * @return list<Entity>
+     */
+    public function getRevertedEntities() : array{
+        return self::entities($this->reverted);
     }
 
     /**
      * Entities that failed because of a temporary error (lock timeout, lost connection) and will be sent again.
      *
+     * @return list<Entity>
+     */
+    public function getQueuedEntities() : array{
+        return self::entities($this->queued);
+    }
+
+    /**
+     * Entities whose row had another version. They were reloaded, and their change was dropped.
+     *
+     * @return list<Entity>
+     */
+    public function getStaleEntities() : array{
+        return self::entities($this->stale);
+    }
+
+    /**
+     * Entities whose row does not exist any more. They are detached.
+     *
+     * @return list<Entity>
+     */
+    public function getMissingEntities() : array{
+        return self::entities($this->missing);
+    }
+
+    /** @return list<string> descriptions such as `User{name="Steve"}` */
+    public function describeDropped() : array{
+        return self::descriptions($this->dropped);
+    }
+
+    /** @return list<string> */
+    public function describeReverted() : array{
+        return self::descriptions($this->reverted);
+    }
+
+    /** @return list<string> */
+    public function describeQueued() : array{
+        return self::descriptions($this->queued);
+    }
+
+    /** @return list<string> */
+    public function describeStale() : array{
+        return self::descriptions($this->stale);
+    }
+
+    /** @return list<string> */
+    public function describeMissing() : array{
+        return self::descriptions($this->missing);
+    }
+
+    /**
+     * @param list<array{Entity, string}> $list
+     *
+     * @return list<Entity>
+     */
+    private static function entities(array $list) : array{
+        return array_map(static fn(array $item) : Entity => $item[0], $list);
+    }
+
+    /**
+     * @param list<array{Entity, string}> $list
+     *
      * @return list<string>
      */
-    public function getQueued() : array{
-        return $this->queued;
+    private static function descriptions(array $list) : array{
+        return array_map(static fn(array $item) : string => $item[1], $list);
     }
 }

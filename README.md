@@ -23,7 +23,7 @@
 </div>
 
 ```php
-#[Table("users")]
+#[TableName("users")]
 final class User extends Entity{
     #[Id, AutoIncrement]
     public int $id;
@@ -112,16 +112,36 @@ database:
     username: root
     password: ""
     schema: myplugin
+    # optional, all MySQL only
+    connect-timeout: 5     # seconds to wait for the server to accept a connection (default 5)
+    read-timeout: 30       # seconds to wait for the answer to a statement (default 30, 0 = forever)
+    # socket: /run/mysqld/mysqld.sock   # connect through a unix socket instead of host and port
+    # ssl:                              # TLS; `ssl: true` encrypts and verifies against the system CAs
+    #   ca: /etc/ssl/ca.pem
+    #   cert: /etc/ssl/client.pem
+    #   key: /etc/ssl/client-key.pem
+    #   verify: true                    # false encrypts but does not check the server certificate
+    # init-commands:                    # SQL run on every new connection
+    #   - "SET time_zone = '+00:00'"
+    #   - "SET SESSION innodb_lock_wait_timeout = 10"
 
   # MySQL only: how many connections (worker threads) to open. SQLite always uses one
   worker-limit: 2
+
+  # log every query with its time, through the plugin logger (default false)
+  # debug-log: false
 ```
 
 Only the section of the chosen `type` is read. `sqlite.file` defaults to `data.sqlite`, `mysql.schema` is required, and
 other keys are ignored. A wrong type, a missing key or a missing `database:` section throws an `InvalidArgumentException`
 that names the key. Details:
 
+- `type` also accepts the libasynql spellings `sqlite3`, `sq3` and `mysqli`.
 - `worker-limit` is 1 to 16.
+- The timeouts keep a stuck MySQL server from blocking a worker (and with it `close()` in `onDisable`) for minutes. A
+  statement that runs longer than `read-timeout` fails as a lost connection with an unknown outcome, so raise it (or use
+  0) if you run slow maintenance queries. `socket`, `ssl` and `init-commands` are read from the `mysql:` section, as in
+  libasynql; `ssl` is never silently ignored: a section that is not a map, `true` or `false` is rejected.
 - `queue-limit` (default 10000) is the most queries that may wait for a connection or an answer at once. Beyond it a
   query fails with a transient `SqlException` instead of growing the queue without bound.
 - Quote a numeric password in YAML (`password: "1234"`), a bare number is rejected so that it cannot change silently.
@@ -154,7 +174,7 @@ final class MyPlugin extends PluginBase{
 ```
 
 You can also build the config in code: `DatabaseConfig::sqlite("data.sqlite")` or
-`DatabaseConfig::mysql("127.0.0.1", "root", "", "myplugin", port: 3306, workers: 2)`.
+`DatabaseConfig::mysql("127.0.0.1", "root", "", "myplugin", port: 3306, workers: 2, ssl: new MysqlSsl(ca: "/etc/ssl/ca.pem"))`.
 
 ### Quick start: entities
 
@@ -165,7 +185,7 @@ what the types cannot say. libdb builds the table from the class, so there is no
 use kim\present\libdb\entity\attribute\AutoIncrement;
 use kim\present\libdb\entity\attribute\Id;
 use kim\present\libdb\entity\attribute\Index;
-use kim\present\libdb\entity\attribute\Table;
+use kim\present\libdb\entity\attribute\TableName;
 use kim\present\libdb\entity\attribute\Transient;
 use kim\present\libdb\entity\attribute\Unique;
 use kim\present\libdb\entity\attribute\Varchar;
@@ -176,7 +196,7 @@ enum Rank : string{
     case ADMIN = "admin";
 }
 
-#[Table("users")]
+#[TableName("users")]
 final class User extends Entity{
     #[Id, AutoIncrement]
     public int $id;
@@ -218,20 +238,25 @@ $user->tags[] = "vip"; // arrays are tracked too
 
 yield from $repo->save($user);    // optional: send this entity's change now and wait
 yield from $repo->refresh($user); // reload from the database, drops unsent changes
-yield from $repo->remove($user);  // DELETE now. $user is detached: reading works, changing it throws
+yield from $repo->remove($user);  // $user is detached at once (reading works, changing it throws); the DELETE is sent next
 yield from $repo->flush();        // send everything of this repository now
 
 // more
-$repo->isStored($user);                       // true if loaded or inserted, and not removed, evicted or closed
-$player = yield from $repo->findOrNew(["name" => "Steve"], fn(User $u) => $u->coins = 100); // stored, or new and queued
+$repo->isManaged($user);                      // true if loaded, inserted or queued, and not removed, evicted or closed
+$repo->isPersisted($user);                    // true if the row exists (not only queued)
+$player = yield from $repo->findOrCreate(["name" => "Steve"], fn(User $u) => $u->coins = 100); // stored, or new and queued
 $deleted = yield from $repo->deleteBy(["rank" => Rank::MEMBER]); // int: DELETE ... WHERE, loaded matches are detached
-$repo->evict($user);                          // forget the object (it must be saved); the next load makes a new one
+$repo->evict($user);                          // forget a saved object: true. false if a finder handed it out meanwhile
+$repo->evict($user, force: true);             // forget it even with unsent changes (they are lost)
+$repo->discardChanges($user);                 // back to the saved values
+$repo->invalidate($user);                     // the next finder reads the row again and merges it (not the unsent changes)
+$user = yield from $repo->findById($id, fresh: true); // read the row now, keep the unsent changes
 ```
 
 Everything that is waiting at the end of a tick, changes and new rows of every repository, is sent as **one batch**:
 one trip to the worker and one transaction. Rows of the same shape share one multi-row `INSERT`, and an `UPDATE` only
 sets the columns you changed (on MySQL, rows that changed the same columns share one `UPDATE ... CASE`). The finders
-(`findBy()`, `findOneBy()`, `findAll()`, `count()`, a `findById()` miss, `refresh()` and the `query()` of a repository)
+(`findBy()`, `findOneBy()`, `findAll()`, `count()`, a `findById()` miss, `refresh()` and `where()` queries)
 first wait for the writes that are on their way and send the ones that are waiting, so a query always sees your own
 changes, also with several MySQL connections. Their SQL is built once per shape and reused.
 
@@ -247,9 +272,10 @@ How a class is read:
 | backed enum                    | its value: `TEXT` / `VARCHAR(64)` for string enums, `INTEGER` / `INT` for int enums   |
 | `?T`                           | the column of `T`, nullable                                                           |
 
-- Attributes (all in `kim\present\libdb\entity\attribute`): `#[Table("name")]` on the class (the default is the class
-  name in snake case), `#[Id]` on exactly one property, `#[AutoIncrement]`, `#[Column("name")]` to rename,
-  `#[Varchar]`, `#[Text]`, `#[Blob]`, `#[Long]`, `#[Json]`, `#[Unique]`, `#[Index]`, `#[UniqueIndex]`, `#[Transient]`.
+- Attributes (all in `kim\present\libdb\entity\attribute`): `#[TableName("name")]` on the class (the default is the class
+  name in snake case), `#[Id]` on exactly one property, `#[AutoIncrement]`, `#[ColumnName("name")]` to rename,
+  `#[Varchar]`, `#[Text]`, `#[Blob]`, `#[Long]`, `#[Json]`, `#[Unique]`, `#[Index]`, `#[UniqueIndex]`, `#[Transient]`, `#[CaseInsensitive]` (text compares without case),
+  `#[Version]` and `#[Counter]` (see "Versions and counters").
   `#[Index("group")]` on several properties makes one composite index, in declaration order. `#[UniqueIndex]` works the
   same
 - A default value in the class (`public int $coins = 0;`) is the `DEFAULT` of the column when it is a number, string,
@@ -276,13 +302,17 @@ How a class is read:
 - The end-of-tick flush exists with `Database::create()`. With `Database::createDirect()` nothing is scheduled: call
   `flush()`, `save()`, `add()`, `$db->flush()`, `$db->waitAll()` or `$db->close()`. `waitAll()` and `close()` flush first
 - A batch is all or nothing. What happens to a failed one depends on why it failed, and every failure names the
-  entities in an `EntityFlushException` (`getDropped()`, `getRetained()`, `getQueued()`; the database error is its
+  entities in an `EntityFlushException` (`getDroppedEntities()`, `getRevertedEntities()`, `getQueuedEntities()`, `getStaleEntities()`, `getMissingEntities()`; the database error is its
   previous exception). From `flush()`, `save()` and `add()` you get it thrown, the flush of the tick logs it, and
   `close()` throws it for what could not be saved:
   - the database **rejected** a statement (a duplicate name, say): libdb sends the statements one by one, so one bad
     row does not hold up the others. A rejected `INSERT` is dropped, the object is a plain object again. A rejected
-    `UPDATE` keeps its change and is sent again by the next explicit `flush()` or `save()` (the flush of the tick
-    leaves it alone, or every tick would fail again)
+    `UPDATE` is **reverted**: the entity gets the last saved values back (a `#[Counter]` loses the rejected delta) and
+    is named in `getRevertedEntities()`. It never blocks later flushes or `close()`. A rejected `DELETE` brings the
+    removed entity back
+  - an `UPDATE` that matched no row: the row was deleted, so the entity is detached and named in
+    `getMissingEntities()` (`EntityRowMissingException` when it is the only failure). With `#[Version]` and an
+    existing row of another version it is `StaleEntityException`: the entity is reloaded and the change dropped
   - the failure was **temporary** (`SqlException::isTransient()`: lock timeout, deadlock, a lost connection): the batch
     is not split, also for `save()` and `add()`. New entities stay queued and changed ones stay unsaved (the exception
     you get says they will be retried), and libdb flushes again after 20 ticks, then 40 and 80, never waiting more
@@ -294,7 +324,8 @@ How a class is read:
     may have gone through is dropped and named, never repeated; an `UPDATE` is idempotent and is retried
 
   Inside a transaction the batch is rolled back to where it started and the error is thrown to your body, which decides
-  what happens to the transaction
+  what happens to the transaction (after a MySQL deadlock or a lost connection the server has rolled back the whole
+  transaction, and its later statements fail: see "Errors, ordering and shutdown")
 - An entity that a running transaction has loaded or enlisted belongs to that transaction until it ends: everything that
   changes it meanwhile, including code outside the transaction, is written by the transaction and undone by its
   rollback (the values go back to what they were before the transaction). Keep other code away from such entities.
@@ -303,13 +334,39 @@ How a class is read:
   its way for an entity that a transaction then commits, libdb notices and sends the committed value again, so a
   transaction is never overwritten by an older flush
 - After `$db->close()` the loaded entities can be read, but changing, persisting or saving one throws a
-  `LogicException` ("The database is closed")
+  `DatabaseClosedException`
+- Writes are **eager**: `persist()`, `add()`, `save()`, `remove()` and `deleteBy()` take effect when they are called;
+  the returned generator only waits for the database, so a forgotten `yield from` loses nothing. Only the order of
+  calls matters: `deleteBy()` sends the DELETE after the writes that were queued when it was called
+- A transaction starts after the queued writes of the database are sent and the running ones are done (a finder of the
+  transaction would not see them otherwise). A transaction finder always reads the row (`FOR UPDATE` on MySQL) and
+  merges it into the shared object, except for columns with unsent changes. Finding, inside a transaction, an entity
+  that was queued in the database after the transaction began throws a `LogicException`: `await $repo->save()` first
+- `createTable()` checks an existing table against the class and throws `SchemaMismatchException`;
+  `addMissingColumns()` adds the nullable or defaulted ones
+- `DateTimeImmutable` (and `?DateTimeImmutable`) properties are stored as `BIGINT` unix milliseconds
+
+#### Versions and counters
+
+```php
+#[TableName("wallets")]
+final class Wallet extends Entity{
+    #[Id] public string $owner;
+    #[Version] public int $version = 0;  // optimistic lock: UPDATE ... WHERE version = ?, +1 on success
+    #[Counter] public int $coins = 0;    // sends "coins = coins + delta", so concurrent changes add up
+}
+```
+
+A `#[Version]` entity that changed in the database meanwhile throws `StaleEntityException` from the flush (it is
+reloaded and your change is dropped, so read and apply it again). Counters work for `int` and `float`; changing
+a counter by assignment sends the difference to what was read. Properties with these attributes are updated one row
+at a time.
 
 #### Player data: load on join, save on quit
 
 ```php
 use kim\present\libdb\entity\attribute\Id;
-use kim\present\libdb\entity\attribute\Table;
+use kim\present\libdb\entity\attribute\TableName;
 use kim\present\libdb\entity\attribute\Varchar;
 use kim\present\libdb\entity\Entity;
 use pocketmine\event\Listener;
@@ -317,7 +374,7 @@ use pocketmine\event\player\PlayerJoinEvent;
 use pocketmine\event\player\PlayerQuitEvent;
 use SOFe\AwaitGenerator\Await;
 
-#[Table("player_data")]
+#[TableName("player_data")]
 final class PlayerData extends Entity{
     #[Id, Varchar(36)]
     public string $uuid;
@@ -336,7 +393,7 @@ final class DataListener implements Listener{
         Await::f2c(function() use ($player) : \Generator{
             $uuid = $player->getUniqueId()->toString();
             // the stored row, or a new object that is inserted at the end of the tick
-            $data = yield from $this->db->entities(PlayerData::class)->findOrNew(["uuid" => $uuid]);
+            $data = yield from $this->db->entities(PlayerData::class)->findOrCreate(["uuid" => $uuid]);
             if(!$player->isConnected()){
                 return; // left while the row was loading
             }
@@ -350,11 +407,14 @@ final class DataListener implements Listener{
         $data = $this->data[$uuid] ?? null;
         unset($this->data[$uuid]);
         if($data !== null){
-            // changes are sent by the flush of the tick; evict() would need them saved first
-            Await::f2c(function() use ($data) : \Generator{
+            // save, then evict only if nobody joined with this uuid meanwhile: evict() returns false when a
+            // finder handed the object out again (a quick rejoin), and the object stays in use
+            Await::f2c(function() use ($data, $uuid) : \Generator{
                 $repo = $this->db->entities(PlayerData::class);
                 yield from $repo->save($data);
-                $repo->evict($data); // free the memory, the next join loads the row again
+                if(!isset($this->data[$uuid])){
+                    $repo->evict($data); // free the memory, the next join loads the row again
+                }
             });
         }
     }
@@ -383,12 +443,12 @@ yield from $db->transaction(function(Transaction $tx) : \Generator{
 ```
 
 For the special cases, an entity still works with the query DSL below: `$repo->column("coins")` gives the typed column,
-`$repo->query()` a `SelectQuery` of every column, and `$repo->wrapRows($rows)` turns its rows into entities.
+`$repo->where($expression)` an `EntityQuery<User>` that gives entities (the loaded ones are reused).
 
 ```php
 $coins = $repo->column("coins");
-$rows = yield from $repo->query()->where($coins->gt(100))->orderBy($coins->desc())->fetchAll();
-$rich = $repo->wrapRows($rows); // list<User>, the loaded ones are reused
+$rich = yield from $repo->where($coins->gt(100))->orderBy($coins->desc())->limit(10)->fetchAll(); // list<User>
+$n = yield from $repo->where($coins->gt(100))->count();
 ```
 
 ### Advanced: tables and queries
@@ -476,13 +536,18 @@ $exists = yield from $db->select($u)->where($u->name->eq("Steve"))->exists();  /
 Conditions are built from the column: `eq`, `neq`, `lt`, `lte`, `gt`, `gte`, `between`, `inList`, `notInList`, `isNull`,
 `isNotNull` and `like`. Combine them with `Op::and(...)`, `Op::or(...)` and `Op::not()` from `kim\present\libdb\expr\Op`.
 
+Values are typed with the column: `$u->coins->gt("abc")`, `->set($u->coins, "abc")` and `->set($u->name, 5)` are PHPStan
+errors, because `$u->coins` is a `Column<int>`. A value of the wrong type that gets through anyway (it came from an untyped
+place) throws an `InvalidArgumentException` that names the column: `users.coins expects int, string given`. `Column` is
+invariant in its type, so a function that takes any column declares `Column<covariant mixed>`.
+
 #### Insert, update, delete
 
 ```php
-// insert() returns the generated id
-$id = yield from $db->insert($u)->set($u->name, "Steve")->set($u->coins, 100)->execute();
+// insertId() returns the generated id, execute() the number of inserted rows
+$id = yield from $db->insert($u)->set($u->name, "Steve")->set($u->coins, 100)->insertId();
 
-// update() and delete() return the number of changed rows
+// execute() of update() and delete() (and of every builder) returns the number of changed rows
 $changed = yield from $db->update($u)
     ->set($u->coins, $u->coins->plus(50)) // coins = coins + 50, done in the database
     ->where($u->id->eq($id))
@@ -537,6 +602,7 @@ echo $rows[0]->get($postCount); // int
 
 $total = $u->coins->sum();
 $row = yield from $db->select($u, $total)->fetchOne();
+$sum = yield from $db->select($u, $total)->fetchValue(); // int|null, the first column of the first row, typed
 ```
 
 Available aggregates: `count()`, `countDistinct()`, `sum()`, `avg()`, `min()` and `max()`.
@@ -552,8 +618,13 @@ $rows = yield from $db->raw("SELECT name, coins FROM users WHERE coins >= :min O
 
 $row = yield from $db->raw("SELECT * FROM users WHERE id = ?", [1])->fetchOne(); // array|null
 $changed = yield from $db->raw("UPDATE users SET coins = 0 WHERE id = ?", [1])->execute(); // affected rows
-$id = yield from $db->raw("INSERT INTO users (name) VALUES (?)", ["Steve"])->insert();    // generated id
+$id = yield from $db->raw("INSERT INTO users (name) VALUES (?)", ["Steve"])->insertId();   // generated id
+$total = yield from $db->raw("SELECT COUNT(*) FROM users")->fetchValue();                  // first column of the first row
 yield from $db->raw("DELETE FROM users")->run(); // no result needed
+
+// a list expands to a parenthesized list of placeholders (like libasynql's `list:` variables): write IN :names, not IN (:names)
+$rows = yield from $db->raw("SELECT * FROM users WHERE name IN :names", ["names" => ["Steve", "Alex"]])->fetchAll();
+// sent as: ... WHERE name IN (?, ?); an empty list becomes IN (NULL), which matches nothing (and NOT IN (NULL) matches nothing too)
 
 // one SQL per dialect, picked by the connected database
 $rows = yield from $db->raw([
@@ -562,7 +633,8 @@ $rows = yield from $db->raw([
 ], ["St"])->fetchAll();
 ```
 
-Failures throw `SqlException`, and `getSql()` returns the statement that failed.
+Failures throw `SqlException`, and `getSql()` returns the statement that failed. `isUniqueViolation()` tells a taken
+name (UNIQUE / primary key; SQLite 2067, 1555 or 19, MySQL 1062) from other failures.
 
 ### Transactions
 
@@ -593,6 +665,9 @@ Do not keep `$tx` after the body ends, it throws a `LogicException`.
 
 ### Errors, ordering and shutdown
 
+- Every failure that libdb reports extends the abstract `DatabaseException`, the one type to catch: `SqlException` (a
+  rejected statement), `EntityFlushException` (entities that could not be written), `DatabaseClosedException` (work sent
+  to a closed database, or still queued when it closed: the same type for both) and `SchemaMismatchException`.
 - `SqlException` carries the failed SQL, the driver error code (`getErrorCode()`), `isTransient()` (lock timeout, deadlock,
   a dropped connection, a worker that is not running: running the same work again later can succeed) and
   `isOutcomeUnknown()` (the connection broke while the server was working, so the statement may have been applied; a lost
@@ -601,7 +676,12 @@ Do not keep `$tx` after the body ends, it throws a `LogicException`.
   was not inside a transaction. A connection lost during a statement (2013) is never retried. A connection lost inside
   a transaction aborts it: every later statement of that transaction fails, `COMMIT` fails, and the rollback that ends
   it does nothing (the server rolled it back already). Nothing runs on the new connection as if it were still in the
-  transaction.
+  transaction. A MySQL **deadlock** (1213) is the same: InnoDB rolls back the whole transaction, not just the failing
+  statement, so the later statements and the `COMMIT` of that transaction fail (with the deadlock error, `isTransient()`)
+  until it ends. Do not catch the error and carry on in the body: let it end the transaction and run `transaction()`
+  again. A lock wait timeout (1205) only undoes the failing statement (MySQL default), so the transaction stays usable.
+- The `queue-limit` only applies to queries that may run on any connection. The queries of a `transaction()` (BEGIN,
+  COMMIT, ROLLBACK and the body) always get through, so a busy queue cannot leave a transaction open.
 - A worker thread that crashes is noticed within half a second: its running queries fail with `isOutcomeUnknown()`, and the
   worker is replaced (at most 3 times in a row per connection; a replacement that runs for ten minutes gives the
   connection its restarts back). A transaction that was running on it is aborted.
@@ -609,7 +689,8 @@ Do not keep `$tx` after the body ends, it throws a `LogicException`.
   waiting forever for the transaction that waits for it.
 - Only queries you await in sequence are ordered. With several MySQL workers, two queries you start without awaiting the
   first may run on different connections and finish in either order.
-- `close()` fails whatever still waits for a connection with a `SqlException` ("The database is closed").
+- `close()` fails whatever still waits for a connection with a `DatabaseClosedException` ("The database is closed"), the same
+  type that every call after `close()` throws.
 - SQLite runs on one connection in WAL mode with `synchronous = NORMAL`; reads queue behind writes. A read-only connection
   pool is not implemented.
 - A DSL `inList()` with more than 1000 values is sent as is; SQLite and MySQL accept it, but split huge lists yourself.
@@ -623,7 +704,22 @@ tables that reference it.
 yield from $db->createMissing($users, $posts);
 ```
 
-`$db->entities(User::class)->createTable()` does the same for an entity class. It never alters an existing table. For changes after release, use `migrate()`: each step runs once, in its own
+`createMissing()` also checks a table that already exists: its columns must be exactly the defined ones, or it throws a
+`SchemaMismatchException` (a `DatabaseException`) naming the missing and the unknown columns
+(`getMissingColumns()`, `getExtraColumns()`). A plugin update that added a property therefore fails at startup with a
+clear message instead of at the first query. The check reads `PRAGMA table_info` on SQLite and
+`information_schema.COLUMNS` of the current schema on MySQL; column names are compared case-insensitively.
+Text columns are **case-sensitive on both databases**: SQLite's default collation is `BINARY`, and libdb creates MySQL
+text columns with `COLLATE utf8mb4_bin` instead of the server default `utf8mb4_0900_ai_ci`, which ignores case and
+accents. So `"Alex"` and `"alex"` are different values, also for `unique()` columns. Call `->caseInsensitive()` on a
+column (`SQLite COLLATE NOCASE`, MySQL `utf8mb4_unicode_ci`) when you want the opposite, e.g. for names that players type.
+Tables that already exist keep the collation they were created with, and the column check above does not compare it.
+`LIKE` is a separate matter: SQLite's `LIKE` ignores the case of ASCII letters whatever the column says, MySQL's follows the
+column collation.
+
+`SchemaInspector::addMissingColumns($db, $table)` adds the columns that are missing and that old rows can hold (nullable,
+or with a default) and refuses the others, changing nothing. `$db->entities(User::class)->createTable()` does the
+same for an entity class. For other changes after release, use `migrate()`: each step runs once, in its own
 transaction, in ascending version order, and the applied versions are stored per name in a `libdb_migrations` table.
 
 ```php
@@ -641,15 +737,58 @@ $version = yield from $db->migrate("myplugin", [
 > MySQL commits implicitly after every DDL statement (`CREATE`, `ALTER`, ...), so a step that fails after its DDL
 > keeps that DDL. Keep one DDL change per step on MySQL, and make steps safe to repeat when you can.
 
-### Without await-generator
+### Query files (libasynql format)
 
-The queries are generators, so a plugin that prefers callbacks can start them with `Await::g2c()`:
+If your SQL lives in libasynql query files, keep them. `loadQueries()` reads the same format, and `named()` returns a raw
+query for one of them:
+
+```sql
+-- #! sqlite
+-- #{ homes
+-- #  { get
+-- #    :owner string
+-- #    :name string
+SELECT name, world, x, y, z FROM homes WHERE owner = :owner AND name = :name;
+-- #  }
+-- #  { init
+CREATE TABLE IF NOT EXISTS homes (...);
+-- #&
+CREATE INDEX IF NOT EXISTS homes_world ON homes (world);
+-- #  }
+-- #}
+```
 
 ```php
-use SOFe\AwaitGenerator\Await;
+$db->loadQueries([
+    "sqlite" => $this->getResource("sqlite.sql"), // the text or an open stream
+    "mysql" => $this->getResource("mysql.sql"),
+]);
+yield from $db->namedBatch("homes.init");                                    // all statements, in one batch
+$rows = yield from $db->named("homes.get", ["owner" => "Steve", "name" => "base"])->fetchAll();
+```
 
-Await::g2c(
-    $db->select($users)->where($users->coins->gte(100))->fetchAll(),
+| libasynql | libdb |
+|-----------|-------|
+| `executeSelect("homes.get", $args)` | `$db->named("homes.get", $args)->fetchAll()` |
+| `executeChange` | `$db->named(...)->execute()` |
+| `executeInsert` | `$db->named(...)->insertId()` |
+| `executeGeneric` | `$db->named(...)->run()`, or `$db->namedBatch(...)` for a query with several `-- #&` statements |
+
+Supported: the `-- #! dialect` header, nested `-- #{ name` groups (the query is `group.name`), `-- #&` statement
+separators, and the variables `-- #    :name type [default]` with the types `string`, `int`, `float` and `bool`, a `list:`
+prefix for a list (`:ids list:int`, used as `WHERE id IN :ids`) and a `?` prefix for NULL (`?string`). Values are checked
+against the declared types, a variable with a default may be left out, and an unknown or missing one throws an
+`InvalidArgumentException`. A malformed file is rejected with the file and the line. Only the file of the connected dialect
+is read. Not supported: `-- #  { dialect` blocks inside a query (use one file for each dialect), `timestamp` variables, and
+defaults of lists. In a transaction body use `$db->named(...)->using($tx)`.
+
+### Without await-generator
+
+`$db->async()` runs any libdb generator with callbacks, for a plugin that does not use await-generator. The callbacks are
+typed, so PHPStan level 9 knows what `$rows` is:
+
+```php
+$db->async($db->select($users)->where($users->coins->gte(100))->fetchAll())->then(
     function(array $rows) : void{
         $this->getLogger()->info(count($rows) . " rich players");
     },
@@ -659,8 +798,34 @@ Await::g2c(
 );
 ```
 
-The completion and error arguments of `g2c()` are deprecated in await-generator. Wrapping the query in a generator with
-a `try` / `catch`, as in the other examples, is the supported form.
+The query starts when `then()` is called, and an `Async` can only be started once. Without an error callback a failure is
+logged and given to the handlers of `$db->onError()` (see "Watching the database"), not thrown into the void. Exceptions
+thrown by your own callbacks are not caught. To do several steps, write one generator with `Await::f2c()` instead of
+nesting callbacks.
+
+### Watching the database
+
+```php
+$stats = $db->getStats();   // DatabaseStats
+echo $stats->queuedQueries, " waiting, ", $stats->inFlightQueries, " running on ", count($stats->workerLoad), " workers\n";
+echo $stats->dirtyEntities, " changed, ", $stats->pendingEntities, " new entities\n";
+echo $stats->flushCount, " flushes, ", round($stats->averageFlushMs, 1), " ms on average, last error: ", $stats->lastError ?? "none", "\n";
+
+// every query that took 50 ms or more, from sending it until its answer was read (waiting for a connection counts)
+$db->onSlowQuery(50.0, function(string $sql, float $ms) : void{
+    $this->getLogger()->warning(sprintf("slow query (%.0f ms): %s", $ms, $sql));
+});
+
+// failures that nobody awaits: the flush of a tick, a flush that a finder started, a query without an error callback
+$db->onError(function(\kim\present\libdb\DatabaseException $e) : void{
+    $this->getLogger()->emergency("database trouble: " . $e->getMessage());
+});
+```
+
+These failures are logged anyway, at most once every 30 seconds for the same message (the next line says how often it
+repeated), so a database that is down does not write a stack trace every second. `debug-log: true` in the config logs every
+query with its time. `SqlException::getMessage()` ends with a short excerpt of the SQL (`... [SQL: SELECT ...]`);
+`getDriverMessage()` is the message of the driver alone.
 
 -----
 
@@ -672,16 +837,17 @@ a `try` / `catch`, as in the other examples, is the supported form.
 | `libasynql_version` key                          | Not needed, it is ignored                                                          |
 | `libasynql::create()` and `DataConnector`        | `Database::create()` and `Database`                                                |
 | `$connector->close()`                            | `$db->close()`                                                                     |
-| SQL files and `executeSelect("name", $args)`     | Table objects and `$db->select(...)`, or `$db->raw($sql, $args)->fetchAll()`        |
-| `executeInsert()` (returns the insert id)        | `$db->insert(...)->execute()` or `$db->raw(...)->insert()`                         |
+| SQL files and `executeSelect("name", $args)`     | The same files with `$db->loadQueries()` and `$db->named("name", $args)->fetchAll()`, see "Query files", or Table objects and `$db->select(...)` |
+| `executeInsert()` (returns the insert id)        | `$db->insert(...)->insertId()` or `$db->raw(...)->insertId()`                         |
 | `executeChange()` (returns affected rows)        | `$db->update(...)->execute()` or `$db->raw(...)->execute()`                        |
 | `executeGeneric()`                               | `$db->raw(...)->run()`, or `$db->createMissing(...)` for tables                    |
-| `-- #  :name` placeholders, `-- #  { dialect` blocks | `:name` placeholders in `raw()`, and a per-dialect array `["sqlite" => ..., "mysql" => ...]` |
-| callbacks                                        | await-generator, or `Await::g2c()` as shown above                                  |
+| `-- #  :name` placeholders, `-- #  { dialect` blocks | `:name` placeholders in `raw()` and query files, and a per-dialect array `["sqlite" => ..., "mysql" => ...]` (one file for each dialect) |
+| callbacks                                        | await-generator, or `$db->async(...)->then($ok, $err)`, see "Without await-generator" |
 
 The quickest way over is to keep your SQL: paste each statement into `$db->raw()`, then move queries to the DSL one at a
-time. libasynql's SQL file syntax (`-- #` comments) is not read by libdb, and there is no `{`/`}` variable substitution
-for identifiers, so build table and column names through `Table` objects.
+time. `-- #` query files are read by `loadQueries()` (see "Query files"). There is no `{`/`}` variable substitution for
+identifiers, so build table and column names through `Table` objects. A libasynql `list:` variable is a list in `raw()`
+as well: `IN :ids`.
 
 -----
 

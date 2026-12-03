@@ -34,4 +34,5 @@ enum PropertyKind{
     case STRING;
     case ARRAY;
     case ENUM;
+    case DATETIME;
 }

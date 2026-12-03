@@ -40,9 +40,12 @@ use kim\present\libdb\entity\EntityRepository;
 use kim\present\libdb\entity\FlushScheduler;
 use kim\present\libdb\migration\Migrator;
 use kim\present\libdb\query\QueryBuilderTrait;
+use kim\present\libdb\psf\NamedQueries;
 use kim\present\libdb\query\RawQuery;
 use kim\present\libdb\thread\DirectExecutor;
 use kim\present\libdb\thread\Executor;
+use kim\present\libdb\thread\InstrumentedExecutor;
+use kim\present\libdb\thread\LogThrottle;
 use kim\present\libdb\thread\ThreadedExecutor;
 use LogicException;
 use pocketmine\plugin\PluginBase;
@@ -70,18 +73,29 @@ final class Database implements QueryRunner{
     /** Decides when the entities are flushed, null without a plugin. */
     private readonly ?FlushScheduler $scheduler;
 
+    private readonly Executor $executor;
+    private readonly Telemetry $telemetry;
+    private ?NamedQueries $namedQueries = null;
+
     private function __construct(
-        private readonly Executor $executor,
+        Executor $executor,
         DialectType $type,
-        private readonly ?PluginBase $plugin = null
+        private readonly ?PluginBase $plugin = null,
+        ?Telemetry $telemetry = null
     ){
+        $this->telemetry = $telemetry ?? self::createTelemetry(null, false);
+        $this->executor = new InstrumentedExecutor(
+            $executor,
+            $this->telemetry,
+            static fn() : float => hrtime(true) / 1e6
+        );
         $this->dialect = match($type){
             DialectType::SQLITE => new SqliteDialect(),
             DialectType::MYSQL => new MysqlDialect()
         };
         $this->scheduler = $plugin === null ? null : new FlushScheduler(
             static fn(int $ticks, Closure $run) : Closure => self::scheduleTask($plugin, $ticks, $run),
-            fn() => $this->flushOfTheTick($plugin),
+            fn() => $this->flushOfTheTick(),
             static fn() : float => hrtime(true) / 1e9,
             fn() : bool => $this->isBackingOff()
         );
@@ -90,9 +104,7 @@ final class Database implements QueryRunner{
             fn() => $this->scheduler?->requestSoon(),
             true,
             onRetry: fn(int $ticks) => $this->scheduler?->retryAfter($ticks),
-            onError: $plugin === null ? null : static function(Throwable $e) use ($plugin) : void{
-                $plugin->getLogger()->logException($e);
-            },
+            onError: $plugin === null ? null : fn(Throwable $e) => $this->telemetry->reportError($e),
             lockGuard: $this->assertNotInsideTransactionBody(...),
             waitGuard: $this->assertNotInTransactionBody(...)
         );
@@ -111,17 +123,14 @@ final class Database implements QueryRunner{
         if(!$config instanceof DatabaseConfig){
             $config = DatabaseConfig::fromArray($config, $plugin->getDataFolder());
         }
-        $logger = $plugin->getLogger();
+        $telemetry = self::createTelemetry($plugin, $config->debugLog);
         $executor = new ThreadedExecutor(
             $config,
-            static function(string $message, ?Throwable $error) use ($logger) : void{
-                $logger->warning($message);
-                if($error !== null){
-                    $logger->logException($error);
-                }
+            static function(string $message, ?Throwable $error) use ($telemetry) : void{
+                $telemetry->warn($message, $error);
             }
         );
-        $database = new self($executor, $config->type, $plugin);
+        $database = new self($executor, $config->type, $plugin, $telemetry);
         //a crashed worker never wakes the server, so look for it twice a second
         $database->watchdog = $plugin->getScheduler()->scheduleRepeatingTask(
             new ClosureTask(static function() use ($executor) : void{
@@ -141,6 +150,27 @@ final class Database implements QueryRunner{
         return new self(new DirectExecutor(DriverFactory::create($config)), $config->type);
     }
 
+    /**
+     * Builds the collector of statistics, which writes to the logger of the plugin, if there is one.
+     */
+    private static function createTelemetry(?PluginBase $plugin, bool $debugLog) : Telemetry{
+        $logger = $plugin?->getLogger();
+        return new Telemetry(
+            $logger === null ? null : static function(string $message, ?Throwable $error) use ($logger) : void{
+                $logger->warning($message);
+                if($error !== null){
+                    $logger->logException($error);
+                }
+            },
+            $logger === null ? null : static function(string $line) use ($logger) : void{
+                $logger->info($line);
+            },
+            static fn() : float => microtime(true),
+            new LogThrottle(static fn() : float => hrtime(true) / 1e9),
+            $debugLog
+        );
+    }
+
     public function getDialect() : Dialect{
         return $this->dialect;
     }
@@ -150,7 +180,7 @@ final class Database implements QueryRunner{
      *
      * @return Generator<mixed, mixed, mixed, QueryResult>
      * @throws SqlException when the database rejects the query
-     * @throws LogicException if the database is closed
+     * @throws DatabaseClosedException if the database is closed
      */
     public function run(CompiledQuery $query) : Generator{
         $this->assertOpen();
@@ -171,7 +201,7 @@ final class Database implements QueryRunner{
      *
      * @return Generator<mixed, mixed, mixed, list<QueryResult>> the result of each query, in the same order
      * @throws SqlException when the database rejects one of the queries
-     * @throws LogicException if the database is closed
+     * @throws DatabaseClosedException if the database is closed
      */
     public function runBatch(array $queries) : Generator{
         $this->assertOpen();
@@ -192,12 +222,89 @@ final class Database implements QueryRunner{
      *
      * @param string|array<string, string>                  $sql    one SQL, or a map keyed by dialect name
      *                                                              (`["sqlite" => "...", "mysql" => "..."]`)
-     * @param array<int|string, int|float|string|bool|null> $params list for `?`, map for `:name`
+     * @param array<int|string, int|float|string|bool|null|list<int|float|string|bool|null>> $params list for `?`, map for
+     *                                                         `:name`; a list value expands to `(?, ?, ?)` for `IN :ids`
      *
      * @throws InvalidArgumentException if the parameters do not match the SQL or no SQL fits the dialect
      */
     public function raw(string|array $sql, array $params = []) : RawQuery{
         return RawQuery::create($this, $sql, $params);
+    }
+
+    /**
+     * Loads named queries from SQL files in the format of libasynql (`-- #{ group`, `-- #  { name`,
+     * `-- #    :variable type [default]`, `-- #&`), so that a plugin can keep its SQL out of PHP.
+     * Only the file of the dialect of this database is read. Use the queries with {@link named()} and
+     * {@link namedBatch()}. Can be called again to add more queries; a name must not be loaded twice.
+     *
+     * ```php
+     * $db->loadQueries([
+     *     "sqlite" => $this->getResource("sqlite.sql"),
+     *     "mysql" => $this->getResource("mysql.sql"),
+     * ]);
+     * $rows = yield from $db->named("homes.get", ["owner" => "Steve", "name" => "base"])->fetchAll();
+     * ```
+     *
+     * @param array<string, string|resource|null> $files the text of each file, or an open stream such as the result of
+     *                                                   `PluginBase::getResource()`, by dialect name
+     *
+     * @throws InvalidArgumentException if a file is malformed (the message names the line), or there is no file for
+     *                                  the dialect of this database
+     */
+    public function loadQueries(array $files) : void{
+        $this->namedQueries ??= new NamedQueries($this->dialect->getType());
+        $this->namedQueries->load($files);
+    }
+
+    /**
+     * Returns the query that {@link loadQueries()} loaded under the name, with its variables filled in. Run it like a
+     * raw query: `fetchAll()` for libasynql's executeSelect, `execute()` for executeChange, `insertId()` for
+     * executeInsert and `run()` for executeGeneric. Use `->using($tx)` to run it on a transaction.
+     *
+     * Values are checked against the declared types, and a variable with a default may be left out.
+     *
+     * @param array<string, mixed> $args value of each variable by name
+     *
+     * @throws InvalidArgumentException if the query is unknown or has several statements (see {@link namedBatch()}), a
+     *                                  variable is unknown or missing, or a value has the wrong type
+     */
+    public function named(string $name, array $args = []) : RawQuery{
+        $queries = $this->namedQueries ?? throw new InvalidArgumentException(
+            "No query named \"" . $name . "\" was loaded (call loadQueries() first)"
+        );
+        $query = $queries->get($name);
+        $bound = $query->bind($args);
+        if(count($query->statements) !== 1){
+            throw new InvalidArgumentException(
+                "The query " . $name . " has " . count($query->statements) . " statements: run it with namedBatch()"
+            );
+        }
+        return new RawQuery($this, $query->statements[0], $bound, true);
+    }
+
+    /**
+     * Runs every statement of a loaded query (the ones separated by `-- #&`) in order, in one transaction, like
+     * {@link runBatch()}. For the `init` queries that create a table and its indexes. Works for a query with one
+     * statement as well.
+     *
+     * @param array<string, mixed> $args value of each variable by name
+     *
+     * @return Generator<mixed, mixed, mixed, list<QueryResult>>
+     * @throws InvalidArgumentException as {@link named()}
+     * @throws SqlException when a statement fails; the others are rolled back (on MySQL DDL cannot be rolled back)
+     */
+    public function namedBatch(string $name, array $args = []) : Generator{
+        $queries = $this->namedQueries ?? throw new InvalidArgumentException(
+            "No query named \"" . $name . "\" was loaded (call loadQueries() first)"
+        );
+        $query = $queries->get($name);
+        $bound = $query->bind($args);
+        $compiled = [];
+        foreach($query->statements as $sql){
+            $raw = new RawQuery($this, $sql, $bound, true);
+            $compiled[] = new CompiledQuery($raw->getSql(), $raw->getParams(), QueryMode::GENERIC);
+        }
+        return yield from $this->runBatch($compiled);
     }
 
     /**
@@ -212,17 +319,28 @@ final class Database implements QueryRunner{
      *
      * @return Generator<mixed, mixed, mixed, T> the value returned by the body
      * @throws SqlException when BEGIN or COMMIT fails
-     * @throws LogicException if the database is closed, or this is called from the body of a transaction
+     * @throws DatabaseClosedException if the database is closed
+     * @throws LogicException if this is called from the body of a transaction
      */
     public function transaction(Closure $body) : Generator{
         $this->assertOpen();
-        $slot = $this->executor->reserve();
-        if($slot === null){
-            $this->assertNotInsideTransactionBody();
-            $waited = yield from Await::promise(function(Closure $resolve, Closure $reject) : void{
-                $this->slotWaiters[] = [$resolve, $reject];
-            });
-            $slot = is_int($waited) ? $waited : throw new LogicException("No slot was handed over");
+        while(true){
+            // the transaction sees everything that was queued before it: the writes of the entities are sent first
+            yield from $this->entityContext->syncForRead();
+            $this->assertOpen();
+            $slot = $this->executor->reserve();
+            if($slot === null){
+                $this->assertNotInsideTransactionBody();
+                $waited = yield from Await::promise(function(Closure $resolve, Closure $reject) : void{
+                    $this->slotWaiters[] = [$resolve, $reject];
+                });
+                $slot = is_int($waited) ? $waited : throw new LogicException("No slot was handed over");
+            }
+            if(!$this->entityContext->hasQueuedWork()){
+                break;
+            }
+            // more was queued while the transaction waited for its connection: that has to go first
+            $this->releaseSlot($slot);
         }
         $session = new TransactionSession($this->executor, $this->dialect, $slot, $this->entityContext);
         $transaction = new Transaction($session);
@@ -244,8 +362,12 @@ final class Database implements QueryRunner{
                 throw $e;
             }
         }finally{
-            $session->finish();
-            $this->releaseSlot($slot);
+            try{
+                $session->finish();
+            }finally{
+                $this->releaseSlot($slot);
+                $session->resumeWaiters();
+            }
         }
     }
 
@@ -294,7 +416,73 @@ final class Database implements QueryRunner{
      *                              delay, and the changes of an entity whose UPDATE was rejected stay unsaved
      */
     public function flush() : Generator{
-        yield from $this->entityContext->flush();
+        $start = hrtime(true);
+        try{
+            yield from $this->entityContext->flush();
+        }finally{
+            $this->telemetry->flushFinished((hrtime(true) - $start) / 1e6);
+        }
+    }
+
+    /**
+     * Wraps a generator of this library (a query, a transaction, `flush()`, ...) to run it with callbacks:
+     * `$db->async($db->raw("SELECT 1 AS v")->fetchAll())->then(function(array $rows) : void{ ... })`.
+     * For plugins that do not use await-generator. The query starts when `then()` is called.
+     *
+     * @template T
+     *
+     * @param Generator<mixed, mixed, mixed, T> $generator
+     *
+     * @return Async<T>
+     */
+    public function async(Generator $generator) : Async{
+        return new Async($generator, fn(Throwable $e) => $this->telemetry->reportError($e));
+    }
+
+    /**
+     * Calls the handler for every query that takes at least that many milliseconds, from the moment it is sent until
+     * its answer is read on the server thread, so a long wait for a free connection counts as well. Replaces the
+     * handler that was set before. A handler that throws is logged and does not disturb the query.
+     *
+     * @param float                         $thresholdMs 0 or more
+     * @param Closure(string, float) : void $handler     receives the SQL (the first statement and "(+N more)" for a
+     *                                                   batch) and the time in milliseconds
+     */
+    public function onSlowQuery(float $thresholdMs, Closure $handler) : void{
+        $this->telemetry->setSlowQueryHandler($thresholdMs, $handler);
+    }
+
+    /**
+     * Calls the handler for failures that nobody awaits: the flush of the tick that could not write entities, a flush
+     * that a finder started, a query callback that threw. They are logged as well (at most once every 30 seconds for
+     * the same message). Use it to alert, count or keep a copy of the entities that were dropped. Only a database that
+     * was opened with {@link create()} has such failures.
+     *
+     * @param Closure(DatabaseException) : void $handler may be added several times
+     */
+    public function onError(Closure $handler) : void{
+        $this->telemetry->addErrorHandler($handler);
+    }
+
+    /** Returns a snapshot of the queues, the entities that wait to be written and the history of the database. */
+    public function getStats() : DatabaseStats{
+        [$run, $failed, $flushes, $averageMs, $lastError, $lastErrorAt] = $this->telemetry->snapshot();
+        $load = $this->executor->getWorkerLoad();
+        [$dirty, $pending, $stuck] = $this->entityContext->countStates();
+        return new DatabaseStats(
+            $this->executor->getWaitingCount(),
+            array_sum($load),
+            $load,
+            $dirty,
+            $pending,
+            $stuck,
+            $run,
+            $failed,
+            $flushes,
+            $averageMs,
+            $lastError,
+            $lastErrorAt
+        );
     }
 
     /**
@@ -342,13 +530,16 @@ final class Database implements QueryRunner{
         $waiters = $this->slotWaiters;
         $this->slotWaiters = [];
         foreach($waiters as [, $reject]){
-            $reject(new SqlException("The database is closed", "", null, "closed"));
+            $reject(new DatabaseClosedException());
         }
         if($unsaved !== []){
             throw new EntityFlushException(
                 "The database was closed while " . count($unsaved) . " entities were not saved: "
-                . implode(", ", array_slice($unsaved, 0, 5)) . (count($unsaved) > 5 ? " and more" : ""),
+                . implode(", ", array_map(static fn(array $item) : string => $item[1], array_slice($unsaved, 0, 5)))
+                . (count($unsaved) > 5 ? " and more" : ""),
                 $unsaved,
+                [],
+                [],
                 [],
                 [],
                 $error()
@@ -381,13 +572,21 @@ final class Database implements QueryRunner{
     }
 
     /** The scheduled flush: entities whose last UPDATE was rejected are left alone, or every tick would fail again. */
-    private function flushOfTheTick(PluginBase $plugin) : void{
+    private function flushOfTheTick() : void{
         if($this->closed){
             return;
         }
-        Await::g2c($this->entityContext->flush(false), null, static function(Throwable $e) use ($plugin) : void{
-            $plugin->getLogger()->logException($e);
-        });
+        $start = hrtime(true);
+        Await::g2c(
+            $this->entityContext->flush(),
+            function() use ($start) : void{
+                $this->telemetry->flushFinished((hrtime(true) - $start) / 1e6);
+            },
+            function(Throwable $e) use ($start) : void{
+                $this->telemetry->flushFinished((hrtime(true) - $start) / 1e6);
+                $this->telemetry->reportError($e);
+            }
+        );
     }
 
     /**
@@ -398,6 +597,11 @@ final class Database implements QueryRunner{
      * @return Closure() : void cancels the task
      */
     private static function scheduleTask(PluginBase $plugin, int $ticks, Closure $run) : Closure{
+        if(!$plugin->isEnabled()){
+            // the scheduler of a disabled plugin refuses tasks; whatever changes now is written by close()
+            return static function() : void{
+            };
+        }
         $task = new ClosureTask(static function() use ($run) : void{
             $run();
         });
@@ -427,7 +631,7 @@ final class Database implements QueryRunner{
 
     private function assertOpen() : void{
         if($this->closed){
-            throw new LogicException("The database is closed");
+            throw new DatabaseClosedException();
         }
     }
 
@@ -496,7 +700,12 @@ final class Database implements QueryRunner{
         }
         while(count($this->slotWaiters) > 0 && ($next = $this->executor->reserve()) !== null){
             [$resume] = array_shift($this->slotWaiters);
-            $resume($next);
+            try{
+                $resume($next);
+            }catch(Throwable $e){
+                // the code of the waiting coroutine failed: it is not the business of the coroutine that hands over
+                $this->telemetry->reportError($e);
+            }
         }
     }
 }

@@ -137,4 +137,9 @@ final class TransactionSession implements QueryRunner{
         $this->finished = true;
         $this->entityContext->end($this->committed);
     }
+
+    /** Called after the connection was given back: resumes the coroutines that wait for this transaction to end. */
+    public function resumeWaiters() : void{
+        $this->entityContext->resumeWaiters();
+    }
 }

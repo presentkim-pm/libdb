@@ -29,13 +29,13 @@ namespace kim\present\libdb\tests;
 use Generator;
 use InvalidArgumentException;
 use kim\present\libdb\Database;
+use kim\present\libdb\DatabaseClosedException;
 use kim\present\libdb\DatabaseConfig;
 use kim\present\libdb\entity\EntityContext;
 use kim\present\libdb\entity\EntityFlushException;
 use kim\present\libdb\entity\EntityMetadata;
 use kim\present\libdb\entity\EntityRepository;
-use kim\present\libdb\query\ResultRow;
-use kim\present\libdb\query\SelectQuery;
+use kim\present\libdb\QueryResult;
 use kim\present\libdb\SqlException;
 use kim\present\libdb\tests\dsl\Account;
 use kim\present\libdb\tests\dsl\Note;
@@ -44,6 +44,7 @@ use kim\present\libdb\Transaction;
 use LogicException;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
+use ReflectionProperty;
 use RuntimeException;
 use stdClass;
 
@@ -98,7 +99,7 @@ final class EntityIntegrityTest extends TestCase{
 
     public function testTheQueryOfARepositorySeesQueuedEntities() : void{
         $this->users->persist($this->newUser("Steve"));
-        $rows = GeneratorRunner::await($this->users->query()->fetchAll());
+        $rows = GeneratorRunner::await($this->users->where($this->users->column("name")->eq("Steve"))->fetchAll());
         self::assertIsArray($rows);
         self::assertCount(1, $rows);
     }
@@ -146,8 +147,8 @@ final class EntityIntegrityTest extends TestCase{
         $executor->drain([0, 1]);
         self::assertTrue($rowsDone());
         self::assertSame([["name" => "Saved", "coins" => 5]], $rows());
-        self::assertFalse($repo->isStored($removed));
-        self::assertTrue($repo->isStored($saved));
+        self::assertFalse($repo->isPersisted($removed));
+        self::assertTrue($repo->isPersisted($saved));
         $db->close();
     }
 
@@ -162,19 +163,16 @@ final class EntityIntegrityTest extends TestCase{
         // the INSERT ran and is visible, but its result did not arrive yet
         $executor->step(0);
         // a query that does not wait for the writes, as one of another part of the plugin could be
-        $table = EntityMetadata::of(Account::class)->table;
-        [$queryDone, $rows] = GeneratorRunner::start((new SelectQuery($db, $table, $table->getColumns()))->fetchAll());
+        $context = (new ReflectionProperty(Database::class, "entityContext"))->getValue($db);
+        self::assertInstanceOf(EntityContext::class, $context);
+        $store = $context->storeOf(Account::class);
+        [$queryDone, $result] = GeneratorRunner::start($db->run($store->query()->compile()));
         $executor->step(1);
         $executor->deliver(1);
         self::assertTrue($queryDone());
-        $fetched = $rows();
-        self::assertIsArray($fetched);
-        $selected = [];
-        foreach($fetched as $row){
-            self::assertInstanceOf(ResultRow::class, $row);
-            $selected[] = $row;
-        }
-        self::assertSame([$account], $repo->wrapRows($selected));
+        $fetched = $result();
+        self::assertInstanceOf(QueryResult::class, $fetched);
+        self::assertSame([$account], $store->hydrate($fetched->rows, false));
         $executor->drain([0, 1]);
         [$foundDone, $found] = GeneratorRunner::start($repo->findById("abc"));
         $executor->drain([0, 1]);
@@ -200,9 +198,9 @@ final class EntityIntegrityTest extends TestCase{
             GeneratorRunner::await($context->flush());
             self::fail("The failure must be reported");
         }catch(EntityFlushException $e){
-            self::assertSame([], $e->getDropped());
-            self::assertCount(3, $e->getQueued());
-            self::assertStringContainsString("a", $e->getQueued()[0]);
+            self::assertSame([], $e->describeDropped());
+            self::assertCount(3, $e->describeQueued());
+            self::assertStringContainsString("a", $e->describeQueued()[0]);
         }
         // the whole batch is queued again, not split into one statement per entity that waits for the lock each
         self::assertSame(0, $flaky->singles);
@@ -233,7 +231,7 @@ final class EntityIntegrityTest extends TestCase{
         self::assertSame(0, $flaky->singles - 1, "only the findById query ran on its own");
         self::assertSame(0, $this->row(1)["coins"]);
 
-        GeneratorRunner::await($context->flush(false));
+        GeneratorRunner::await($context->flush());
         self::assertSame(9, $this->row(1)["coins"]);
         self::assertSame(9, $loaded->coins);
         self::assertNotSame($user, $loaded);
@@ -250,9 +248,9 @@ final class EntityIntegrityTest extends TestCase{
             GeneratorRunner::await($context->flush());
             self::fail("The failure must be reported");
         }catch(EntityFlushException $e){
-            self::assertCount(1, $e->getDropped());
-            self::assertStringContainsString("may have been inserted", $e->getDropped()[0]);
-            self::assertSame([], $e->getQueued());
+            self::assertCount(1, $e->describeDropped());
+            self::assertStringContainsString("may have been inserted", $e->describeDropped()[0]);
+            self::assertSame([], $e->describeQueued());
         }
         self::assertFalse($context->hasPending());
         // nothing is retried behind the caller's back, and the object can be persisted again
@@ -260,7 +258,7 @@ final class EntityIntegrityTest extends TestCase{
         self::assertTrue($context->hasPending());
     }
 
-    public function testARejectedUpdateStaysUnsavedButIsNotRetriedByTheTick() : void{
+    public function testARejectedUpdateIsRevertedAndNeverBlocksLaterFlushes() : void{
         $this->addedUser("a");
         $this->addedUser("b");
         $counter = new CountingRunner($this->db);
@@ -269,23 +267,29 @@ final class EntityIntegrityTest extends TestCase{
         $second = GeneratorRunner::await($repo->findById(2));
         self::assertInstanceOf(User::class, $second);
         $second->name = "a";
+        $second->coins = 9;
         try{
             GeneratorRunner::await($context->flush());
             self::fail("The unique violation must be reported");
         }catch(EntityFlushException $e){
-            self::assertCount(1, $e->getRetained());
-            self::assertStringContainsString("a", $e->getRetained()[0]);
+            self::assertCount(1, $e->getRevertedEntities());
+            self::assertSame($second, $e->getRevertedEntities()[0]);
+            self::assertStringContainsString("a", $e->describeReverted()[0]);
+            self::assertTrue($e->isUniqueViolation());
         }
-        $counter->reset();
-        // the flush of the tick leaves it alone, or every tick would fail again
-        GeneratorRunner::await($context->flush(false));
-        self::assertSame([], $counter->roundTrips);
+        // memory matches the database again, and nothing is left to send
+        self::assertSame("b", $second->name);
+        self::assertSame(0, $second->coins);
         self::assertFalse($context->hasPending());
-
-        // once the cause is gone, an explicit flush sends it
-        GeneratorRunner::await($this->db->raw("DELETE FROM users WHERE id = 1")->run());
+        $counter->reset();
         GeneratorRunner::await($context->flush());
-        self::assertSame("a", $this->row(2)["name"]);
+        self::assertSame([], $counter->roundTrips);
+
+        // a later change of the same entity is sent on its own
+        $second->coins = 5;
+        GeneratorRunner::await($context->flush());
+        self::assertSame(5, $this->row(2)["coins"]);
+        self::assertSame("b", $this->row(2)["name"]);
     }
 
     // ---- transactions share the objects of the database ----
@@ -381,7 +385,7 @@ final class EntityIntegrityTest extends TestCase{
             }));
         }catch(RuntimeException){
         }
-        self::assertTrue($this->users->isStored($user));
+        self::assertTrue($this->users->isPersisted($user));
         self::assertSame($user, GeneratorRunner::await($this->users->findById(1)));
         $user->coins = 4;
         GeneratorRunner::await($this->db->flush());
@@ -400,7 +404,7 @@ final class EntityIntegrityTest extends TestCase{
         }catch(RuntimeException){
         }
         self::assertInstanceOf(User::class, $kept);
-        self::assertFalse($this->users->isStored($kept));
+        self::assertFalse($this->users->isPersisted($kept));
         self::assertSame("Alex", $kept->name);
         $reloaded = GeneratorRunner::await($this->users->findById(2));
         self::assertInstanceOf(User::class, $reloaded);
@@ -429,7 +433,7 @@ final class EntityIntegrityTest extends TestCase{
             try{
                 $action();
                 self::fail($name . " must throw");
-            }catch(LogicException $e){
+            }catch(DatabaseClosedException $e){
                 self::assertStringContainsString("database is closed", $e->getMessage(), $name);
             }
         }
@@ -445,11 +449,11 @@ final class EntityIntegrityTest extends TestCase{
             $db->close();
             self::fail("The unsaved entity must be reported");
         }catch(EntityFlushException $e){
-            self::assertCount(1, $e->getDropped());
-            self::assertStringContainsString("Steve", $e->getDropped()[0]);
+            self::assertCount(1, $e->describeDropped());
+            self::assertStringContainsString("Steve", $e->describeDropped()[0]);
         }
         // closed anyway
-        $this->expectException(LogicException::class);
+        $this->expectException(DatabaseClosedException::class);
         $db->entities(User::class);
     }
 
@@ -581,10 +585,10 @@ final class EntityIntegrityTest extends TestCase{
 
     public function testFindOrNewReturnsTheStoredOrAQueuedNewEntity() : void{
         $steve = $this->addedUser("Steve");
-        $found = GeneratorRunner::await($this->users->findOrNew(["name" => "Steve"]));
+        $found = GeneratorRunner::await($this->users->findOrCreate(["name" => "Steve"]));
         self::assertSame($steve, $found);
 
-        $new = GeneratorRunner::await($this->users->findOrNew(
+        $new = GeneratorRunner::await($this->users->findOrCreate(
             ["name" => "Alex"],
             static function(User $user) : void{
                 $user->coins = 50;
@@ -593,14 +597,14 @@ final class EntityIntegrityTest extends TestCase{
         self::assertInstanceOf(User::class, $new);
         self::assertSame("Alex", $new->name);
         self::assertSame(50, $new->coins);
-        self::assertFalse($this->users->isStored($new));
+        self::assertFalse($this->users->isPersisted($new));
         GeneratorRunner::await($this->db->flush());
-        self::assertTrue($this->users->isStored($new));
+        self::assertTrue($this->users->isPersisted($new));
         self::assertSame(2, $new->id);
         self::assertSame(50, $this->row(2)["coins"]);
 
         $this->expectException(InvalidArgumentException::class);
-        GeneratorRunner::await($this->users->findOrNew(["name" => ["a", "b"]]));
+        GeneratorRunner::await($this->users->findOrCreate(["name" => ["a", "b"]]));
     }
 
     public function testDeleteByRemovesRowsAndDetachesLoadedEntities() : void{
@@ -610,10 +614,11 @@ final class EntityIntegrityTest extends TestCase{
         $queued->coins = 7;
         $this->users->persist($queued);
 
-        self::assertSame(2, GeneratorRunner::await($this->users->deleteBy(["name" => ["gone", "queued"]])));
-        self::assertFalse($this->users->isStored($gone));
-        self::assertFalse($this->users->isStored($queued));
-        self::assertTrue($this->users->isStored($keep));
+        // the queued entity was never inserted, so only its row-less twin is dropped: one row is deleted
+        self::assertSame(1, GeneratorRunner::await($this->users->deleteBy(["name" => ["gone", "queued"]])));
+        self::assertFalse($this->users->isPersisted($gone));
+        self::assertFalse($this->users->isPersisted($queued));
+        self::assertTrue($this->users->isPersisted($keep));
         self::assertSame(1, GeneratorRunner::await($this->users->count()));
         self::assertNull(GeneratorRunner::await($this->users->findById(2)));
         try{
@@ -636,7 +641,7 @@ final class EntityIntegrityTest extends TestCase{
         }
         GeneratorRunner::await($this->users->save($user));
         $this->users->evict($user);
-        self::assertFalse($this->users->isStored($user));
+        self::assertFalse($this->users->isPersisted($user));
         $again = GeneratorRunner::await($this->users->findById(1));
         self::assertInstanceOf(User::class, $again);
         self::assertNotSame($user, $again);

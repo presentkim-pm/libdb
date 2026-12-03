@@ -26,6 +26,7 @@ declare(strict_types=1);
 
 namespace kim\present\libdb\entity;
 
+use DateTimeImmutable;
 use InvalidArgumentException;
 use JsonException;
 use kim\present\libdb\schema\Column;
@@ -50,7 +51,9 @@ final readonly class EntityProperty{
         public bool $autoIncrement,
         public ?string $enumClass,
         public ReflectionProperty $reflection,
-        public bool $readonly
+        public bool $readonly,
+        public bool $counter = false,
+        public bool $version = false
     ){}
 
     public function isJson() : bool{
@@ -87,7 +90,8 @@ final readonly class EntityProperty{
             PropertyKind::BOOL => is_bool($value),
             PropertyKind::STRING => is_string($value),
             PropertyKind::ARRAY => is_array($value),
-            PropertyKind::ENUM => $this->enumClass !== null && $value instanceof $this->enumClass
+            PropertyKind::ENUM => $this->enumClass !== null && $value instanceof $this->enumClass,
+            PropertyKind::DATETIME => $value instanceof DateTimeImmutable
         };
         if(!$fits){
             throw $this->reject($entityClass, $value);
@@ -116,7 +120,8 @@ final readonly class EntityProperty{
             PropertyKind::BOOL => "bool",
             PropertyKind::STRING => "string",
             PropertyKind::ARRAY => "array",
-            PropertyKind::ENUM => $this->enumClass ?? "enum"
+            PropertyKind::ENUM => $this->enumClass ?? "enum",
+            PropertyKind::DATETIME => DateTimeImmutable::class
         };
         return new InvalidArgumentException(
             $entityClass . "::$" . $this->name . " must be " . ($this->nullable ? "?" : "") . $expected

@@ -82,7 +82,8 @@ final class Transaction implements QueryRunner{
      * Creates a raw SQL query that runs inside this transaction.
      *
      * @param string|array<string, string>                  $sql    one SQL, or a map keyed by dialect name
-     * @param array<int|string, int|float|string|bool|null> $params list for `?`, map for `:name`
+     * @param array<int|string, int|float|string|bool|null|list<int|float|string|bool|null>> $params list for `?`, map for
+     *                                                         `:name`; a list value expands to `(?, ?, ?)` for `IN :ids`
      *
      * @throws \InvalidArgumentException if the parameters do not match the SQL or no SQL fits the dialect
      */

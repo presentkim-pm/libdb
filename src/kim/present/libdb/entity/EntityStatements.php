@@ -30,6 +30,7 @@ use kim\present\libdb\CompiledQuery;
 use kim\present\libdb\dialect\Dialect;
 use kim\present\libdb\QueryMode;
 use kim\present\libdb\QueryRunner;
+use kim\present\libdb\query\DeleteQuery;
 use kim\present\libdb\query\InsertQuery;
 use kim\present\libdb\query\SelectQuery;
 use kim\present\libdb\query\UpdateQuery;
@@ -57,6 +58,7 @@ final class EntityStatements{
     /** @var ColumnType<mixed> */
     private readonly ColumnType $idType;
     private ?string $selectSql = null;
+    private ?string $selectLockedSql = null;
     /** @var array<string, string> changed property names => SQL */
     private array $updates = [];
     /** @var array<string, array{string, string}> inserted property names => head, row placeholder */
@@ -75,20 +77,49 @@ final class EntityStatements{
         $this->idType = $meta->id->column->getType();
     }
 
-    /** The SELECT of the row with the id. */
-    public function selectById(int|string $id) : CompiledQuery{
+    /**
+     * The SELECT of the row with the id.
+     *
+     * @param bool $lock whether the row is locked until the end of the transaction (`FOR UPDATE` on MySQL)
+     */
+    public function selectById(int|string $id, bool $lock = false) : CompiledQuery{
         $param = $this->meta->id->column->getType()->toDatabase($id);
-        if($this->selectSql === null){
-            $query = (new SelectQuery($this->runner, $this->meta->table, $this->meta->table->getColumns()))
+        $cached = $lock ? $this->selectLockedSql : $this->selectSql;
+        if($cached === null){
+            $select = (new SelectQuery($this->runner, $this->meta->table, $this->meta->table->getColumns()))
                 ->where($this->meta->id->column->eq($id))
-                ->limit(1)
-                ->compile();
+                ->limit(1);
+            if($lock){
+                $select->forUpdate();
+            }
+            $query = $select->compile();
             if($query->params !== [$param]){
                 return $query;
             }
-            $this->selectSql = $query->sql;
+            $cached = $query->sql;
+            if($lock){
+                $this->selectLockedSql = $cached;
+            }else{
+                $this->selectSql = $cached;
+            }
         }
-        return new CompiledQuery($this->selectSql, [$param], QueryMode::SELECT);
+        return new CompiledQuery($cached, [$param], QueryMode::SELECT);
+    }
+
+    /**
+     * The SELECT of the rows with the ids.
+     *
+     * @param list<int|string> $ids
+     */
+    public function selectByIds(array $ids) : CompiledQuery{
+        return (new SelectQuery($this->runner, $this->meta->table, $this->meta->table->getColumns()))
+            ->where($this->meta->id->column->inList($ids))
+            ->compile();
+    }
+
+    /** The DELETE of the row with the id. */
+    public function delete(int|string $id) : CompiledQuery{
+        return (new DeleteQuery($this->runner, $this->meta->table))->where($this->meta->id->column->eq($id))->compile();
     }
 
     /**
@@ -107,22 +138,40 @@ final class EntityStatements{
     }
 
     /**
-     * The UPDATE of the changed properties of one row.
+     * The UPDATE of the changed properties of one row. A counter is increased by its value (the delta). With a
+     * version, the row must still have it and gets the next one.
      *
-     * @param array<string, mixed> $changes property name => value, sorted by {@link sortChanges()}
+     * @param array<string, mixed> $changes property name => value to bind, sorted by {@link sortChanges()}
      * @param string|null          $key     the names of the changes joined by a comma, if the caller has it already
+     * @param int|null             $version the version the row is expected to have, null without #[Version]
      */
-    public function update(array $changes, int|string $id, ?string $key = null) : CompiledQuery{
+    public function update(array $changes, int|string $id, ?string $key = null, ?int $version = null) : CompiledQuery{
         $key ??= implode(",", array_keys($changes));
+        $key .= $version === null ? "" : "|v";
         $params = $this->params($changes);
+        if($version !== null){
+            $params[] = 1;
+        }
         $params[] = $this->idType->toDatabase($id);
+        if($version !== null){
+            $params[] = $version;
+        }
         $sql = $this->updates[$key] ?? null;
         if($sql === null){
             $query = new UpdateQuery($this->runner, $this->meta->table);
             foreach($changes as $name => $value){
-                $query->set($this->meta->properties[$name]->column, $value);
+                $property = $this->meta->properties[$name];
+                $query->set($property->column, $property->counter ? $property->column->plus($value) : $value);
             }
-            $compiled = $query->where($this->meta->id->column->eq($id))->compile();
+            $versionColumn = $this->meta->version?->column;
+            if($version !== null && $versionColumn !== null){
+                $query->set($versionColumn, $versionColumn->plus(1));
+            }
+            $query->where($this->meta->id->column->eq($id));
+            if($version !== null && $versionColumn !== null){
+                $query->where($versionColumn->eq($version));
+            }
+            $compiled = $query->compile();
             if($compiled->params !== $params){
                 return $compiled;
             }
@@ -136,11 +185,15 @@ final class EntityStatements{
 
     /**
      * Whether rows that changed these properties may share one `CASE` UPDATE. JSON and binary columns are left out:
-     * a CASE turns their values into a plain string expression, which the server may not accept for them.
+     * a CASE turns their values into a plain string expression, which the server may not accept for them. Counters
+     * and versions have their own statement.
      *
      * @param list<string> $names
      */
     public function canGroup(array $names) : bool{
+        if($this->meta->version !== null || $this->meta->hasCounters){
+            return false;
+        }
         foreach($names as $name){
             $property = $this->meta->properties[$name];
             $sqlType = strtoupper($property->column->getType()->getSqlType($this->dialect));

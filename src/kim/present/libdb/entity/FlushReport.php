@@ -26,6 +26,8 @@ declare(strict_types=1);
 
 namespace kim\present\libdb\entity;
 
+use Closure;
+use Generator;
 use Throwable;
 
 /**
@@ -35,15 +37,20 @@ use Throwable;
  */
 final class FlushReport{
     private const int LISTED = 5;
+    private const array LABELS = [
+        "dropped" => "dropped",
+        "reverted" => "reverted to the last saved values",
+        "queued" => "queued again, it will be retried by a later flush",
+        "stale" => "stale (their row has another version; reloaded)",
+        "missing" => "missing (their row is gone; detached)"
+    ];
 
     /** @var list<Throwable> */
     private array $errors = [];
-    /** @var list<string> */
-    private array $dropped = [];
-    /** @var list<string> */
-    private array $retained = [];
-    /** @var list<string> */
-    private array $queued = [];
+    /** @var array<string, list<array{Entity, string}>> */
+    private array $lists = ["dropped" => [], "reverted" => [], "queued" => [], "stale" => [], "missing" => []];
+    /** @var list<Closure():Generator<mixed, mixed, mixed, void>> checks to run after the results were processed */
+    private array $followUps = [];
     /** Whether the context should schedule another flush. */
     public bool $retry = false;
 
@@ -52,23 +59,49 @@ final class FlushReport{
         $this->errors[] = $error;
     }
 
-    /** An entity that was not written and is not kept: its INSERT failed for good. */
-    public function dropped(string $description, Throwable $error) : void{
-        $this->errors[] = $error;
-        $this->dropped[] = $description;
+    /** An entity that was not written and is not kept: its INSERT or DELETE failed for good. */
+    public function dropped(Entity $entity, string $description, Throwable $error) : void{
+        $this->add("dropped", $entity, $description, $error);
     }
 
-    /** An entity whose changes are kept, but not retried by themselves: its UPDATE was rejected. */
-    public function retained(string $description, Throwable $error) : void{
-        $this->errors[] = $error;
-        $this->retained[] = $description;
+    /** An entity whose UPDATE was rejected: its values are back at the last saved ones. */
+    public function reverted(Entity $entity, string $description, Throwable $error) : void{
+        $this->add("reverted", $entity, $description, $error);
     }
 
     /** An entity that is queued again and will be retried later. */
-    public function queued(string $description, Throwable $error) : void{
-        $this->errors[] = $error;
-        $this->queued[] = $description;
+    public function queued(Entity $entity, string $description, Throwable $error) : void{
+        $this->add("queued", $entity, $description, $error);
         $this->retry = true;
+    }
+
+    /** An entity whose row has another version. */
+    public function stale(Entity $entity, string $description, Throwable $error) : void{
+        $this->add("stale", $entity, $description, $error);
+    }
+
+    /** An entity whose row does not exist. */
+    public function missing(Entity $entity, string $description, Throwable $error) : void{
+        $this->add("missing", $entity, $description, $error);
+    }
+
+    /**
+     * Asks for a check that needs queries, such as looking up the rows of UPDATEs that matched nothing. It runs while
+     * the flush still holds the lock.
+     *
+     * @param Closure():Generator<mixed, mixed, mixed, void> $followUp
+     */
+    public function after(Closure $followUp) : void{
+        $this->followUps[] = $followUp;
+    }
+
+    /**
+     * @return list<Closure():Generator<mixed, mixed, mixed, void>>
+     */
+    public function takeFollowUps() : array{
+        $followUps = $this->followUps;
+        $this->followUps = [];
+        return $followUps;
     }
 
     public function isEmpty() : bool{
@@ -77,23 +110,27 @@ final class FlushReport{
 
     /**
      * Returns what to throw, or null if everything went well. Errors that do not name an entity are thrown as they
-     * are; the others are wrapped to name the entities.
+     * are; the others are wrapped to name the entities. One stale entity alone is a {@link StaleEntityException}.
      */
     public function toThrowable() : ?Throwable{
         if($this->errors === []){
             return null;
         }
-        if($this->dropped === [] && $this->retained === [] && $this->queued === []){
+        $named = 0;
+        foreach($this->lists as $list){
+            $named += count($list);
+        }
+        if($named === 0){
+            return $this->errors[0];
+        }
+        if($named === 1 && count($this->errors) === 1 && $this->errors[0] instanceof StaleEntityException){
             return $this->errors[0];
         }
         $parts = [];
-        foreach([
-            "dropped" => $this->dropped,
-            "kept unsaved, saved again by the next flush() or save()" => $this->retained,
-            "queued again, it will be retried by a later flush" => $this->queued
-        ] as $label => $list){
+        foreach(self::LABELS as $key => $label){
+            $list = $this->lists[$key];
             if($list !== []){
-                $shown = array_slice($list, 0, self::LISTED);
+                $shown = array_map(static fn(array $item) : string => $item[1], array_slice($list, 0, self::LISTED));
                 $more = count($list) - count($shown);
                 $parts[] = count($list) . " " . $label . ": " . implode(", ", $shown)
                     . ($more > 0 ? " and " . $more . " more" : "");
@@ -101,10 +138,17 @@ final class FlushReport{
         }
         return new EntityFlushException(
             "Could not save every entity (" . implode("; ", $parts) . "). First error: " . $this->errors[0]->getMessage(),
-            $this->dropped,
-            $this->retained,
-            $this->queued,
+            $this->lists["dropped"],
+            $this->lists["reverted"],
+            $this->lists["queued"],
+            $this->lists["stale"],
+            $this->lists["missing"],
             $this->errors[0]
         );
+    }
+
+    private function add(string $key, Entity $entity, string $description, Throwable $error) : void{
+        $this->errors[] = $error;
+        $this->lists[$key][] = [$entity, $description];
     }
 }

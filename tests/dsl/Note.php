@@ -28,12 +28,12 @@ namespace kim\present\libdb\tests\dsl;
 
 use kim\present\libdb\entity\attribute\AutoIncrement;
 use kim\present\libdb\entity\attribute\Id;
-use kim\present\libdb\entity\attribute\Table;
+use kim\present\libdb\entity\attribute\TableName;
 use kim\present\libdb\entity\attribute\Transient;
 use kim\present\libdb\entity\Entity;
 
 /** An entity that counts how often libdb loaded it, to test the onLoad() hook. */
-#[Table("notes")]
+#[TableName("notes")]
 final class Note extends Entity{
     #[Id, AutoIncrement]
     public int $id;

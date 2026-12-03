@@ -27,6 +27,7 @@ declare(strict_types=1);
 namespace kim\present\libdb\entity;
 
 use Closure;
+use Throwable;
 use WeakMap;
 
 /**
@@ -40,6 +41,8 @@ final class EntityLink{
     private static ?WeakMap $states = null;
     /** @var WeakMap<Entity, EntityStore>|null the store that a persisted, not yet stored entity waits in */
     private static ?WeakMap $queued = null;
+    /** @var WeakMap<Entity, Throwable>|null why the INSERT of an entity was given up */
+    private static ?WeakMap $failures = null;
     /** @var (Closure(Entity) : void)|null */
     private static ?Closure $loadHook = null;
     /** @var (Closure(Entity) : void)|null */
@@ -76,6 +79,21 @@ final class EntityLink{
     public static function unqueue(Entity $entity) : void{
         $queued = self::$queued ??= new WeakMap();
         unset($queued[$entity]);
+    }
+
+    /** Remembers why the INSERT of the entity was given up, for the `save()` that waits for it. */
+    public static function fail(Entity $entity, Throwable $error) : void{
+        $failures = self::$failures ??= new WeakMap();
+        $failures[$entity] = $error;
+    }
+
+    public static function failure(Entity $entity) : ?Throwable{
+        return (self::$failures ??= new WeakMap())[$entity] ?? null;
+    }
+
+    public static function clearFailure(Entity $entity) : void{
+        $failures = self::$failures ??= new WeakMap();
+        unset($failures[$entity]);
     }
 
     /** Calls the protected {@link Entity::onLoad()} hook. */

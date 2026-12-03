@@ -27,7 +27,7 @@ declare(strict_types=1);
 namespace kim\present\libdb\tests\dsl;
 
 use kim\present\libdb\entity\attribute\Blob;
-use kim\present\libdb\entity\attribute\Column;
+use kim\present\libdb\entity\attribute\ColumnName;
 use kim\present\libdb\entity\attribute\Id;
 use kim\present\libdb\entity\attribute\Index;
 use kim\present\libdb\entity\attribute\Long;
@@ -52,7 +52,7 @@ final class Account extends Entity{
     public string $bio = "";
     #[Blob]
     public string $avatar = "";
-    #[Column("display_name"), Index("lookup"), UniqueIndex("pair")]
+    #[ColumnName("display_name"), Index("lookup"), UniqueIndex("pair")]
     public string $displayName = "";
     #[Index("lookup"), UniqueIndex("pair")]
     public ?Rank $rank = null;

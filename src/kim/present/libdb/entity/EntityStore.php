@@ -30,12 +30,12 @@ use Closure;
 use Generator;
 use InvalidArgumentException;
 use kim\present\libdb\CompiledQuery;
+use kim\present\libdb\DatabaseClosedException;
 use kim\present\libdb\DialectType;
 use kim\present\libdb\expr\Expression;
 use kim\present\libdb\expr\Op;
 use kim\present\libdb\expr\OrderBy;
 use kim\present\libdb\query\DeleteQuery;
-use kim\present\libdb\query\ResultRow;
 use kim\present\libdb\query\SelectQuery;
 use kim\present\libdb\QueryResult;
 use kim\present\libdb\QueryRunner;
@@ -46,10 +46,14 @@ use WeakReference;
 
 /**
  * The state shared by every {@link EntityRepository} of one entity class on one query runner: the entities with
- * unsaved changes and the entities waiting for their INSERT. It is not generic, so the database can keep one per class.
+ * unsaved changes, the entities waiting for their INSERT or DELETE and the identity map. It is not generic, so the
+ * database can keep one per class.
  *
  * The store of a database owns the identity map of the class. The store of a transaction has no map of its own: it
  * uses the one of the database store (`$base`), so that a row is one object whoever loads it.
+ *
+ * Every write method registers its effect when it is CALLED and returns a generator that only waits for the result,
+ * so that a forgotten `yield from` still writes at the end of the tick. See entity-states.md for the states.
  *
  * @internal use {@link EntityRepository}
  */
@@ -59,14 +63,16 @@ final class EntityStore{
     private int $pruneAt = 256;
     /** @var array<int, Entity> entities with unsaved changes by spl_object_id, kept alive until flushed */
     private array $dirty = [];
-    /** @var array<int, Entity> entities whose UPDATE was rejected: kept unsaved, sent again by an explicit flush only */
-    private array $stuck = [];
     /** @var array<int, Entity> persisted entities that were not inserted yet */
     private array $pending = [];
     /** @var array<int, Entity> entities whose INSERT is on its way */
     private array $inserting = [];
+    /** @var array<int, Entity> removed entities whose row is still to be deleted */
+    private array $removals = [];
     private bool $closed = false;
     private ?EntityStatements $statements = null;
+    /** Counts the hand-outs and saves, only in the owner store. See {@link stamp()}. */
+    private int $sequence = 0;
 
     public function __construct(
         private readonly EntityMetadata $meta,
@@ -97,19 +103,40 @@ final class EntityStore{
 
     /** Whether something is waiting that the flush of the tick sends. */
     public function hasPending() : bool{
-        return $this->dirty !== [] || $this->pending !== [];
+        return $this->dirty !== [] || $this->pending !== [] || $this->removals !== [];
+    }
+
+    /**
+     * Counts the entities that wait to be written, for {@link \kim\present\libdb\Database::getStats()}.
+     *
+     * @return array{int, int, int} entities with unsaved changes, entities waiting for an INSERT or DELETE (or on
+     *                              their way), and 0: a rejected UPDATE is reverted, nothing stays stuck
+     */
+    public function countStates() : array{
+        $dirty = 0;
+        foreach($this->dirty as $entity){
+            $state = EntityLink::state($entity);
+            if($state !== null && !$state->isDetached() && $state->hasUnsavedChanges()){
+                ++$dirty;
+            }
+        }
+        return [$dirty, count($this->pending) + count($this->inserting) + count($this->removals), 0];
     }
 
     /**
      * Describes the entities that were not written yet.
      *
-     * @return list<string>
+     * @return list<array{Entity, string}> the entities and their descriptions
      */
     public function describePending() : array{
         $list = [];
-        foreach([$this->pending, $this->inserting, $this->dirty, $this->stuck] as $queue){
+        foreach([$this->pending, $this->inserting, $this->dirty, $this->removals] as $queue){
             foreach($queue as $entity){
-                $list[] = $this->describe($entity);
+                $state = EntityLink::state($entity);
+                if($queue === $this->dirty && ($state === null || !$state->hasUnsavedChanges())){
+                    continue;
+                }
+                $list[] = [$entity, $this->describe($entity)];
             }
         }
         return $list;
@@ -137,9 +164,9 @@ final class EntityStore{
             $this->identity = [];
         }
         $this->dirty = [];
-        $this->stuck = [];
         $this->pending = [];
         $this->inserting = [];
+        $this->removals = [];
     }
 
     /** Remembers that the entity may have changes, and schedules a flush. */
@@ -151,10 +178,16 @@ final class EntityStore{
         $this->context->notifyDirty();
     }
 
+    /** Puts an entity whose write failed for a temporary reason back into the queue. The retry is scheduled by the flush. */
+    public function requeue(Entity $entity) : void{
+        if(!$this->closed){
+            $this->dirty[spl_object_id($entity)] = $entity;
+        }
+    }
+
     /** Lets go of an entity that a transaction takes: it is no longer waiting for a flush of this store. */
     public function release(Entity $entity) : void{
-        $key = spl_object_id($entity);
-        unset($this->dirty[$key], $this->stuck[$key]);
+        unset($this->dirty[spl_object_id($entity)]);
     }
 
     /**
@@ -183,6 +216,7 @@ final class EntityStore{
                 );
             }
         }
+        EntityLink::clearFailure($entity);
         $this->pending[spl_object_id($entity)] = $entity;
         EntityLink::queue($entity, $this);
         $this->context->notifyDirty();
@@ -213,66 +247,37 @@ final class EntityStore{
         return new SelectQuery($this->context->getRunner(), $this->meta->table, $this->meta->table->getColumns());
     }
 
-    /** A SELECT of every column for {@link EntityRepository::query()}: it sees the writes made before it runs. */
-    public function syncedQuery() : SelectQuery{
-        return new SelectQuery(new SyncingRunner($this->context), $this->meta->table, $this->meta->table->getColumns());
+    /**
+     * Whether a repository manages the entity: it is queued for INSERT, being inserted, or stored, and not detached.
+     */
+    public function isManaged(Entity $entity) : bool{
+        $queuedIn = EntityLink::queuedIn($entity);
+        if($queuedIn !== null){
+            return $queuedIn->ownerStore() === $this->ownerStore();
+        }
+        return $this->isPersisted($entity);
     }
 
-    /** Whether the entity is stored in the database of this repository and not detached. */
-    public function isStored(Entity $entity) : bool{
+    /** Whether the entity is stored in the database of this repository (its row exists) and not detached. */
+    public function isPersisted(Entity $entity) : bool{
         $state = EntityLink::state($entity);
         return $state !== null && !$state->isDetached() && $state->getStore()->ownerStore() === $this->ownerStore();
     }
 
     /**
-     * Turns rows of {@link EntityRepository::query()} into entities, reusing the entities that are already loaded.
+     * Runs a SELECT of every column of the table that the caller built, and turns the rows into entities.
      *
-     * @param list<ResultRow> $rows rows that selected every column of the table
-     *
-     * @return list<Entity>
-     * @throws InvalidArgumentException if a row lacks a column
+     * @return Generator<mixed, mixed, mixed, list<Entity>>
+     * @throws SqlException
      */
-    public function hydrateRows(array $rows) : array{
-        $entities = [];
-        foreach($rows as $row){
-            $id = $row->get($this->meta->id->column);
-            $entity = $this->existing($id);
-            if($entity === null){
-                $values = [];
-                foreach($this->meta->properties as $name => $property){
-                    $values[$name] = $row->get($property->column);
-                }
-                $entity = $this->load($values);
-            }
-            $entities[] = $entity;
+    public function fetchEntities(SelectQuery $query) : Generator{
+        if($this->base !== null){
+            $query->forUpdate();
         }
-        return $entities;
-    }
-
-    /**
-     * Turns the rows of {@link query()}, as the database returned them, into entities.
-     *
-     * @param list<array<string, int|float|string|null>> $rows
-     *
-     * @return list<Entity>
-     */
-    public function hydrateRaw(array $rows) : array{
-        $aliases = $this->meta->aliases;
-        $idType = $this->meta->id->column->getType();
-        $idAlias = $aliases[$this->meta->id->name];
-        $entities = [];
-        foreach($rows as $raw){
-            $entity = $this->existing($idType->fromDatabase($raw[$idAlias] ?? null));
-            if($entity === null){
-                $values = [];
-                foreach($this->meta->properties as $name => $property){
-                    $values[$name] = $property->column->getType()->fromDatabase($raw[$aliases[$name]] ?? null);
-                }
-                $entity = $this->load($values);
-            }
-            $entities[] = $entity;
-        }
-        return $entities;
+        $compiled = $query->compile();
+        yield from $this->context->syncForRead();
+        $result = yield from $this->getRunner()->run($compiled);
+        return $this->hydrate($result->rows, $this->base !== null);
     }
 
     /**
@@ -280,19 +285,30 @@ final class EntityStore{
      * @throws SqlException
      * @throws InvalidArgumentException if the id has the wrong type
      */
-    public function findById(int|string $id) : Generator{
+    public function findById(int|string $id, bool $fresh = false) : Generator{
         $this->checkId($id);
+        $inTransaction = $this->base !== null;
         $entity = $this->existing($id);
-        if($entity !== null){
-            return $entity;
+        if($entity !== null && !$inTransaction && !$fresh && !$this->isStale($entity)){
+            return $this->handOut($entity);
         }
         yield from $this->context->syncForRead();
-        $entity = $this->existing($id);
-        if($entity !== null){
-            return $entity;
+        if(!$inTransaction && !$fresh){
+            $entity = $this->existing($id);
+            if($entity !== null && !$this->isStale($entity)){
+                return $this->handOut($entity);
+            }
         }
-        $result = yield from $this->getRunner()->run($this->statements()->selectById($id));
-        return $this->hydrateRaw($result->rows)[0] ?? null;
+        $result = yield from $this->getRunner()->run($this->statements()->selectById($id, $inTransaction));
+        $found = $this->hydrate($result->rows, true)[0] ?? null;
+        if($found === null && $entity !== null){
+            // the row is gone: another server deleted it
+            $state = EntityLink::state($entity);
+            if($state !== null && !$state->isDetached() && !$state->hasUnsavedChanges()){
+                $this->forget($entity, $state, "its row was deleted");
+            }
+        }
+        return $found;
     }
 
     /**
@@ -313,10 +329,7 @@ final class EntityStore{
         if($limit !== null || $offset > 0){
             $query->limit($limit ?? PHP_INT_MAX, $offset);
         }
-        $compiled = $query->compile();
-        yield from $this->context->syncForRead();
-        $result = yield from $this->getRunner()->run($compiled);
-        return $this->hydrateRaw($result->rows);
+        return yield from $this->fetchEntities($query);
     }
 
     /**
@@ -337,7 +350,18 @@ final class EntityStore{
     }
 
     /**
-     * Sends the changes and the new entities of this store, in one batch.
+     * Counts the rows of a query that the caller built, after the entity writes were sent.
+     *
+     * @return Generator<mixed, mixed, mixed, int>
+     * @throws SqlException
+     */
+    public function countQuery(SelectQuery $query) : Generator{
+        yield from $this->context->syncForRead();
+        return yield from $query->count();
+    }
+
+    /**
+     * Sends the changes, the new entities and the removals of this store, in one batch.
      *
      * @return Generator<mixed, mixed, mixed, void>
      * @throws Throwable the first failure, naming the entities that were not written
@@ -346,89 +370,144 @@ final class EntityStore{
         yield from $this->context->run(
             fn(FlushReport $report) : array => [
                 ...$this->collectInserts($report, null),
-                ...$this->collectUpdates($report, null, true)
+                ...$this->collectUpdates($report, null),
+                ...$this->collectRemovals($report, null)
             ]
         );
     }
 
     /**
-     * Sends the changes of one entity, or inserts it if it is queued, and waits for the result. An entity whose INSERT
-     * is on its way is saved after the INSERT finished, and one that a running transaction uses after that
-     * transaction ended. If the failure is temporary, the entity stays queued (or unsaved) and is retried later: the
-     * thrown error says so.
+     * Queues a new entity and waits until it is inserted.
      *
      * @return Generator<mixed, mixed, mixed, void>
-     * @throws Throwable
+     * @throws LogicException see {@link persist()}
+     */
+    public function add(Entity $entity) : Generator{
+        $this->persist($entity);
+        return $this->awaitWritten($entity, true);
+    }
+
+    /**
+     * Sends the pending changes of one entity, or inserts it if it is new or queued, and waits for the result. An
+     * entity whose INSERT is on its way is saved after the INSERT finished, and one that a running transaction uses
+     * after that transaction ended. If the failure is temporary, the entity stays queued (or unsaved) and is retried
+     * later: the thrown error says so.
+     *
+     * @return Generator<mixed, mixed, mixed, void>
      * @throws LogicException if the entity does not belong to this store, or this is called from the body of a
      *                        transaction for an entity that another transaction uses
      */
     public function save(Entity $entity) : Generator{
-        yield from $this->awaitTransactionOf($entity);
-        $this->known($entity);
-        yield from $this->context->run(
-            fn(FlushReport $report) : array => [
-                ...$this->collectInserts($report, $entity),
-                ...$this->collectUpdates($report, $entity, true)
-            ]
-        );
+        $blocker = $this->blockingTransaction($entity);
+        if($blocker !== null){
+            return $this->afterTransaction($blocker, function() use ($entity) : Generator{
+                return $this->save($entity);
+            });
+        }
+        if(EntityLink::state($entity) === null && EntityLink::queuedIn($entity) === null){
+            $this->persist($entity);
+        }else{
+            $state = $this->known($entity);
+            if($state !== null){
+                $state->marked = $this->stamp();
+            }
+        }
+        return $this->awaitWritten($entity, true);
     }
 
     /**
-     * Waits until the transaction that uses the entity has ended, if there is one: from then on the database owns it
-     * again. A transaction store enlists the entity instead of waiting.
+     * Removes the entity: it is detached now, and its row is deleted by the next flush (a queued entity is only
+     * dropped from the queue). An entity whose INSERT is on its way is deleted after the INSERT finished.
+     *
+     * @return Generator<mixed, mixed, mixed, void>
+     * @throws LogicException if the entity does not belong to this store
+     */
+    public function remove(Entity $entity) : Generator{
+        $blocker = $this->blockingTransaction($entity);
+        if($blocker !== null){
+            return $this->afterTransaction($blocker, function() use ($entity) : Generator{
+                return $this->remove($entity);
+            });
+        }
+        $state = $this->known($entity);
+        $key = spl_object_id($entity);
+        if($state === null && isset($this->pending[$key])){
+            unset($this->pending[$key]);
+            EntityLink::unqueue($entity);
+            return $this->awaitWritten($entity, false);
+        }
+        $this->removals[$key] = $entity;
+        if($state !== null){
+            $this->context->removed($entity);
+            $this->forget($entity, $state, "removed");
+        }
+        return $this->awaitWritten($entity, false);
+    }
+
+    /**
+     * Waits until the writes of one entity were sent: its INSERT, UPDATE and DELETE, if they are still queued.
+     *
+     * @param bool $mustExist whether the entity must exist afterwards: its INSERT may have failed meanwhile
+     *
+     * @return Generator<mixed, mixed, mixed, void>
+     * @throws Throwable
+     */
+    private function awaitWritten(Entity $entity, bool $mustExist) : Generator{
+        $only = [spl_object_id($entity) => $entity];
+        yield from $this->context->run(
+            fn(FlushReport $report) : array => [
+                ...$this->collectInserts($report, $only),
+                ...$this->collectUpdates($report, $only),
+                ...$this->collectRemovals($report, $only)
+            ]
+        );
+        if($mustExist && EntityLink::state($entity) === null && EntityLink::queuedIn($entity) === null){
+            $cause = EntityLink::failure($entity);
+            $description = $this->describe($entity);
+            throw new EntityFlushException(
+                "Could not save every entity (1 dropped: " . $description . "). Its INSERT failed"
+                . ($cause === null ? "" : ": " . $cause->getMessage()),
+                [[$entity, $description]],
+                [],
+                [],
+                [],
+                [],
+                $cause
+            );
+        }
+    }
+
+    /**
+     * The context of the running transaction that uses the entity, when this is the database store: the entity
+     * belongs to the database again when that transaction has ended.
+     */
+    private function blockingTransaction(Entity $entity) : ?EntityContext{
+        if($this->base !== null){
+            return null;
+        }
+        $state = EntityLink::state($entity);
+        if($state === null || $state->isDetached()){
+            return null;
+        }
+        $current = $state->getStore();
+        if($current === $this || $current->ownerStore() !== $this->ownerStore() || $current->getContext()->hasEnded()){
+            return null;
+        }
+        return $current->getContext();
+    }
+
+    /**
+     * Waits for the transaction to end, then runs the write again.
+     *
+     * @param Closure():Generator<mixed, mixed, mixed, mixed> $again
      *
      * @return Generator<mixed, mixed, mixed, void>
      * @throws LogicException if called from the body of a transaction, which would wait for itself
      */
-    private function awaitTransactionOf(Entity $entity) : Generator{
-        if($this->base !== null){
-            return;
-        }
-        while(true){
-            $state = EntityLink::state($entity);
-            if($state === null || $state->isDetached()){
-                return;
-            }
-            $current = $state->getStore();
-            if($current === $this || $current->ownerStore() !== $this->ownerStore() || $current->getContext()->hasEnded()){
-                return;
-            }
-            $this->context->assertMayWaitForTransaction();
-            yield from $current->getContext()->awaitEnd();
-        }
-    }
-
-    /**
-     * Deletes the row now and detaches the entity. A queued entity is only dropped from the queue. An entity whose
-     * INSERT is on its way is deleted after the INSERT finished.
-     *
-     * @return Generator<mixed, mixed, mixed, void>
-     * @throws SqlException
-     * @throws LogicException if the entity does not belong to this store
-     */
-    public function remove(Entity $entity) : Generator{
-        yield from $this->awaitTransactionOf($entity);
-        $this->known($entity);
-        $key = spl_object_id($entity);
-        if(isset($this->pending[$key])){
-            unset($this->pending[$key]);
-            EntityLink::unqueue($entity);
-            return;
-        }
-        if(isset($this->inserting[$key])){
-            yield from $this->context->awaitIdle();
-        }
-        $state = $this->known($entity) ?? throw new LogicException(
-            $entity::class . " was not stored: its INSERT failed, so there is nothing to remove"
-        );
-        $id = $state->getValue($this->meta->id->name);
-        yield from $this->context->locked(function(FlushReport $report) use ($id) : Generator{
-            yield from (new DeleteQuery($this->context->getRunner(), $this->meta->table))
-                ->where($this->meta->id->column->eq($id))
-                ->execute();
-        });
-        $this->context->removed($entity);
-        $this->forget($entity, $state, "removed");
+    private function afterTransaction(EntityContext $transaction, Closure $again) : Generator{
+        $this->context->assertMayWaitForTransaction();
+        yield from $transaction->awaitEnd();
+        yield from $again();
     }
 
     /**
@@ -439,7 +518,10 @@ final class EntityStore{
      * @throws LogicException if the entity is not stored in this store
      */
     public function refresh(Entity $entity) : Generator{
-        yield from $this->awaitTransactionOf($entity);
+        while(($blocker = $this->blockingTransaction($entity)) !== null){
+            $this->context->assertMayWaitForTransaction();
+            yield from $blocker->awaitEnd();
+        }
         $this->known($entity);
         if(isset($this->inserting[spl_object_id($entity)])){
             yield from $this->context->awaitIdle();
@@ -451,7 +533,7 @@ final class EntityStore{
             throw new LogicException($entity::class . " has no usable id");
         }
         $raw = yield from $this->context->locked(function(FlushReport $report) use ($id) : Generator{
-            $result = yield from $this->getRunner()->run($this->statements()->selectById($id));
+            $result = yield from $this->getRunner()->run($this->statements()->selectById($id, $this->base !== null));
             return $result->rows[0] ?? null;
         });
         if($state->isDetached()){
@@ -461,24 +543,21 @@ final class EntityStore{
             $this->forget($entity, $state, "its row was deleted");
             return;
         }
-        $aliases = $this->meta->aliases;
-        $values = [];
-        foreach($this->meta->properties as $name => $property){
-            $values[$name] = $property->column->getType()->fromDatabase($raw[$aliases[$name]] ?? null);
-        }
         $this->release($entity);
-        $state->reset($values);
+        $state->reset($this->valuesOf($raw));
+        $state->marked = $this->stamp();
         EntityLink::load($entity);
     }
 
     /**
-     * Deletes the rows that match the criteria, and detaches the loaded entities that match.
+     * Deletes the rows that match the criteria, and detaches the loaded entities that match. The matching entities
+     * are detached and the work is started when this is called; the generator waits for the result.
      *
      * @param array<string, mixed> $criteria
      *
      * @return Generator<mixed, mixed, mixed, int> the number of deleted rows
-     * @throws SqlException
      * @throws InvalidArgumentException if there is no criterion or one does not fit
+     * @throws LogicException if a matching entity is used by a running transaction
      */
     public function deleteBy(array $criteria) : Generator{
         $this->assertOpen();
@@ -489,49 +568,143 @@ final class EntityStore{
         }
         $coerced = $this->coerceCriteria($criteria);
         $where = $this->buildWhere($coerced) ?? throw new LogicException("The criteria produced no condition");
-        $query = (new DeleteQuery($this->context->getRunner(), $this->meta->table))->where($where);
-        $affected = yield from $this->context->locked(function(FlushReport $report) use ($query) : Generator{
-            // what waits for its INSERT or UPDATE is written first, so that the DELETE sees it
-            yield from $this->context->sendWrites($this->context->collectAll($report, false), $report);
-            return yield from $query->execute();
-        });
-        $owner = $this->ownerStore();
-        foreach($owner->identity as $reference){
+        $this->context->assertMayLock();
+        $statement = (new DeleteQuery($this->context->getRunner(), $this->meta->table))->where($where)->compile();
+
+        $matched = [];
+        foreach($this->ownerStore()->identity as $reference){
             $entity = $reference->get();
             $state = $entity === null ? null : EntityLink::state($entity);
             if($entity !== null && $state !== null && !$state->isDetached() && self::matches($state, $coerced)){
-                $this->forget($entity, $state, "removed");
+                $matched[] = [$entity, $this->known($entity) ?? $state];
             }
         }
-        return $affected;
+        foreach($matched as [$entity, $state]){
+            $this->context->removed($entity);
+            $this->forget($entity, $state, "removed");
+        }
+        foreach($this->pending as $key => $entity){
+            if($this->plainMatches($entity, $coerced)){
+                unset($this->pending[$key]);
+                EntityLink::unqueue($entity);
+            }
+        }
+        // what was queued before the call is written before the DELETE, what is queued after it is not
+        $before = $this->pending + $this->dirty;
+        $operation = new EagerOperation($this->runDelete($statement, $matched, $before), $this->context->lostHandler());
+        return $this->awaitCount($operation);
+    }
+
+    /**
+     * @return Generator<mixed, mixed, mixed, int>
+     */
+    private function awaitCount(EagerOperation $operation) : Generator{
+        $affected = yield from $operation->wait();
+        return is_int($affected) ? $affected : 0;
+    }
+
+    /**
+     * @param list<array{Entity, EntityState}> $matched the entities that were detached for the DELETE
+     * @param array<int, Entity>               $before  the queued entities that are written before it
+     *
+     * @return Generator<mixed, mixed, mixed, int>
+     */
+    private function runDelete(CompiledQuery $statement, array $matched, array $before) : Generator{
+        $report = new FlushReport();
+        yield from $this->context->acquire();
+        try{
+            yield from $this->context->sendWrites(
+                [...$this->collectInserts($report, $before), ...$this->collectUpdates($report, $before)],
+                $report
+            );
+            try{
+                $result = yield from $this->getRunner()->run($statement);
+            }catch(Throwable $e){
+                foreach($matched as [$entity, $state]){
+                    $this->undoRemoval($entity, $state);
+                }
+                throw $e;
+            }
+        }finally{
+            $this->context->release();
+        }
+        // a failure of another entity's write is not the failure of this DELETE: it goes to the error handler
+        $other = $report->toThrowable();
+        if($other !== null){
+            ($this->context->lostHandler())($other);
+        }
+        return $result->affectedRows;
     }
 
     /**
      * Drops the entity from the identity map and detaches it, so that the memory can be reclaimed. The next load of
-     * its row creates a new object.
+     * its row creates a new object. Returns false, and changes nothing, when a finder handed the entity out again
+     * after it was loaded or saved last: somebody uses it.
      *
-     * @throws LogicException if the entity has unsaved changes or is not stored by this store
+     * @param bool $force drop unsent changes and evict even with a write in flight
+     *
+     * @throws LogicException if the entity has unsaved changes or a write in flight (and is not forced), is not
+     *                        stored by this store, or this is a transaction
      */
-    public function evict(Entity $entity) : void{
+    public function evict(Entity $entity, bool $force = false) : bool{
+        if($this->base !== null){
+            throw new LogicException("evict() changes the loaded objects of the database: call it on \$db->entities(), not in a transaction");
+        }
         $state = $this->known($entity)
             ?? throw new LogicException($entity::class . " is not stored yet: flush it first, or remove it");
-        $key = spl_object_id($entity);
-        if(isset($this->dirty[$key]) || isset($this->stuck[$key])){
-            if($state->hasUnsavedChanges()){
-                throw new LogicException($entity::class . " has unsaved changes: save() or refresh() it before evicting it");
+        if($force){
+            $state->discardChanges();
+        }else{
+            if($state->hasUnsavedChanges() || $state->isInFlight()){
+                throw new LogicException(
+                    $entity::class . " has unsaved changes or a write in flight: save() it first, or evict it with force"
+                );
+            }
+            if($state->handedOut > $state->marked){
+                return false;
             }
         }
         $this->forget($entity, $state, "evicted");
+        return true;
+    }
+
+    /**
+     * Drops the changes that were not sent: the entity shows what the database holds again.
+     *
+     * @throws LogicException if the entity is not stored by this store
+     */
+    public function discardChanges(Entity $entity) : void{
+        $state = $this->known($entity)
+            ?? throw new LogicException($entity::class . " is not stored yet: there is nothing to discard");
+        $state->discardChanges();
+        $this->release($entity);
+    }
+
+    /** Makes the next finder that meets the entity read its row again. */
+    public function invalidate(Entity $entity) : void{
+        $state = $this->known($entity)
+            ?? throw new LogicException($entity::class . " is not stored yet: there is nothing to invalidate");
+        $state->invalidate();
+    }
+
+    /** Makes the next finder that meets any loaded entity of this class read its row again. */
+    public function invalidateAll() : void{
+        foreach($this->ownerStore()->identity as $reference){
+            $entity = $reference->get();
+            if($entity !== null){
+                EntityLink::state($entity)?->invalidate();
+            }
+        }
     }
 
     /**
      * Builds the INSERT statements of the queued entities.
      *
-     * @param Entity|null $only only this entity, if it is queued
+     * @param array<int, Entity>|null $only only these entities, if they are queued
      *
      * @return list<PendingWrite>
      */
-    public function collectInserts(FlushReport $report, ?Entity $only) : array{
+    public function collectInserts(FlushReport $report, ?array $only) : array{
         $queue = $this->take($this->pending, $only);
         $groups = [];
         foreach($queue as $key => $entity){
@@ -539,7 +712,8 @@ final class EntityStore{
                 [$values, $generated] = $this->readInsertValues($entity);
             }catch(Throwable $e){
                 EntityLink::unqueue($entity);
-                $report->dropped($this->describe($entity), $e);
+                EntityLink::fail($entity, $e);
+                $report->dropped($entity, $this->describe($entity), $e);
                 continue;
             }
             $this->inserting[$key] = $entity;
@@ -599,124 +773,250 @@ final class EntityStore{
      * Builds the UPDATE statements of the entities with changes: one per entity with only the changed columns, or one
      * for several entities that changed the same columns when the context groups updates.
      *
-     * @param Entity|null $only         only this entity, if it has changes
-     * @param bool        $includeStuck whether entities whose last UPDATE was rejected are tried again
+     * @param array<int, Entity>|null $only only these entities, if they have changes
      *
      * @return list<PendingWrite>
      */
-    public function collectUpdates(FlushReport $report, ?Entity $only, bool $includeStuck) : array{
+    public function collectUpdates(FlushReport $report, ?array $only) : array{
         $queue = $this->take($this->dirty, $only);
-        if($includeStuck || $only !== null){
-            $queue += $this->take($this->stuck, $only);
-        }
         $statements = $this->statements();
         $idName = $this->meta->id->name;
         $groups = [];
-        foreach($queue as $key => $entity){
+        foreach($queue as $entity){
             $state = EntityLink::state($entity);
-            if($state === null || $state->isDetached()){
+            if($state === null || $state->isDetached() || $state->getStore() !== $this){
+                // detached, or in the hands of another store now (a transaction took it): not ours to write
                 continue;
             }
             try{
-                $changes = $state->takeChanges();
+                $taken = $state->takeChanges();
             }catch(Throwable $e){
-                $this->stuck[$key] = $entity;
-                $report->retained($this->describe($entity), $e);
+                // the array cannot be encoded: it goes back to what the database holds
+                $state->discardChanges();
+                $report->reverted($entity, $this->describe($entity), $e);
                 continue;
             }
-            if($changes === []){
+            if($taken->isEmpty()){
                 continue;
             }
             $id = $state->getValue($idName);
             if(!is_int($id) && !is_string($id)){
                 throw new LogicException($this->meta->entityClass . " has no usable id");
             }
-            $changes = $statements->sortChanges($changes);
-            $groups[implode(",", array_keys($changes))][] = [$entity, $state, $changes, $id, $state->lastTake()];
+            $bound = $statements->sortChanges($taken->bound($this->meta));
+            $groups[implode(",", array_keys($bound))][] = [$entity, $state, $taken, $bound, $id];
         }
 
         $writes = [];
         foreach($groups as $key => $items){
-            $chunks = $this->context->isGroupingUpdates() && $statements->canGroup(array_keys($items[0][2]))
+            $chunks = $this->context->isGroupingUpdates() && $statements->canGroup(array_keys($items[0][3]))
                 ? array_chunk($items, EntityStatements::UPDATE_GROUP)
                 : [];
             if($chunks === []){
                 foreach($items as $item){
-                    $writes[] = $this->updateWrite([$item], $statements->update($item[2], $item[3], $key));
+                    $writes[] = $this->updateWrite([$item], $statements->update($item[3], $item[4], $key, $item[2]->version));
                 }
                 continue;
             }
             foreach($chunks as $chunk){
                 if(count($chunk) === 1){
-                    $writes[] = $this->updateWrite($chunk, $statements->update($chunk[0][2], $chunk[0][3], $key));
+                    $writes[] = $this->updateWrite($chunk, $statements->update($chunk[0][3], $chunk[0][4], $key));
                     continue;
                 }
                 $rows = [];
-                foreach($chunk as [, , $changes, $id]){
-                    $rows[] = [$id, $changes];
+                foreach($chunk as [, , , $bound, $id]){
+                    $rows[] = [$id, $bound];
                 }
-                $writes[] = $this->updateWrite($chunk, $statements->updateMany(array_keys($chunk[0][2]), $rows));
+                $writes[] = $this->updateWrite($chunk, $statements->updateMany(array_keys($chunk[0][3]), $rows));
             }
         }
         return $writes;
     }
 
     /**
-     * @param list<array{Entity, EntityState, array<string, mixed>, int|string, int}> $items entity, state, changes, id and
-     *                                                                                       the write number of the take
+     * Builds the DELETE statements of the removed entities.
+     *
+     * @param array<int, Entity>|null $only only these entities, if they are waiting for their DELETE
+     *
+     * @return list<PendingWrite>
+     */
+    public function collectRemovals(FlushReport $report, ?array $only) : array{
+        $queue = $this->take($this->removals, $only);
+        $statements = $this->statements();
+        $writes = [];
+        foreach($queue as $key => $entity){
+            $state = EntityLink::state($entity);
+            $id = $state?->getValue($this->meta->id->name);
+            if($state === null || (!is_int($id) && !is_string($id))){
+                // it never reached the database
+                continue;
+            }
+            $writes[] = new PendingWrite(
+                $statements->delete($id),
+                static function(QueryResult $result, FlushReport $report) : void{
+                },
+                function(WriteFailure $kind, Throwable $error, FlushReport $report) use ($key, $entity, $state) : void{
+                    if($kind === WriteFailure::TRANSIENT && !$this->closed){
+                        $this->removals[$key] = $entity;
+                        $report->queued($entity, $this->describe($entity), $error);
+                        return;
+                    }
+                    if($kind !== WriteFailure::UNKNOWN){
+                        // the row is still there: the entity lives on
+                        $this->undoRemoval($entity, $state);
+                    }
+                    $report->dropped(
+                        $entity,
+                        $this->describe($entity) . ($kind === WriteFailure::UNKNOWN ? " (it may have been deleted)" : ""),
+                        $error
+                    );
+                }
+            );
+        }
+        return $writes;
+    }
+
+    /**
+     * @param list<array{Entity, EntityState, TakenChanges, array<string, mixed>, int|string}> $items entity, state,
+     *        what was taken, the values to bind and the id
      */
     private function updateWrite(array $items, CompiledQuery $query) : PendingWrite{
         return new PendingWrite(
             $query,
-            function(QueryResult $result) use ($items) : void{
-                // a transaction may have taken the entity and written a newer value while this statement was waiting
-                // for its turn: if it ran later, it put the older value back, so the current one is sent again
-                foreach($items as [$entity, $state, $changes, , $take]){
-                    if($state->remarkOverwritten(array_keys($changes), $take)){
+            function(QueryResult $result, FlushReport $report) use ($items) : void{
+                $single = count($items) === 1;
+                $suspects = $result->affectedRows < count($items) ? $items : [];
+                foreach($items as [$entity, $state, $taken]){
+                    if($single && $result->affectedRows === 0 && $taken->version !== null){
+                        // nothing was written: the row has another version, or it is gone
+                        $state->unmatched($taken);
+                    }elseif($state->succeeded($taken)){
+                        // a transaction wrote a newer value while this statement waited for its turn
                         $state->getStore()->markDirty($entity);
                     }
                 }
+                if($suspects !== []){
+                    $report->after(function() use ($suspects, $report) : Generator{
+                        return $this->verifyRows($suspects, $report);
+                    });
+                }
             },
             function(WriteFailure $kind, Throwable $error, FlushReport $report) use ($items) : void{
-                foreach($items as [$entity, $state, $changes]){
-                    // the entity stays dirty: the values were not written
-                    $state->restoreChanges(array_keys($changes));
-                    if($this->closed || $state->isDetached()){
-                        continue;
-                    }
-                    $key = spl_object_id($entity);
-                    if($kind === WriteFailure::PERMANENT){
-                        // repeating it would fail the same way, so only an explicit flush or save tries again
-                        $this->stuck[$key] = $entity;
-                        $report->retained($this->describe($entity), $error);
-                    }else{
-                        $this->dirty[$key] = $entity;
-                        $report->queued($this->describe($entity), $error);
-                    }
+                foreach($items as [$entity, $state, $taken]){
+                    $this->updateFailed($entity, $state, $taken, $kind, $error, $report);
                 }
             }
         );
     }
 
+    private function updateFailed(
+        Entity $entity,
+        EntityState $state,
+        TakenChanges $taken,
+        WriteFailure $kind,
+        Throwable $error,
+        FlushReport $report
+    ) : void{
+        // counters and versions are not idempotent: an unknown outcome cannot be repeated
+        $guarded = $this->meta->hasCounters || $this->meta->version !== null;
+        $permanent = $kind === WriteFailure::PERMANENT || ($kind === WriteFailure::UNKNOWN && $guarded);
+        if($permanent){
+            $state->failedForGood($taken);
+        }else{
+            $state->failedTemporarily($taken);
+        }
+        $reason = $state->getDetachedReason();
+        if($reason !== null){
+            if($reason !== "removed" && $reason !== "closed"){
+                $report->dropped(
+                    $entity,
+                    $this->describe($entity) . " (its change was lost: it was " . $reason . " before the write finished)",
+                    $error
+                );
+            }
+            return;
+        }
+        if($permanent){
+            $report->reverted($entity, $this->describe($entity), $error);
+            return;
+        }
+        $store = $state->getStore();
+        $store->requeue($entity);
+        $report->queued($entity, $this->describe($entity), $error);
+    }
+
     /**
-     * Removes the entities from a queue and returns them, all of them or only one.
+     * Looks up the rows of entities whose UPDATE matched fewer rows than expected: an entity whose row is gone is
+     * detached, one whose row has another version is reloaded.
      *
-     * @param array<int, Entity> $queue
+     * @param list<array{Entity, EntityState, TakenChanges, array<string, mixed>, int|string}> $suspects
+     *
+     * @return Generator<mixed, mixed, mixed, void>
+     */
+    private function verifyRows(array $suspects, FlushReport $report) : Generator{
+        $ids = [];
+        foreach($suspects as [, , , , $id]){
+            $ids[] = $id;
+        }
+        $result = yield from $this->getRunner()->run($this->statements()->selectByIds(array_values(array_unique($ids))));
+        $idAlias = $this->meta->aliases[$this->meta->id->name];
+        $idType = $this->meta->id->column->getType();
+        $rows = [];
+        foreach($result->rows as $raw){
+            $rowId = $idType->fromDatabase($raw[$idAlias] ?? null);
+            if(is_int($rowId) || is_string($rowId)){
+                $rows[$rowId] = $raw;
+            }
+        }
+        foreach($suspects as [$entity, $state, , , $id]){
+            if($state->isDetached()){
+                continue;
+            }
+            $raw = $rows[$id] ?? null;
+            $description = $this->describe($entity);
+            if($raw === null){
+                $this->forget($entity, $state, "its row was deleted");
+                $report->missing(
+                    $entity,
+                    $description,
+                    new EntityRowMissingException($description . " was not written: its row does not exist any more")
+                );
+            }elseif($this->meta->version !== null){
+                $state->reset($this->valuesOf($raw));
+                $report->stale(
+                    $entity,
+                    $description,
+                    new StaleEntityException(
+                        $description . " was changed by someone else: its change was not written and it was reloaded",
+                        $entity
+                    )
+                );
+            }
+        }
+    }
+
+    /**
+     * Removes the entities from a queue and returns them, all of them or only some.
+     *
+     * @param array<int, Entity>      $queue
+     * @param array<int, Entity>|null $only
      *
      * @return array<int, Entity>
      */
-    private function take(array &$queue, ?Entity $only) : array{
+    private function take(array &$queue, ?array $only) : array{
         if($only === null){
             $taken = $queue;
             $queue = [];
             return $taken;
         }
-        $key = spl_object_id($only);
-        if(!isset($queue[$key])){
-            return [];
+        $taken = [];
+        foreach($only as $key => $_){
+            if(isset($queue[$key])){
+                $taken[$key] = $queue[$key];
+                unset($queue[$key]);
+            }
         }
-        unset($queue[$key]);
-        return [$key => $only];
+        return $taken;
     }
 
     /**
@@ -752,7 +1052,7 @@ final class EntityStore{
     ) : PendingWrite{
         return new PendingWrite(
             $query,
-            function(QueryResult $result) use ($entities, $sent, $generated) : void{
+            function(QueryResult $result, FlushReport $report) use ($entities, $sent, $generated) : void{
                 $this->finishInsert($entities, $sent, $generated, $result);
             },
             function(WriteFailure $kind, Throwable $error, FlushReport $report) use ($entities) : void{
@@ -761,11 +1061,13 @@ final class EntityStore{
                     unset($this->inserting[$key]);
                     if($kind === WriteFailure::TRANSIENT && !$this->closed){
                         $this->pending[$key] = $entity;
-                        $report->queued($this->describe($entity), $error);
+                        $report->queued($entity, $this->describe($entity), $error);
                         continue;
                     }
                     EntityLink::unqueue($entity);
+                    EntityLink::fail($entity, $error);
                     $report->dropped(
+                        $entity,
                         $this->describe($entity) . ($kind === WriteFailure::UNKNOWN ? " (it may have been inserted)" : ""),
                         $error
                     );
@@ -827,7 +1129,7 @@ final class EntityStore{
 
     /**
      * Makes a plain entity managed with the values that were inserted. Changes made to it while the INSERT was on its
-     * way are kept as unsaved changes.
+     * way are kept as unsaved changes. An entity that was removed meanwhile is detached at once; its DELETE follows.
      *
      * @param array<string, mixed> $values
      */
@@ -840,8 +1142,15 @@ final class EntityStore{
         }
         $this->manage($entity, $values);
         $state = EntityLink::state($entity);
+        if($state === null){
+            return;
+        }
+        if(isset($this->removals[spl_object_id($entity)])){
+            $this->forget($entity, $state, "removed");
+            return;
+        }
         foreach($current as $name => $value){
-            if($state !== null && $value !== ($values[$name] ?? null)){
+            if($value !== ($values[$name] ?? null)){
                 $state->forceChange($name, $value);
                 $this->markDirty($entity);
             }
@@ -856,6 +1165,10 @@ final class EntityStore{
     private function load(array $values) : Entity{
         $entity = $this->meta->instantiate();
         $this->manage($entity, $values);
+        $state = EntityLink::state($entity);
+        if($state !== null){
+            $state->marked = $state->handedOut = $this->stamp();
+        }
         EntityLink::load($entity);
         return $entity;
     }
@@ -901,7 +1214,52 @@ final class EntityStore{
     }
 
     /**
-     * Returns the entity of the id if there is one in memory: a loaded one, or one whose INSERT is on its way.
+     * Turns the rows of a SELECT of every column into entities, reusing the entities that are already loaded.
+     *
+     * @param list<array<string, int|float|string|null>> $rows
+     * @param bool                                      $merge whether the row replaces the values of a loaded entity
+     *                                                         that have no unsent change (a transaction, `fresh`)
+     *
+     * @return list<Entity>
+     */
+    public function hydrate(array $rows, bool $merge) : array{
+        $idType = $this->meta->id->column->getType();
+        $idAlias = $this->meta->aliases[$this->meta->id->name];
+        $entities = [];
+        foreach($rows as $raw){
+            $entity = $this->existing($idType->fromDatabase($raw[$idAlias] ?? null));
+            $state = $entity === null ? null : EntityLink::state($entity);
+            if($entity === null){
+                $entity = $this->load($this->valuesOf($raw));
+            }elseif($state !== null){
+                if($merge || $state->isStale()){
+                    $state->merge($this->valuesOf($raw));
+                }
+                $state->handedOut = $this->stamp();
+            }
+            $entities[] = $entity;
+        }
+        return $entities;
+    }
+
+    /**
+     * @param array<string, int|float|string|null> $raw a row of a SELECT of every column
+     *
+     * @return array<string, mixed> property name => value
+     */
+    private function valuesOf(array $raw) : array{
+        $values = [];
+        foreach($this->meta->properties as $name => $property){
+            $values[$name] = $property->column->getType()->fromDatabase($raw[$this->meta->aliases[$name]] ?? null);
+        }
+        return $values;
+    }
+
+    /**
+     * Returns the entity of the id if there is one in memory: a loaded one, or one whose INSERT is on its way. A
+     * transaction takes the loaded entity for its duration.
+     *
+     * @throws LogicException in a transaction, if the database has the entity queued or is inserting it
      */
     private function existing(mixed $id) : ?Entity{
         if(!is_int($id) && !is_string($id)){
@@ -916,16 +1274,45 @@ final class EntityStore{
             }
             return $entity;
         }
-        // the row of an entity that is being inserted is visible before the INSERT is finished: that entity is the object
         $idProperty = $this->meta->id;
-        foreach([$owner->inserting, $this->inserting] as $inserting){
-            foreach($inserting as $candidate){
-                if($idProperty->isInitialized($candidate) && $idProperty->read($candidate) === $id){
-                    return $candidate;
+        if($this->base !== null){
+            // not visible in the database yet, and an object that the database has queued cannot be taken over
+            foreach([$owner->pending, $owner->inserting] as $queued){
+                foreach($queued as $candidate){
+                    if($idProperty->isInitialized($candidate) && $idProperty->read($candidate) === $id){
+                        throw new LogicException(
+                            $this->meta->entityClass . " " . $id . " is queued or being inserted by the database and not "
+                            . "visible to this transaction: await \$repo->save() before the transaction starts"
+                        );
+                    }
                 }
             }
         }
+        // the row of an entity that is being inserted is visible before the INSERT is finished: that entity is the object
+        foreach($this->inserting as $candidate){
+            if($idProperty->isInitialized($candidate) && $idProperty->read($candidate) === $id){
+                return $candidate;
+            }
+        }
         return null;
+    }
+
+    private function isStale(Entity $entity) : bool{
+        return EntityLink::state($entity)?->isStale() ?? false;
+    }
+
+    /** Notes that a finder gave the entity to its caller. */
+    private function handOut(Entity $entity) : Entity{
+        $state = EntityLink::state($entity);
+        if($state !== null){
+            $state->handedOut = $this->stamp();
+        }
+        return $entity;
+    }
+
+    /** Numbers the hand-outs and saves of the entities of this class, so that an evict can tell what came after what. */
+    private function stamp() : int{
+        return ++$this->ownerStore()->sequence;
     }
 
     /**
@@ -941,17 +1328,53 @@ final class EntityStore{
             }
         }
         $key = spl_object_id($entity);
-        unset($this->dirty[$key], $this->stuck[$key], $owner->dirty[$key], $owner->stuck[$key]);
+        unset($this->dirty[$key], $owner->dirty[$key]);
         $state->detach($reason);
     }
 
-    /** Puts an entity that a rolled back transaction had removed back into the identity map. */
-    public function restoreIdentity(Entity $entity, EntityState $state) : void{
+    /**
+     * Puts an entity that a failed or rolled back removal had detached back: it is writable and in the identity map
+     * again. If another object was loaded for the row meanwhile, that one is detached: the entity that somebody
+     * holds with its unsaved changes wins.
+     */
+    public function undoRemoval(Entity $entity, EntityState $state) : void{
+        $state->reattach();
         $id = $state->getValue($this->meta->id->name);
+        $owner = $this->ownerStore();
+        if($state->isDetached() || $owner->closed){
+            return;
+        }
         if(is_int($id) || is_string($id)){
-            $current = ($this->identity[$id] ?? null)?->get();
-            if($current === null){
-                $this->identity[$id] = WeakReference::create($entity);
+            $current = ($owner->identity[$id] ?? null)?->get();
+            if($current !== null && $current !== $entity){
+                $other = EntityLink::state($current);
+                if($other !== null){
+                    $owner->release($current);
+                    $other->detach("replaced by another object of the same row");
+                }
+            }
+            $owner->identity[$id] = WeakReference::create($entity);
+        }
+        if($state->hasUnsavedChanges()){
+            $state->getStore()->markDirty($entity);
+        }
+    }
+
+    /**
+     * A committed transaction removed the entity: an object that was loaded for the same row meanwhile (it saw the
+     * row before the commit) is a ghost now.
+     */
+    public function dropGhost(Entity $entity, EntityState $state) : void{
+        $id = $state->getValue($this->meta->id->name);
+        if(!is_int($id) && !is_string($id)){
+            return;
+        }
+        $owner = $this->ownerStore();
+        $current = ($owner->identity[$id] ?? null)?->get();
+        if($current !== null && $current !== $entity){
+            $other = EntityLink::state($current);
+            if($other !== null){
+                $this->forget($current, $other, "its row was deleted");
             }
         }
     }
@@ -971,8 +1394,11 @@ final class EntityStore{
             }
             return null;
         }
+        if($state->getDetachedReason() === "closed"){
+            throw new DatabaseClosedException("The database is closed");
+        }
         if($state->isDetached()){
-            throw new LogicException($entity::class . " is detached (removed, evicted or its database is closed)");
+            throw new LogicException($entity::class . " is detached (" . $state->getDetachedReason() . ")");
         }
         $current = $state->getStore();
         if($current === $this){
@@ -990,7 +1416,7 @@ final class EntityStore{
 
     private function assertOpen() : void{
         if($this->closed){
-            throw new LogicException($this->context->getEndedMessage());
+            throw $this->context->endedException();
         }
     }
 
@@ -1083,6 +1509,23 @@ final class EntityStore{
     private static function matches(EntityState $state, array $coerced) : bool{
         foreach($coerced as $name => $expected){
             $value = $state->getValue($name);
+            if(is_array($expected) ? !in_array($value, $expected, true) : $value !== $expected){
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * @param array<string, mixed> $coerced see {@link coerceCriteria()}
+     */
+    private function plainMatches(Entity $entity, array $coerced) : bool{
+        foreach($coerced as $name => $expected){
+            $property = $this->meta->properties[$name];
+            if(!$property->isInitialized($entity)){
+                return false;
+            }
+            $value = $property->read($entity);
             if(is_array($expected) ? !in_array($value, $expected, true) : $value !== $expected){
                 return false;
             }

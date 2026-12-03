@@ -24,12 +24,24 @@
 
 declare(strict_types=1);
 
-namespace kim\present\libdb\entity\attribute;
+namespace kim\present\libdb\tests\dsl;
 
-use Attribute;
+use kim\present\libdb\entity\attribute\Counter;
+use kim\present\libdb\entity\attribute\Id;
+use kim\present\libdb\entity\attribute\TableName;
+use kim\present\libdb\entity\attribute\Version;
+use kim\present\libdb\entity\Entity;
 
-/** Names the table of an entity class. Without it the table is named after the class in snake case. */
-#[Attribute(Attribute::TARGET_CLASS)]
-final class Table{
-    public function __construct(public readonly string $name){}
+/** An entity for several servers: an optimistic lock and counters. */
+#[TableName("wallets")]
+final class Wallet extends Entity{
+    #[Id]
+    public string $owner;
+    #[Version]
+    public int $version = 0;
+    #[Counter]
+    public int $coins = 0;
+    #[Counter]
+    public float $gems = 0.0;
+    public string $note = "";
 }

@@ -30,6 +30,7 @@ use Closure;
 use Generator;
 use InvalidArgumentException;
 use kim\present\libdb\CompiledQuery;
+use kim\present\libdb\DatabaseClosedException;
 use kim\present\libdb\DialectType;
 use kim\present\libdb\QueryRunner;
 use kim\present\libdb\SqlException;
@@ -163,7 +164,7 @@ final class EntityContext{
      */
     public function repository(string $entityClass) : EntityRepository{
         if($this->closed){
-            throw new LogicException($this->endedMessage);
+            throw $this->endedException();
         }
         return new EntityRepository($this->storeOf($entityClass), $entityClass);
     }
@@ -200,9 +201,31 @@ final class EntityContext{
     }
 
     /**
+     * Counts the entities that wait to be written, for {@link \kim\present\libdb\Database::getStats()}.
+     *
+     * @return array{int, int, int} entities with unsaved changes, new entities not inserted yet, entities whose last
+     *                              UPDATE was rejected
+     */
+    public function countStates() : array{
+        $counts = [0, 0, 0];
+        foreach($this->stores as $store){
+            [$dirty, $pending, $stuck] = $store->countStates();
+            $counts[0] += $dirty;
+            $counts[1] += $pending;
+            $counts[2] += $stuck;
+        }
+        return $counts;
+    }
+
+    /** Whether a flush is running or something is waiting to be written. */
+    public function hasQueuedWork() : bool{
+        return $this->locked || $this->hasPending();
+    }
+
+    /**
      * Describes what is still waiting to be written, for the error of a database that closes before it could write it.
      *
-     * @return list<string>
+     * @return list<array{Entity, string}> the entities and their descriptions
      */
     public function describePending() : array{
         $list = [];
@@ -221,17 +244,14 @@ final class EntityContext{
     }
 
     /**
-     * Sends the changes and the new entities of every store: INSERTs first, then UPDATEs, in one batch.
-     *
-     * @param bool $explicit whether the caller asked for it: then entities whose last UPDATE was rejected are tried
-     *                       again as well. The flush of the tick and of the finders leaves them alone, so that one bad
-     *                       entity does not make every tick fail
+     * Sends the changes, the new entities and the removals of every store: INSERTs first, then UPDATEs, then DELETEs,
+     * in one batch.
      *
      * @return Generator<mixed, mixed, mixed, void>
      * @throws Throwable the first failure, naming the entities that were not written
      */
-    public function flush(bool $explicit = true) : Generator{
-        yield from $this->run(fn(FlushReport $report) : array => $this->collectAll($report, $explicit));
+    public function flush() : Generator{
+        yield from $this->run(fn(FlushReport $report) : array => $this->collectAll($report));
     }
 
     /**
@@ -249,10 +269,21 @@ final class EntityContext{
         $report = new FlushReport();
         yield from $this->acquire();
         try{
-            yield from $this->sendWrites($this->collectAll($report, false), $report);
+            yield from $this->sendWrites($this->collectAll($report), $report);
         }finally{
             $this->release();
         }
+        $this->deliver($report);
+    }
+
+    /**
+     * Reports what went wrong in a flush that the caller did not ask for (a finder made it, or a DELETE sent the writes
+     * before it): to the error handler of the context when it has one, because the caller is not the one who wrote
+     * the entities; otherwise it is thrown.
+     *
+     * @throws Throwable
+     */
+    public function deliver(FlushReport $report) : void{
         $error = $report->toThrowable();
         if($error === null){
             return;
@@ -261,6 +292,36 @@ final class EntityContext{
             throw $error;
         }
         ($this->onError)($error);
+    }
+
+    /**
+     * The function that receives the failures nobody awaits: the one of this context, or of the database.
+     *
+     * @return (Closure(Throwable) : void)|null
+     */
+    private function errorHandler() : ?Closure{
+        return $this->onError ?? $this->parent?->errorHandler();
+    }
+
+    /**
+     * What to do with a failure that cannot be thrown to anybody: an operation that nobody awaited, or the code of a
+     * coroutine that was resumed by a hand-over. It goes to the error handler, or to the PHP error log.
+     *
+     * @return Closure(Throwable) : void
+     */
+    public function lostHandler() : Closure{
+        return function(Throwable $error) : void{
+            $this->reportLost($error);
+        };
+    }
+
+    private function reportLost(Throwable $error) : void{
+        $handler = $this->errorHandler();
+        if($handler !== null){
+            $handler($error);
+            return;
+        }
+        error_log("libdb: " . $error::class . ": " . $error->getMessage());
     }
 
     /**
@@ -324,17 +385,20 @@ final class EntityContext{
     }
 
     /**
-     * Builds the statements of everything that is waiting in every store.
+     * Builds the statements of everything that is waiting in every store: INSERTs, then UPDATEs, then DELETEs.
      *
      * @return list<PendingWrite>
      */
-    public function collectAll(FlushReport $report, bool $includeStuck) : array{
+    public function collectAll(FlushReport $report) : array{
         $writes = [];
         foreach($this->stores as $store){
             array_push($writes, ...$store->collectInserts($report, null));
         }
         foreach($this->stores as $store){
-            array_push($writes, ...$store->collectUpdates($report, null, $includeStuck));
+            array_push($writes, ...$store->collectUpdates($report, null));
+        }
+        foreach($this->stores as $store){
+            array_push($writes, ...$store->collectRemovals($report, null));
         }
         return $writes;
     }
@@ -363,12 +427,28 @@ final class EntityContext{
         }
         foreach($writes as $index => $write){
             try{
-                ($write->onSuccess)($results[$index]);
+                ($write->onSuccess)($results[$index], $report);
             }catch(Throwable $e){
                 $report->error($e);
             }
         }
         $this->retryTicks = 0;
+        yield from $this->runFollowUps($report);
+    }
+
+    /**
+     * Runs the checks that results asked for, such as looking up the rows of UPDATEs that matched nothing.
+     *
+     * @return Generator<mixed, mixed, mixed, void>
+     */
+    private function runFollowUps(FlushReport $report) : Generator{
+        foreach($report->takeFollowUps() as $followUp){
+            try{
+                yield from $followUp();
+            }catch(Throwable $e){
+                $report->error($e);
+            }
+        }
     }
 
     /**
@@ -388,6 +468,7 @@ final class EntityContext{
         foreach($writes as $write){
             yield from $this->runSeparately($write, $report);
         }
+        yield from $this->runFollowUps($report);
     }
 
     /**
@@ -410,7 +491,7 @@ final class EntityContext{
             return;
         }
         try{
-            ($write->onSuccess)($result);
+            ($write->onSuccess)($result, $report);
         }catch(Throwable $inner){
             $report->error($inner);
         }
@@ -443,9 +524,7 @@ final class EntityContext{
      * @return Generator<mixed, mixed, mixed, void>
      */
     public function acquire() : Generator{
-        if($this->lockGuard !== null){
-            ($this->lockGuard)();
-        }
+        $this->assertMayLock();
         if($this->locked){
             yield from Await::promise(function(Closure $resolve) : void{
                 $this->waiters[] = $resolve;
@@ -455,14 +534,46 @@ final class EntityContext{
         $this->locked = true;
     }
 
-    /** Hands the lock to the next waiter, if any. */
+    /** Hands the lock to the next waiter, if any. What the waiter does with it is its own business. */
     public function release() : void{
         $next = array_shift($this->waiters);
         if($next === null){
             $this->locked = false;
             return;
         }
-        $next(null);
+        $this->resume($next, null);
+    }
+
+    /**
+     * Resumes another coroutine. It runs until its next suspension right here, and what it throws must not reach the
+     * coroutine that is handing over, which would get the failure of a stranger and could skip its own cleanup.
+     *
+     * @param Closure(mixed) : void $resume
+     */
+    private function resume(Closure $resume, mixed $value) : void{
+        try{
+            $resume($value);
+        }catch(Throwable $e){
+            $this->reportLost($e);
+        }
+    }
+
+    /**
+     * Rejects waiting for the lock when the caller is the body of a transaction that holds the only connection.
+     *
+     * @throws LogicException
+     */
+    public function assertMayLock() : void{
+        if($this->lockGuard !== null){
+            ($this->lockGuard)();
+        }
+    }
+
+    /** The error to throw when the context is used after it ended. */
+    public function endedException() : Throwable{
+        return $this->parent === null
+            ? new DatabaseClosedException($this->endedMessage)
+            : new LogicException($this->endedMessage);
     }
 
     /**
@@ -482,7 +593,8 @@ final class EntityContext{
                 $entity::class . " is used by another transaction that has not ended yet"
             );
         }
-        $this->records[spl_object_id($entity)] = new TransactionRecord($entity, $state, $owner, $state->capture(), false);
+        $state->begin();
+        $this->records[spl_object_id($entity)] = new TransactionRecord($entity, $state, $owner, false);
         $owner->release($entity);
         $state->bind($store);
         if($state->hasUnsavedChanges()){
@@ -495,7 +607,7 @@ final class EntityContext{
         if($this->parent === null){
             return;
         }
-        $this->records[spl_object_id($entity)] = new TransactionRecord($entity, $state, $store->ownerStore(), null, true);
+        $this->records[spl_object_id($entity)] = new TransactionRecord($entity, $state, $store->ownerStore(), true);
     }
 
     /** Notes that the transaction removed an entity. */
@@ -508,18 +620,24 @@ final class EntityContext{
     /**
      * Ends a transaction: the entities go back to the database context. When it was rolled back, the values they had
      * before the transaction are put back, entities that the transaction loaded or inserted are detached because the
-     * database no longer agrees with them, and removed ones are alive again.
+     * database no longer agrees with them, and removed ones are alive again. The coroutines that wait for the end are
+     * resumed by {@link resumeWaiters()}, after the connection was given back.
      */
     public function end(bool $committed) : void{
-        foreach($this->records as $record){
-            $record->finish($committed);
-        }
+        $records = $this->records;
         $this->records = [];
         $this->close();
+        foreach($records as $record){
+            $record->finish($committed);
+        }
+    }
+
+    /** Resumes the coroutines that wait for the transaction to end. Each of them is shielded from the others. */
+    public function resumeWaiters() : void{
         $waiters = $this->endWaiters;
         $this->endWaiters = [];
         foreach($waiters as $resume){
-            $resume(null);
+            $this->resume($resume, null);
         }
     }
 }

@@ -130,7 +130,7 @@ final class EntityConcurrencyTest extends TestCase{
         self::assertInstanceOf(LogicException::class, $error());
 
         GeneratorRunner::await($this->db->flush());
-        self::assertTrue($this->users->isStored($pending));
+        self::assertTrue($this->users->isPersisted($pending));
         self::assertSame(1, $this->rows("SELECT COUNT(*) FROM users WHERE name = 'pending'"));
         self::assertSame(7, $this->coinsInDatabase(1));
     }
@@ -153,12 +153,12 @@ final class EntityConcurrencyTest extends TestCase{
             GeneratorRunner::await($context->flush());
             self::fail("The failure must be reported");
         }catch(EntityFlushException $e){
-            self::assertSame([], $e->getDropped());
-            self::assertSame([], $e->getRetained());
-            self::assertCount(2, $e->getQueued());
+            self::assertSame([], $e->describeDropped());
+            self::assertSame([], $e->getRevertedEntities());
+            self::assertCount(2, $e->describeQueued());
         }
         self::assertSame([20], $delays->delays);
-        GeneratorRunner::await($context->flush(false));
+        GeneratorRunner::await($context->flush());
         self::assertSame(3, $this->coinsInDatabase(1));
         self::assertSame(1, $this->rows("SELECT COUNT(*) FROM users WHERE name = 'fresh'"));
     }
@@ -287,8 +287,8 @@ final class EntityConcurrencyTest extends TestCase{
             GeneratorRunner::await($repo->add($user));
             self::fail("The failure must be reported");
         }catch(EntityFlushException $e){
-            self::assertCount(1, $e->getQueued());
-            self::assertSame([], $e->getDropped());
+            self::assertCount(1, $e->describeQueued());
+            self::assertSame([], $e->describeDropped());
             self::assertStringContainsString("retried", $e->getMessage());
         }
         self::assertSame(0, $flaky->singles, "the statement is not split into separate waits for the lock");
@@ -297,7 +297,7 @@ final class EntityConcurrencyTest extends TestCase{
 
         GeneratorRunner::await($context->flush());
         self::assertSame(1, $this->rows("SELECT COUNT(*) FROM users WHERE name = 'steve'"));
-        self::assertTrue($repo->isStored($user));
+        self::assertTrue($repo->isPersisted($user));
     }
 
     // ---- when the next flush runs ----

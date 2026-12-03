@@ -38,7 +38,7 @@ use Throwable;
  */
 final readonly class PendingWrite{
     /**
-     * @param Closure(QueryResult) : void                         $onSuccess
+     * @param Closure(QueryResult, FlushReport) : void             $onSuccess
      * @param Closure(WriteFailure, Throwable, FlushReport) : void $onFailure
      * @param (Closure() : list<PendingWrite>)|null               $split builds statements that do the same work in
      *                                                                   smaller pieces, tried one by one when this one

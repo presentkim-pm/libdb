@@ -27,9 +27,8 @@ declare(strict_types=1);
 namespace kim\present\libdb\entity;
 
 /**
- * What a transaction needs to know about an entity it touched, to give it back when the transaction ends.
- *
- * @phpstan-import-type Captured from EntityState
+ * What a transaction needs to know about an entity it touched, to give it back when the transaction ends. The state
+ * before the transaction is the savepoint inside {@link EntityState}.
  *
  * @internal
  */
@@ -37,39 +36,35 @@ final class TransactionRecord{
     public bool $removed = false;
 
     /**
-     * @param Captured|null $captured the state before the transaction, null for an entity the transaction loaded or
-     *                                inserted itself
+     * @param bool $created whether the transaction loaded or inserted the entity itself
      */
     public function __construct(
         private readonly Entity $entity,
         private readonly EntityState $state,
         private readonly EntityStore $owner,
-        private readonly ?array $captured,
         private readonly bool $created
     ){}
 
     public function finish(bool $committed) : void{
         $state = $this->state;
+        $state->bind($this->owner);
         if($committed){
-            if(!$state->isDetached()){
-                $state->bind($this->owner);
-                if($state->hasUnsavedChanges()){
-                    $this->owner->markDirty($this->entity);
-                }
+            $state->release();
+            if($this->removed){
+                $this->owner->dropGhost($this->entity, $state);
+            }elseif(!$state->isDetached() && $state->hasUnsavedChanges()){
+                $this->owner->markDirty($this->entity);
             }
             return;
         }
-        if($this->created || $this->captured === null){
-            $state->bind($this->owner);
+        if($this->created){
             $this->owner->forget($this->entity, $state, "its transaction was rolled back");
             return;
         }
-        $state->restore($this->captured);
-        $state->bind($this->owner);
+        $state->rollback();
         if($this->removed){
-            $this->owner->restoreIdentity($this->entity, $state);
-        }
-        if($state->hasUnsavedChanges()){
+            $this->owner->undoRemoval($this->entity, $state);
+        }elseif(!$state->isDetached() && $state->hasUnsavedChanges()){
             $this->owner->markDirty($this->entity);
         }
     }

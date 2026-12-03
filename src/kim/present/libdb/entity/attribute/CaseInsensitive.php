@@ -28,8 +28,9 @@ namespace kim\present\libdb\entity\attribute;
 
 use Attribute;
 
-/** Stores the property in a column with another name than the property. */
+/**
+ * Makes a string column compare, order and enforce uniqueness without regard to case (SQLite NOCASE, MySQL
+ * utf8mb4_unicode_ci). Without it, strings are case sensitive on both dialects.
+ */
 #[Attribute(Attribute::TARGET_PROPERTY)]
-final class Column{
-    public function __construct(public readonly string $name){}
-}
+final class CaseInsensitive{}

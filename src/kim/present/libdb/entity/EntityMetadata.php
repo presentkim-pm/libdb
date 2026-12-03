@@ -27,19 +27,23 @@ declare(strict_types=1);
 namespace kim\present\libdb\entity;
 
 use BackedEnum;
+use DateTimeImmutable;
 use kim\present\libdb\entity\attribute\AutoIncrement;
 use kim\present\libdb\entity\attribute\Blob;
-use kim\present\libdb\entity\attribute\Column;
+use kim\present\libdb\entity\attribute\CaseInsensitive;
+use kim\present\libdb\entity\attribute\ColumnName;
+use kim\present\libdb\entity\attribute\Counter;
 use kim\present\libdb\entity\attribute\Id;
 use kim\present\libdb\entity\attribute\Index;
 use kim\present\libdb\entity\attribute\Json;
 use kim\present\libdb\entity\attribute\Long;
-use kim\present\libdb\entity\attribute\Table;
+use kim\present\libdb\entity\attribute\TableName;
 use kim\present\libdb\entity\attribute\Text;
 use kim\present\libdb\entity\attribute\Transient;
 use kim\present\libdb\entity\attribute\Unique;
 use kim\present\libdb\entity\attribute\UniqueIndex;
 use kim\present\libdb\entity\attribute\Varchar;
+use kim\present\libdb\entity\attribute\Version;
 use kim\present\libdb\schema\Column as SchemaColumn;
 use kim\present\libdb\schema\type\BoolType;
 use kim\present\libdb\schema\type\ColumnType;
@@ -81,7 +85,9 @@ final class EntityMetadata{
         public readonly array $properties,
         public readonly EntityProperty $id,
         public readonly array $jsonProperties,
-        private readonly ReflectionClass $reflection
+        private readonly ReflectionClass $reflection,
+        public readonly ?EntityProperty $version,
+        public readonly bool $hasCounters
     ){
         $aliases = [];
         $index = 0;
@@ -116,11 +122,13 @@ final class EntityMetadata{
         if($reflection->isAbstract()){
             throw new LogicException($entityClass . " is abstract and cannot be an entity");
         }
-        $tableAttribute = ($reflection->getAttributes(Table::class)[0] ?? null)?->newInstance();
+        $tableAttribute = ($reflection->getAttributes(TableName::class)[0] ?? null)?->newInstance();
         $table = new EntityTable($tableAttribute->name ?? self::snakeCase($reflection->getShortName()));
 
         $properties = [];
         $id = null;
+        $version = null;
+        $hasCounters = false;
         $singleIndexes = [];
         $singleUnique = [];
         $groupIndexes = [];
@@ -162,9 +170,10 @@ final class EntityMetadata{
                     "bool" => PropertyKind::BOOL,
                     "string" => PropertyKind::STRING,
                     "array" => PropertyKind::ARRAY,
+                    DateTimeImmutable::class => PropertyKind::DATETIME,
                     default => throw new LogicException(
                         $where . " has the type " . $typeName . ", which cannot be stored. Use int, float, bool, "
-                        . "string, array, a backed enum or their nullable forms, or mark it #[Transient]"
+                        . "string, array, DateTimeImmutable, a backed enum or their nullable forms, or mark it #[Transient]"
                     )
                 };
             }
@@ -172,13 +181,31 @@ final class EntityMetadata{
                 throw new LogicException($where . " has #[AutoIncrement] and must be an int");
             }
 
+            $isVersion = $property->getAttributes(Version::class) !== [];
+            $isCounter = $property->getAttributes(Counter::class) !== [];
+            if($isVersion && ($kind !== PropertyKind::INT || $nullable || $isId)){
+                throw new LogicException($where . " has #[Version] and must be a non-nullable int that is not the #[Id]");
+            }
+            if($isVersion && $version !== null){
+                throw new LogicException($entityClass . " has more than one #[Version] property");
+            }
+            if($isCounter && (($kind !== PropertyKind::INT && $kind !== PropertyKind::FLOAT) || $nullable || $isId || $isVersion)){
+                throw new LogicException($where . " has #[Counter] and must be a non-nullable int or float");
+            }
+            if($property->getAttributes(CaseInsensitive::class) !== [] && $kind !== PropertyKind::STRING){
+                throw new LogicException($where . " has #[CaseInsensitive] but is not a string");
+            }
+
             $columnType = self::columnType($property, $where, $kind, $enumClass);
             if($nullable){
                 $columnType = new NullableType($columnType);
             }
-            $renamed = ($property->getAttributes(Column::class)[0] ?? null)?->newInstance();
+            $renamed = ($property->getAttributes(ColumnName::class)[0] ?? null)?->newInstance();
             $columnName = $renamed->name ?? $property->getName();
             $column = $table->addColumn($columnName, $columnType);
+            if($property->getAttributes(CaseInsensitive::class) !== []){
+                $column->caseInsensitive();
+            }
             if($isId){
                 if($id !== null){
                     throw new LogicException($entityClass . " has more than one #[Id] property");
@@ -231,9 +258,15 @@ final class EntityMetadata{
                 $autoIncrement,
                 $enumClass,
                 $property,
-                $property->isReadOnly()
+                $property->isReadOnly(),
+                $isCounter,
+                $isVersion
             );
             $properties[$property->getName()] = $entityProperty;
+            $hasCounters = $hasCounters || $isCounter;
+            if($isVersion){
+                $version = $entityProperty;
+            }
             if($isId){
                 $id = $entityProperty;
             }
@@ -261,7 +294,9 @@ final class EntityMetadata{
             $properties,
             $id,
             array_values(array_filter($properties, static fn(EntityProperty $property) : bool => $property->isJson())),
-            $reflection
+            $reflection,
+            $version,
+            $hasCounters
         );
     }
 
@@ -308,7 +343,8 @@ final class EntityMetadata{
                 default => new StringType($varchar->length ?? 255)
             },
             PropertyKind::ARRAY => new JsonType(),
-            PropertyKind::ENUM => new EnumType($enumClass ?? throw new LogicException($where . " has no enum class"))
+            PropertyKind::ENUM => new EnumType($enumClass ?? throw new LogicException($where . " has no enum class")),
+            PropertyKind::DATETIME => new DateTimeType()
         };
     }
 
