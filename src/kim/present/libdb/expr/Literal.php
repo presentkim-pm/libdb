@@ -36,6 +36,8 @@ use kim\present\libdb\schema\type\ValueCheck;
  *
  * @template-covariant T
  * @extends Expression<T>
+ *
+ * @internal
  */
 final class Literal extends Expression{
     private int|float|string|null $converted = null;

@@ -36,6 +36,8 @@ use kim\present\libdb\SqlException;
 /**
  * Runs every query synchronously in the current thread on a single driver (slot 0).
  * Meant for tests and tools: the callbacks are called before submit() returns.
+ *
+ * @internal
  */
 final class DirectExecutor implements Executor{
     private bool $reserved = false;

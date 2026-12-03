@@ -26,7 +26,11 @@ declare(strict_types=1);
 
 namespace kim\present\libdb\expr;
 
-/** Collects the values bound to the `?` placeholders of a query while it is being compiled. */
+/**
+ * Collects the values bound to the `?` placeholders of a query while it is being compiled.
+ *
+ * @internal
+ */
 final class ParamBag{
     /** @var list<int|float|string|null> */
     private array $params = [];

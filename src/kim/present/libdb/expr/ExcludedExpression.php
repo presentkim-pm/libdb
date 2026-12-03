@@ -35,6 +35,8 @@ use kim\present\libdb\schema\type\ColumnType;
  *
  * @template-covariant T
  * @extends Expression<T>
+ *
+ * @internal
  */
 final class ExcludedExpression extends Expression{
     /** @param Column<covariant T> $column */

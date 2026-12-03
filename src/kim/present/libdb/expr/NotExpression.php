@@ -34,6 +34,8 @@ use kim\present\libdb\schema\type\ColumnType;
  * `(NOT value)`
  *
  * @extends Expression<bool>
+ *
+ * @internal
  */
 final class NotExpression extends Expression{
     /** @param Expression<bool> $value */

@@ -32,6 +32,8 @@ use kim\present\libdb\dialect\Dialect;
  * A type for values without a schema, such as raw SQL expressions. Values read from the database pass through unchanged.
  *
  * @implements ColumnType<mixed>
+ *
+ * @internal
  */
 final class MixedType implements ColumnType{
     public function getSqlType(Dialect $dialect) : string{

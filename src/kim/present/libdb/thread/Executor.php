@@ -35,6 +35,8 @@ use kim\present\libdb\SqlException;
 /**
  * Runs compiled queries on connection slots and hands the results back on the main thread.
  * A slot is one connection (one worker thread). Callbacks always run on the main thread.
+ *
+ * @internal
  */
 interface Executor{
     /**

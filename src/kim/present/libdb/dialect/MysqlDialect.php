@@ -32,7 +32,11 @@ use kim\present\libdb\QueryMode;
 use kim\present\libdb\schema\Column;
 use kim\present\libdb\schema\Table;
 
-/** SQL for MySQL 8 and MariaDB. */
+/**
+ * SQL for MySQL 8 and MariaDB.
+ *
+ * @internal
+ */
 final class MysqlDialect extends AbstractDialect{
     /** SQL types that MySQL does not allow literal defaults for. */
     private const array NO_DEFAULT_TYPES = ["TEXT", "LONGTEXT", "BLOB", "LONGBLOB", "JSON"];

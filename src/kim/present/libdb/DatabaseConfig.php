@@ -29,7 +29,12 @@ namespace kim\present\libdb;
 use InvalidArgumentException;
 
 /**
- * Connection settings of a {@link Database}. Create it with one of the factories, or from a plugin config section.
+ * Connection settings of a {@link Database}. Create it with {@link sqlite()} or {@link mysql()}, or from a plugin
+ * config section with {@link fromArray()} (which {@link Database::create()} does for you). The object is read-only.
+ *
+ * The public properties are: `type`, `file` (SQLite), `host`, `port`, `username`, `password`, `schema`, `socket`,
+ * `ssl`, `initCommands` (MySQL), `workers` (connections, always 1 for SQLite), `queueLimit`, `connectTimeout` and
+ * `readTimeout` (seconds, MySQL) and `debugLog`. The password is hidden from `var_dump()`.
  */
 final readonly class DatabaseConfig{
     private const string MEMORY_FILE = ":memory:";
@@ -67,6 +72,7 @@ final readonly class DatabaseConfig{
     /**
      * Keeps the password out of var_dump() and debug output.
      *
+     * @internal
      * @return array<string, mixed>
      */
     public function __debugInfo() : array{
@@ -113,7 +119,8 @@ final readonly class DatabaseConfig{
     }
 
     /**
-     * Creates the config of a MySQL database.
+     * Creates the config of a MySQL database. `worker-limit` of the config section is the `$workers` argument: each
+     * worker is one connection, so keep the sum over all servers below the `max_connections` of the MySQL server.
      *
      * @param int $workers    number of connections, 1 to {@link MAX_WORKERS}
      * @param int $queueLimit the most queries that may be waiting for a free connection or an answer at the same time;
@@ -192,6 +199,8 @@ final readonly class DatabaseConfig{
      * `true`) and `init-commands` (a list of SQL statements); the top level reads `debug-log`.
      *
      * @param mixed  $data       the config section (a missing `database:` key arrives here as null)
+     * The sqlite section only reads `file`, and keys of the section that does not match `type` are ignored.
+     *
      * @param string $dataFolder folder that a relative sqlite file is resolved against; the file must stay inside it
      *
      * @throws InvalidArgumentException if a key is missing or has a wrong type, naming the key path
@@ -241,6 +250,8 @@ final readonly class DatabaseConfig{
 
     /**
      * Returns a string that {@link fromSerialized()} turns back into an equal config, for passing into threads.
+     *
+     * @internal
      */
     public function toSerialized() : string{
         return serialize([
@@ -271,6 +282,8 @@ final readonly class DatabaseConfig{
 
     /**
      * Restores a config from the result of {@link toSerialized()}.
+     *
+     * @internal
      *
      * @throws InvalidArgumentException if the string was not produced by toSerialized()
      */

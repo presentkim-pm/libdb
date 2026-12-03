@@ -26,7 +26,11 @@ declare(strict_types=1);
 
 namespace kim\present\libdb\entity;
 
-/** The PHP type of an entity property, which decides its column type. */
+/**
+ * The PHP type of an entity property, which decides its column type.
+ *
+ * @internal
+ */
 enum PropertyKind{
     case INT;
     case FLOAT;

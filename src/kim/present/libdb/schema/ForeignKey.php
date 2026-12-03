@@ -26,7 +26,11 @@ declare(strict_types=1);
 
 namespace kim\present\libdb\schema;
 
-/** A foreign key from one column to a column of another table. */
+/**
+ * A foreign key from one column to a column of another table.
+ *
+ * @internal
+ */
 final readonly class ForeignKey{
     /**
      * @param Column<covariant mixed> $column   the referencing column

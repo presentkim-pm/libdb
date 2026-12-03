@@ -156,7 +156,8 @@ abstract class Expression{
     }
 
     /**
-     * Returns `this IN (values...)`. An empty list is always false.
+     * Returns `this IN (values...)`. An empty list is always false. Every value is a bound parameter, and the
+     * database limits the parameters of one statement (32766 on SQLite, 65535 on MySQL): split a longer list yourself.
      *
      * @template V of T
      * @param list<V> $values

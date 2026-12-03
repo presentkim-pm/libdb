@@ -36,7 +36,11 @@ use mysqli_result;
 use mysqli_sql_exception;
 use mysqli_stmt;
 
-/** Driver for MySQL and MariaDB servers, built on mysqli prepared statements. */
+/**
+ * Driver for MySQL and MariaDB servers, built on mysqli prepared statements.
+ *
+ * @internal
+ */
 final class MysqlDriver implements Driver{
     /** Error numbers of a connection that the server dropped: "server has gone away" and "lost connection". */
     private const array CONNECTION_LOST = [2006, 2013, 4031];

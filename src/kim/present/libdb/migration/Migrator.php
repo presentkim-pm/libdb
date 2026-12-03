@@ -33,7 +33,11 @@ use kim\present\libdb\Database;
 use kim\present\libdb\DialectType;
 use kim\present\libdb\Transaction;
 
-/** Applies versioned steps once and records them in a bookkeeping table. See {@link Database::migrate()}. */
+/**
+ * Applies versioned steps once and records them in a bookkeeping table. See {@link Database::migrate()}.
+ *
+ * @internal
+ */
 final class Migrator{
     private const string TABLE = "libdb_migrations";
 

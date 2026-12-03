@@ -30,6 +30,7 @@ namespace kim\present\libdb;
  * Thrown when work is sent to a database that is closed, and into the waiters that were still queued when it closed.
  */
 final class DatabaseClosedException extends DatabaseException{
+    /** @param string $message what to say; the default is the usual message */
     public function __construct(string $message = "The database is closed", ?\Throwable $previous = null){
         parent::__construct($message, $previous);
     }

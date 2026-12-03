@@ -44,7 +44,8 @@ final class SchemaInspector{
      * Returns the names of the columns that the table has in the database, in table order. Empty if it does not exist.
      *
      * @return Generator<mixed, mixed, mixed, list<string>>
-     * @throws SqlException
+     * @throws SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      */
     public static function columns(QueryRunner $runner, Table $table) : Generator{
         $result = yield from $runner->run($runner->getDialect()->compileTableColumnsQuery($table->getName()));
@@ -63,7 +64,8 @@ final class SchemaInspector{
      * exactly the defined ones.
      *
      * @return Generator<mixed, mixed, mixed, void>
-     * @throws SqlException
+     * @throws SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      * @throws SchemaMismatchException if the table exists with other columns
      */
     public static function create(QueryRunner $runner, Table $table) : Generator{
@@ -78,7 +80,8 @@ final class SchemaInspector{
      * passes.
      *
      * @return Generator<mixed, mixed, mixed, void>
-     * @throws SqlException
+     * @throws SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      * @throws SchemaMismatchException
      */
     public static function check(QueryRunner $runner, Table $table) : Generator{
@@ -105,7 +108,8 @@ final class SchemaInspector{
      * nullable ones, or ones with a default value.
      *
      * @return Generator<mixed, mixed, mixed, list<string>> the names of the added columns
-     * @throws SqlException
+     * @throws SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      * @throws SchemaMismatchException if a missing column cannot be added, or the table does not exist; nothing is
      *                                 changed in that case
      */

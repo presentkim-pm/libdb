@@ -95,7 +95,8 @@ trait QueryBuilderTrait{
      * columns.
      *
      * @return Generator<mixed, mixed, mixed, void>
-     * @throws SqlException
+     * @throws SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      * @throws SchemaMismatchException if an existing table has other columns than defined
      */
     public function createMissing(Table ...$tables) : Generator{

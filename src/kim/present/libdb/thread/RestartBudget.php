@@ -29,6 +29,8 @@ namespace kim\present\libdb\thread;
 /**
  * How often the worker of a slot may be replaced. A worker that keeps dying is given up after a few restarts, but one
  * that ran without trouble for a while gets a fresh budget, so a crash every few days never takes a slot out of service.
+ *
+ * @internal
  */
 final class RestartBudget{
     /** @var array<int, int> slot => restarts since the last healthy period */

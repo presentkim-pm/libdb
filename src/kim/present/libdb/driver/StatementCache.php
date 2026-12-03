@@ -33,6 +33,8 @@ use Closure;
  * Statements that fall out of the cache are passed to the disposer, which should close them.
  *
  * @template T of object
+ *
+ * @internal
  */
 final class StatementCache{
     /** Statements of these kinds change the schema or the transaction state, so they are never cached. */

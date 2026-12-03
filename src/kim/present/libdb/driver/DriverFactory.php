@@ -30,7 +30,11 @@ use kim\present\libdb\DatabaseConfig;
 use kim\present\libdb\DialectType;
 use kim\present\libdb\SqlException;
 
-/** Opens the driver that matches a config. */
+/**
+ * Opens the driver that matches a config.
+ *
+ * @internal
+ */
 final class DriverFactory{
     private function __construct(){}
 

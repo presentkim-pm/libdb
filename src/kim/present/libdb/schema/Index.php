@@ -26,7 +26,11 @@ declare(strict_types=1);
 
 namespace kim\present\libdb\schema;
 
-/** An index over one or more columns of a table. */
+/**
+ * An index over one or more columns of a table.
+ *
+ * @internal
+ */
 final readonly class Index{
     /**
      * @param string       $name    index name, unique per database

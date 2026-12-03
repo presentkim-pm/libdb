@@ -30,6 +30,8 @@ namespace kim\present\libdb\thread;
  * The rule of the queue limit. It protects the server from a flood of independent queries, so it only applies to work
  * that is not bound to a slot. Work of a transaction (including its COMMIT and ROLLBACK) goes to the connection that
  * the transaction reserved: refusing it would leave the transaction open on a pooled connection.
+ *
+ * @internal
  */
 final class QueuePolicy{
     private function __construct(){}

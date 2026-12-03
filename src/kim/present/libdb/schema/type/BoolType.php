@@ -29,7 +29,11 @@ namespace kim\present\libdb\schema\type;
 use kim\present\libdb\dialect\Dialect;
 use kim\present\libdb\DialectType;
 
-/** @implements ColumnType<bool> */
+/**
+ * @implements ColumnType<bool>
+ *
+ * @internal
+ */
 final class BoolType implements ColumnType{
     public function getSqlType(Dialect $dialect) : string{
         return match($dialect->getType()){

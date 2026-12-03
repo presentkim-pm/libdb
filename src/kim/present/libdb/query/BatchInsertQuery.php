@@ -50,6 +50,8 @@ final class BatchInsertQuery{
     private bool $orIgnore = false;
 
     /**
+     * @internal use `$db->batchInsert()`
+     *
      * @param iterable<TItem>                  $items  the rows to insert
      * @param Closure(InsertRow, TItem): void  $mapper sets the columns of a row from an item
      */
@@ -131,7 +133,8 @@ final class BatchInsertQuery{
      * Runs the statements and returns the total number of affected rows.
      *
      * @return Generator<mixed, mixed, mixed, int>
-     * @throws SqlException
+     * @throws SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      * @throws \InvalidArgumentException if the rows do not all set the same columns
      */
     public function execute() : Generator{

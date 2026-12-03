@@ -34,6 +34,8 @@ use kim\present\libdb\schema\type\ColumnType;
  * `(value IS NULL)` or `(value IS NOT NULL)`
  *
  * @extends Expression<bool>
+ *
+ * @internal
  */
 final class NullCheckExpression extends Expression{
     /** @param Expression<mixed> $value */

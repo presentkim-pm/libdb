@@ -42,6 +42,7 @@ final class InsertQuery{
     private array $values = [];
     private bool $orIgnore = false;
 
+    /** @internal use `$db->insert()` */
     public function __construct(
         private readonly QueryRunner $runner,
         private readonly Table $table
@@ -95,7 +96,8 @@ final class InsertQuery{
      * Runs the query and returns the number of inserted rows (0 if `orIgnore()` skipped the row).
      *
      * @return Generator<mixed, mixed, mixed, int>
-     * @throws SqlException
+     * @throws SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      */
     public function execute() : Generator{
         $result = yield from $this->runner->run($this->compile());
@@ -107,7 +109,8 @@ final class InsertQuery{
      * skipped by `orIgnore()`.
      *
      * @return Generator<mixed, mixed, mixed, int>
-     * @throws SqlException
+     * @throws SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      */
     public function insertId() : Generator{
         $result = yield from $this->runner->run($this->compile());

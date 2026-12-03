@@ -34,6 +34,8 @@ use kim\present\libdb\SqlException;
  * the new connection as if nothing had happened, because they would be committed one by one outside of any
  * transaction. So the transaction is poisoned: every statement fails until it is ended with ROLLBACK (or a new BEGIN).
  * A deadlock (MySQL 1213) is the same: InnoDB rolls back the whole transaction, not just the failing statement.
+ *
+ * @internal
  */
 final class TransactionTracker{
     /** MySQL error number of a deadlock, which rolls back the whole transaction. */

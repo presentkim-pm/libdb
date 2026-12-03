@@ -34,6 +34,8 @@ use kim\present\libdb\schema\type\ColumnType;
  * `(a AND b AND ...)` or `(a OR b OR ...)`
  *
  * @extends Expression<bool>
+ *
+ * @internal
  */
 final class LogicalExpression extends Expression{
     /** @param list<Expression<bool>> $operands at least two operands */

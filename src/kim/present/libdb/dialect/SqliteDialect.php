@@ -32,7 +32,11 @@ use kim\present\libdb\QueryMode;
 use kim\present\libdb\schema\Column;
 use kim\present\libdb\schema\Table;
 
-/** SQL for SQLite 3.24 and newer. */
+/**
+ * SQL for SQLite 3.24 and newer.
+ *
+ * @internal
+ */
 final class SqliteDialect extends AbstractDialect{
     public function getType() : DialectType{
         return DialectType::SQLITE;

@@ -26,7 +26,11 @@ declare(strict_types=1);
 
 namespace kim\present\libdb\driver;
 
-/** Brings the values returned by database extensions to the types a QueryResult may hold. */
+/**
+ * Brings the values returned by database extensions to the types a QueryResult may hold.
+ *
+ * @internal
+ */
 final class ValueNormalizer{
     private function __construct(){}
 

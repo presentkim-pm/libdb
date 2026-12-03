@@ -30,7 +30,11 @@ use kim\present\libdb\CompiledQuery;
 use kim\present\libdb\QueryResult;
 use kim\present\libdb\SqlException;
 
-/** One open database connection. Runs inside a worker thread, or in the current thread in direct mode. */
+/**
+ * One open database connection. Runs inside a worker thread, or in the current thread in direct mode.
+ *
+ * @internal
+ */
 interface Driver{
     /**
      * Runs the query and reads its result according to the query mode.

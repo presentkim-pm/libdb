@@ -28,6 +28,7 @@ namespace kim\present\libdb\entity;
 
 use Generator;
 use InvalidArgumentException;
+use kim\present\libdb\DatabaseClosedException;
 use kim\present\libdb\expr\Expression;
 use kim\present\libdb\expr\OrderBy;
 use kim\present\libdb\query\SelectQuery;
@@ -105,7 +106,8 @@ final class EntityQuery{
      * Runs the query and returns the matching entities.
      *
      * @return Generator<mixed, mixed, mixed, list<E>>
-     * @throws SqlException
+     * @throws SqlException if the query fails
+     * @throws DatabaseClosedException if the database is closed
      */
     public function fetchAll() : Generator{
         return $this->narrowAll(yield from $this->store->fetchEntities($this->build($this->limit)));
@@ -115,7 +117,8 @@ final class EntityQuery{
      * Runs the query and returns the first matching entity, or null.
      *
      * @return Generator<mixed, mixed, mixed, E|null>
-     * @throws SqlException
+     * @throws SqlException if the query fails
+     * @throws DatabaseClosedException if the database is closed
      */
     public function fetchOne() : Generator{
         $found = yield from $this->store->fetchEntities($this->build(1));
@@ -126,7 +129,8 @@ final class EntityQuery{
      * Counts the matching rows. The limit and the offset are not applied.
      *
      * @return Generator<mixed, mixed, mixed, int>
-     * @throws SqlException
+     * @throws SqlException if the query fails
+     * @throws DatabaseClosedException if the database is closed
      */
     public function count() : Generator{
         return yield from $this->store->countQuery($this->store->query()->where($this->condition));

@@ -31,7 +31,11 @@ use kim\present\libdb\expr\Expression;
 use kim\present\libdb\expr\Op;
 use kim\present\libdb\expr\ParamBag;
 
-/** The WHERE clause shared by queries that filter rows. */
+/**
+ * The WHERE clause shared by queries that filter rows.
+ *
+ * @internal
+ */
 trait WhereTrait{
     /** @var Expression<bool>|null */
     private ?Expression $where = null;

@@ -32,6 +32,8 @@ use kim\present\libdb\dialect\Dialect;
  * Converts between PHP values and the values stored in a column.
  *
  * @template-covariant T
+ *
+ * @internal
  */
 interface ColumnType{
     /** Returns the SQL type to use in CREATE TABLE for the dialect. */

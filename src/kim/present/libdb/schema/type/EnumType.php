@@ -34,6 +34,8 @@ use kim\present\libdb\DialectType;
  *
  * @template E of \BackedEnum
  * @implements ColumnType<E>
+ *
+ * @internal
  */
 final class EnumType implements ColumnType{
     private readonly bool $intBacked;

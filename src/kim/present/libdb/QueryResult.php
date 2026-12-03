@@ -26,7 +26,11 @@ declare(strict_types=1);
 
 namespace kim\present\libdb;
 
-/** The raw result of one {@link CompiledQuery}, as returned by a driver. */
+/**
+ * The raw result of one {@link CompiledQuery}, as returned by a driver.
+ *
+ * @internal
+ */
 final readonly class QueryResult{
     /**
      * @param list<array<string, int|float|string|null>> $rows selected rows, empty unless the mode is SELECT

@@ -29,7 +29,11 @@ namespace kim\present\libdb\dialect;
 use kim\present\libdb\schema\Column;
 use kim\present\libdb\schema\Table;
 
-/** The parts of CREATE TABLE compilation that SQLite and MySQL share. */
+/**
+ * The parts of CREATE TABLE compilation that SQLite and MySQL share.
+ *
+ * @internal
+ */
 abstract class AbstractDialect implements Dialect{
     /**
      * Returns the SQL literal for a default value.

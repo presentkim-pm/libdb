@@ -29,7 +29,11 @@ namespace kim\present\libdb\psf;
 use InvalidArgumentException;
 use kim\present\libdb\DialectType;
 
-/** The named queries that were loaded for the dialect of a database. */
+/**
+ * The named queries that were loaded for the dialect of a database.
+ *
+ * @internal
+ */
 final class NamedQueries{
     /** @var array<string, NamedQuery> */
     private array $queries = [];

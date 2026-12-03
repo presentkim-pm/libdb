@@ -44,6 +44,8 @@ use Throwable;
  *
  * A worker that dies is noticed by {@link poll()} (and by every collect): the queries it was running fail at once, its
  * slot gets a new worker, and a slot whose workers keep dying is taken out of service.
+ *
+ * @internal
  */
 final class ThreadedExecutor implements Executor{
     /** How long waitAll() sleeps on the output array before it checks the workers again, in microseconds. */

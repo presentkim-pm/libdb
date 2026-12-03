@@ -35,6 +35,8 @@ use kim\present\libdb\SqlException;
 /**
  * Turns jobs and their results into the strings that travel through thread-safe arrays,
  * because only scalars and thread-safe objects can be stored there.
+ *
+ * @internal
  */
 final class JobCodec{
     private function __construct(){}

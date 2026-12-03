@@ -29,6 +29,8 @@ namespace kim\present\libdb;
 /**
  * A query ready to be sent to a worker: SQL with `?` placeholders and the values bound to them in order.
  * It only holds scalars so that it can cross thread boundaries with serialize().
+ *
+ * @internal
  */
 final readonly class CompiledQuery{
     /**

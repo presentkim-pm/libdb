@@ -48,12 +48,16 @@ final class Transaction implements QueryRunner{
      */
     public function __construct(private readonly TransactionSession $session){}
 
+    /** @internal */
     public function getDialect() : Dialect{
         return $this->session->getDialect();
     }
 
     /**
-     * Runs the query on the connection of this transaction.
+     * Runs a compiled query on the connection of this transaction. Plugins use the builders (`raw()`, `select()`, ...)
+     * instead.
+     *
+     * @internal
      *
      * @return Generator<mixed, mixed, mixed, QueryResult>
      * @throws SqlException when the database rejects the query
@@ -68,6 +72,7 @@ final class Transaction implements QueryRunner{
      * part of this transaction: if one of them fails, the error is thrown and the body decides whether the
      * transaction rolls back (an uncaught error does).
      *
+     * @internal
      * @param list<CompiledQuery> $queries
      *
      * @return Generator<mixed, mixed, mixed, list<QueryResult>> the result of each query, in the same order
@@ -79,7 +84,8 @@ final class Transaction implements QueryRunner{
     }
 
     /**
-     * Creates a raw SQL query that runs inside this transaction.
+     * Creates a raw SQL query that runs inside this transaction. Like every query of a transaction it can throw a
+     * {@link SqlException} when it is run, and a LogicException once the transaction has finished.
      *
      * @param string|array<string, string>                  $sql    one SQL, or a map keyed by dialect name
      * @param array<int|string, int|float|string|bool|null|list<int|float|string|bool|null>> $params list for `?`, map for

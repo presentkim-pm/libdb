@@ -160,7 +160,8 @@ final class EntityContext{
      *
      * @return EntityRepository<E>
      * @throws InvalidArgumentException if the class is not an entity
-     * @throws LogicException if the class cannot be mapped, or the context has ended
+     * @throws LogicException if the class cannot be mapped, or the transaction has finished
+     * @throws DatabaseClosedException if the database is closed
      */
     public function repository(string $entityClass) : EntityRepository{
         if($this->closed){

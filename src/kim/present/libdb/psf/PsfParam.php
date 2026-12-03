@@ -28,7 +28,11 @@ namespace kim\present\libdb\psf;
 
 use InvalidArgumentException;
 
-/** A variable of a named query: `-- #    :name type [default]`. */
+/**
+ * A variable of a named query: `-- #    :name type [default]`.
+ *
+ * @internal
+ */
 final readonly class PsfParam{
     /**
      * @param string $type     `string`, `int`, `float` or `bool`

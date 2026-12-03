@@ -78,7 +78,8 @@ final class Op{
 
     /**
      * Writes a fragment of SQL by hand. Every `?` in it (outside quotes and comments) is a placeholder for the value at the same position of $params.
-     * The result is not typed: its value is returned as the database returned it.
+     * The result is not typed: its value is returned as the database returned it. Never put user text into $sql, pass
+     * it in $params.
      *
      * @param list<int|float|string|bool|null> $params
      * @return Expression<mixed>

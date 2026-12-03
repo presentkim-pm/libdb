@@ -29,6 +29,7 @@ namespace kim\present\libdb\entity;
 use Closure;
 use Generator;
 use InvalidArgumentException;
+use kim\present\libdb\DatabaseClosedException;
 use kim\present\libdb\expr\Expression;
 use kim\present\libdb\schema\Column;
 use kim\present\libdb\schema\SchemaInspector;
@@ -77,8 +78,10 @@ final class EntityRepository{
      * {@link addMissingColumns()} fixes it.
      *
      * @return Generator<mixed, mixed, mixed, void>
-     * @throws SqlException
-     * @throws SchemaMismatchException if the table exists with other columns than the entity
+     * @throws SqlException if the CREATE or the check of the columns fails
+     * @throws SchemaMismatchException if the table exists with other columns than the entity (only the column names are
+     *                                 compared, not types, nullability or indexes)
+     * @throws DatabaseClosedException if the database is closed
      */
     public function createTable() : Generator{
         yield from SchemaInspector::create($this->store->getRunner(), $this->store->getMetadata()->table);
@@ -89,8 +92,9 @@ final class EntityRepository{
      * columns, and columns with a default value (a property with a default) can be added to a table that holds rows.
      *
      * @return Generator<mixed, mixed, mixed, list<string>> the names of the added columns
-     * @throws SqlException
+     * @throws SqlException if an ALTER TABLE fails
      * @throws SchemaMismatchException if a column cannot be added, or the table does not exist
+     * @throws DatabaseClosedException if the database is closed
      */
     public function addMissingColumns() : Generator{
         return yield from SchemaInspector::addMissingColumns($this->store->getRunner(), $this->store->getMetadata()->table);
@@ -103,9 +107,10 @@ final class EntityRepository{
      * @param bool $fresh read the row even if the entity is loaded, and update the properties of the loaded object that
      *                    have no unsent change (for data that other servers change)
      *
-     * @return Generator<mixed, mixed, mixed, E|null>
-     * @throws SqlException
+     * @return Generator<mixed, mixed, mixed, E|null> null if there is no such row
+     * @throws SqlException if the query fails
      * @throws InvalidArgumentException if the id is not of the type of the `#[Id]` property
+     * @throws DatabaseClosedException if the database is closed
      */
     public function findById(int|string $id, bool $fresh = false) : Generator{
         $entity = yield from $this->store->findById($id, $fresh);
@@ -120,8 +125,10 @@ final class EntityRepository{
      * @param array<string, 'ASC'|'DESC'>    $orderBy  property name => direction
      *
      * @return Generator<mixed, mixed, mixed, list<E>>
-     * @throws SqlException
-     * @throws InvalidArgumentException if a property is unknown, an array property, or a value does not fit
+     * @throws SqlException if the query fails
+     * @throws InvalidArgumentException if a property is unknown, an array property (arrays cannot be searched), or a
+     *                                  value does not fit
+     * @throws DatabaseClosedException if the database is closed
      */
     public function findBy(array $criteria = [], array $orderBy = [], ?int $limit = null, int $offset = 0) : Generator{
         return $this->narrowAll(yield from $this->store->find($criteria, $orderBy, $limit, $offset));
@@ -133,9 +140,10 @@ final class EntityRepository{
      * @param array<string, mixed>        $criteria
      * @param array<string, 'ASC'|'DESC'> $orderBy
      *
-     * @return Generator<mixed, mixed, mixed, E|null>
-     * @throws SqlException
-     * @throws InvalidArgumentException
+     * @return Generator<mixed, mixed, mixed, E|null> null if nothing matches
+     * @throws SqlException if the query fails
+     * @throws InvalidArgumentException as {@link findBy()}
+     * @throws DatabaseClosedException if the database is closed
      */
     public function findOneBy(array $criteria, array $orderBy = []) : Generator{
         $found = yield from $this->store->find($criteria, $orderBy, 1, 0);
@@ -143,10 +151,12 @@ final class EntityRepository{
     }
 
     /**
-     * Finds every entity of the table.
+     * Finds every entity of the table. The whole table is loaded into memory: for a big table use {@link findBy()}
+     * with a limit, or {@link where()}.
      *
      * @return Generator<mixed, mixed, mixed, list<E>>
-     * @throws SqlException
+     * @throws SqlException if the query fails
+     * @throws DatabaseClosedException if the database is closed
      */
     public function findAll() : Generator{
         return $this->narrowAll(yield from $this->store->find([], [], null, 0));
@@ -158,21 +168,26 @@ final class EntityRepository{
      * @param array<string, mixed> $criteria
      *
      * @return Generator<mixed, mixed, mixed, int>
-     * @throws SqlException
-     * @throws InvalidArgumentException
+     * @throws SqlException if the query fails
+     * @throws InvalidArgumentException as {@link findBy()}
+     * @throws DatabaseClosedException if the database is closed
      */
     public function count(array $criteria = []) : Generator{
         return yield from $this->store->count($criteria);
     }
 
     /**
-     * Queues a new entity. The INSERT goes out with the next flush, in a multi-row INSERT together with the other new
-     * entities of the same shape. The entity is a plain object until then, and an auto increment id is filled in by
-     * the flush.
+     * Queues a new entity. It is queued when this is called, and the INSERT goes out with the next flush (the end of
+     * the server tick, or {@link flush()}), in a multi-row INSERT together with the other new entities of the same
+     * shape. The entity is a plain object until then, and an auto increment id is filled in by the flush. A failure of
+     * the INSERT is reported by the flush ({@link EntityFlushException}) and by {@link \kim\present\libdb\Database::onError()};
+     * use {@link add()} to wait for the result.
      *
      * @param E $entity
      *
-     * @throws LogicException if the entity is already stored, or a property without a default is not set
+     * @throws LogicException if the entity is already stored or queued, a property without a default is not set, or
+     *                        the transaction of this repository has finished
+     * @throws DatabaseClosedException if the database is closed
      */
     public function persist(Entity $entity) : void{
         $this->store->persist($entity);
@@ -184,13 +199,15 @@ final class EntityRepository{
      *
      * @param E $entity
      *
-     * @return Generator<mixed, mixed, mixed, void>
+     * @return Generator<mixed, mixed, mixed, void> throws an {@link EntityFlushException} if the INSERT fails, for
+     *                                               example on a unique violation (see
+     *                                               {@link EntityFlushException::isUniqueViolation()}), naming the
+     *                                               entity. The entity stays a plain object and is not retried; after
+     *                                               a temporary error (a lock timeout, a lost connection) it stays
+     *                                               queued and is retried, and the message says so
      * @throws LogicException see {@link persist()}; thrown when this is called, not when the result is awaited
-     *
-     * The generator throws an {@link EntityFlushException} if the INSERT fails, for example on a unique violation (see
-     * {@link EntityFlushException::isUniqueViolation()}), naming the entity. The entity stays a plain object and is not
-     * retried; after a temporary error (a lock timeout, a lost connection) it stays queued and is retried, and the
-     * message says so.
+     * @throws DatabaseClosedException if the database is closed (thrown when this is called)
+     * @throws EntityFlushException when the generator is awaited and the INSERT fails, see above
      */
     public function add(Entity $entity) : Generator{
         return $this->store->add($entity);
@@ -203,9 +220,11 @@ final class EntityRepository{
      * @param E $entity
      *
      * @return Generator<mixed, mixed, mixed, void>
-     * @throws LogicException if the entity is not stored by this repository (thrown when this is called)
-     *
-     * The generator throws an {@link EntityFlushException} if the DELETE fails for good: the entity is attached again.
+     * @throws LogicException if the entity is not stored by this repository, or is detached (thrown when this is
+     *                        called)
+     * @throws DatabaseClosedException if the database is closed (thrown when this is called)
+     * @throws EntityFlushException when the generator is awaited and the DELETE fails for good: the entity is attached
+     *                              again
      */
     public function remove(Entity $entity) : Generator{
         return $this->store->remove($entity);
@@ -221,11 +240,12 @@ final class EntityRepository{
      * @return Generator<mixed, mixed, mixed, void>
      * @throws LogicException if the entity is not stored by this repository, or an entity of a running transaction is
      *                        saved from the body of a transaction (outside of one, save() waits for the transaction)
-     *
-     * The generator throws an {@link EntityFlushException} when the write fails: the entity stays changed (or queued,
-     * after a temporary error that is retried by itself); an UPDATE that the database rejected is reverted, the entity
-     * shows the last saved values again and a later flush does not send it again. With a `#[Version]` property it
-     * throws a {@link StaleEntityException} when the row was changed by someone else.
+     * @throws DatabaseClosedException if the database is closed (thrown when this is called)
+     * @throws EntityFlushException when the generator is awaited and the write fails: the entity stays changed (or
+     *                              queued, after a temporary error that is retried by itself); an UPDATE that the
+     *                              database rejected is reverted, the entity shows the last saved values again and a
+     *                              later flush does not send it again
+     * @throws StaleEntityException with a `#[Version]` property, when the row was changed by someone else
      */
     public function save(Entity $entity) : Generator{
         return $this->store->save($entity);
@@ -238,8 +258,9 @@ final class EntityRepository{
      * @param E $entity
      *
      * @return Generator<mixed, mixed, mixed, void>
-     * @throws SqlException
+     * @throws SqlException if the query fails
      * @throws LogicException if the entity is not stored by this repository
+     * @throws DatabaseClosedException if the database is closed
      */
     public function refresh(Entity $entity) : Generator{
         yield from $this->store->refresh($entity);
@@ -252,6 +273,7 @@ final class EntityRepository{
      * @param E $entity
      *
      * @throws LogicException if the entity is not stored by this repository
+     * @throws DatabaseClosedException if the database is closed
      */
     public function discardChanges(Entity $entity) : void{
         $this->store->discardChanges($entity);
@@ -264,12 +286,17 @@ final class EntityRepository{
      * @param E $entity
      *
      * @throws LogicException if the entity is not stored by this repository
+     * @throws DatabaseClosedException if the database is closed
      */
     public function invalidate(Entity $entity) : void{
         $this->store->invalidate($entity);
     }
 
-    /** Like {@link invalidate()} for every loaded entity of this class. */
+    /**
+     * Like {@link invalidate()} for every loaded entity of this class.
+     *
+     * @throws DatabaseClosedException if the database is closed
+     */
     public function invalidateAll() : void{
         $this->store->invalidateAll();
     }
@@ -282,6 +309,7 @@ final class EntityRepository{
      * @throws EntityFlushException if an entity could not be written. It names them: entities whose INSERT was rejected
      *                              are dropped, entities that failed because of a temporary error are queued again,
      *                              entities whose UPDATE was rejected are reverted
+     * @throws DatabaseClosedException if the database is closed
      */
     public function flush() : Generator{
         yield from $this->store->flush();
@@ -309,7 +337,9 @@ final class EntityRepository{
 
     /**
      * Finds the first entity that matches the criteria, or creates a new one that is queued for INSERT with the
-     * criteria values set. The usual way to load the data of a player on join.
+     * criteria values set. The usual way to load the data of a player on join. It is not atomic across servers: two
+     * servers can both find nothing and both insert. Put a unique index on the criteria and handle the
+     * {@link EntityFlushException} (see {@link EntityFlushException::isUniqueViolation()}), then read the row again.
      *
      * The new entity is created without running its constructor; properties keep their declared defaults. Set the
      * other properties in `$init`, which runs before the entity is queued.
@@ -318,9 +348,10 @@ final class EntityRepository{
      * @param (Closure(E) : mixed)|null $init     sets the properties of a new entity
      *
      * @return Generator<mixed, mixed, mixed, E>
-     * @throws SqlException
+     * @throws SqlException if the lookup fails
      * @throws InvalidArgumentException if a property is unknown, or a value does not fit or is a list
      * @throws LogicException if a property of the new entity without a default is still not set
+     * @throws DatabaseClosedException if the database is closed
      */
     public function findOrCreate(array $criteria, ?Closure $init = null) : Generator{
         $found = yield from $this->findOneBy($criteria);
@@ -342,9 +373,11 @@ final class EntityRepository{
      *
      * @param array<string, mixed> $criteria property name => value, see {@link findBy()}; at least one
      *
-     * @return Generator<mixed, mixed, mixed, int> the number of deleted rows; it throws a {@link SqlException} when the
-     *                                              database rejects the DELETE, and the entities are attached again
+     * @return Generator<mixed, mixed, mixed, int> the number of deleted rows
      * @throws InvalidArgumentException if there is no criterion, a property is unknown or a value does not fit
+     * @throws DatabaseClosedException if the database is closed (thrown when this is called)
+     * @throws SqlException when the generator is awaited and the database rejects the DELETE; the entities are
+     *                      attached again
      */
     public function deleteBy(array $criteria) : Generator{
         return $this->store->deleteBy($criteria);
@@ -363,6 +396,7 @@ final class EntityRepository{
      * @return bool whether the entity was evicted
      * @throws LogicException if the entity has unsaved changes or a write in flight (call {@link save()} first, or
      *                        force it), is not stored, or this is a transaction repository
+     * @throws DatabaseClosedException if the database is closed
      */
     public function evict(Entity $entity, bool $force = false) : bool{
         return $this->store->evict($entity, $force);
@@ -385,7 +419,7 @@ final class EntityRepository{
      * `$repo->where($repo->column("coins")->gt(100))->orderBy(...)->limit(10)->fetchAll()`. Like the finders, it waits
      * for the entity writes that are on their way and sends the ones that are waiting before it runs.
      *
-     * @param Expression<bool> $condition
+     * @param Expression<bool> $condition built with {@link column()}, for example `$repo->column("coins")->gt(100)`
      *
      * @return EntityQuery<E>
      */

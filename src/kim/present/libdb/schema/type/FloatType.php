@@ -29,7 +29,11 @@ namespace kim\present\libdb\schema\type;
 use kim\present\libdb\dialect\Dialect;
 use kim\present\libdb\DialectType;
 
-/** @implements ColumnType<float> */
+/**
+ * @implements ColumnType<float>
+ *
+ * @internal
+ */
 final class FloatType implements ColumnType{
     /** @param bool $double whether the column has double precision (DOUBLE on MySQL, FLOAT otherwise) */
     public function __construct(private readonly bool $double = false){}

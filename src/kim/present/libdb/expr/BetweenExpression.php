@@ -34,6 +34,8 @@ use kim\present\libdb\schema\type\ColumnType;
  * `(value BETWEEN low AND high)`
  *
  * @extends Expression<bool>
+ *
+ * @internal
  */
 final class BetweenExpression extends Expression{
     /**

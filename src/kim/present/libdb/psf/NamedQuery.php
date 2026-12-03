@@ -28,7 +28,11 @@ namespace kim\present\libdb\psf;
 
 use InvalidArgumentException;
 
-/** One named query of a PSF file: its SQL statements and the variables it takes. */
+/**
+ * One named query of a PSF file: its SQL statements and the variables it takes.
+ *
+ * @internal
+ */
 final readonly class NamedQuery{
     /**
      * @param list<string>              $statements the SQL, one entry for each `-- #&` separated statement, never empty

@@ -62,27 +62,36 @@ final class Column extends Expression{
         private readonly ColumnType $type
     ){}
 
+    /** Returns the table that owns the column. */
     public function getTable() : Table{
         return $this->table;
     }
 
+    /** Returns the name of the column in the database. */
     public function getName() : string{
         return $this->name;
     }
 
-    /** @return ColumnType<T> */
+    /**
+     * @internal
+     *
+     * @return ColumnType<T>
+     */
     public function getType() : ColumnType{
         return $this->type;
     }
 
+    /** Whether the column is (part of) the primary key. */
     public function isPrimaryKey() : bool{
         return $this->primaryKey;
     }
 
+    /** Whether the database assigns the values of the column. */
     public function isAutoIncrement() : bool{
         return $this->autoIncrement;
     }
 
+    /** Whether the column has a unique constraint of its own (not counting composite unique indexes). */
     public function isUnique() : bool{
         return $this->unique;
     }
@@ -92,6 +101,7 @@ final class Column extends Expression{
         return $this->caseInsensitive;
     }
 
+    /** Whether the column has a default value, see {@link default()}. */
     public function hasDefault() : bool{
         return $this->hasDefault;
     }
@@ -106,12 +116,14 @@ final class Column extends Expression{
         return $this->reference;
     }
 
+    /** Returns what happens to a row when the row it references is deleted, see {@link references()}. */
     public function getOnDelete() : ReferenceOption{
         return $this->onDelete;
     }
 
     /**
-     * Makes this column (part of) the primary key of the table.
+     * Makes this column (part of) the primary key of the table. For a key over several columns use the `primaryKey()`
+     * of the table.
      *
      * @return $this
      */
@@ -168,7 +180,8 @@ final class Column extends Expression{
     }
 
     /**
-     * Adds a foreign key to the target column.
+     * Adds a foreign key to the target column. Both databases enforce it: libdb turns `foreign_keys` on for SQLite
+     * connections. Create the target table first (see `createMissing()`).
      *
      * @template V of T
      * @param Column<V> $target
@@ -200,10 +213,12 @@ final class Column extends Expression{
         return $nullable;
     }
 
+    /** @internal */
     public function compile(Dialect $dialect, ParamBag $params) : string{
         return $dialect->quoteIdentifier($this->table->getName()) . "." . $dialect->quoteIdentifier($this->name);
     }
 
+    /** @internal */
     public function getValueType() : ColumnType{
         return $this->type;
     }

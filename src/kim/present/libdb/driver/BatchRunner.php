@@ -31,7 +31,11 @@ use kim\present\libdb\QueryMode;
 use kim\present\libdb\QueryResult;
 use kim\present\libdb\SqlException;
 
-/** The shared logic of {@link Driver::executeBatch()}. */
+/**
+ * The shared logic of {@link Driver::executeBatch()}.
+ *
+ * @internal
+ */
 final class BatchRunner{
     private function __construct(){}
 

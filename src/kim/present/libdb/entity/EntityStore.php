@@ -193,7 +193,9 @@ final class EntityStore{
     /**
      * Queues a new entity for INSERT.
      *
-     * @throws LogicException if the entity is already stored or queued, a property is not set, or the store is closed
+     * @throws LogicException if the entity is already stored or queued, a property is not set, or the transaction of
+     *                        this store has finished
+     * @throws DatabaseClosedException if the database is closed
      */
     public function persist(Entity $entity) : void{
         $this->assertOpen();
@@ -381,6 +383,8 @@ final class EntityStore{
      *
      * @return Generator<mixed, mixed, mixed, void>
      * @throws LogicException see {@link persist()}
+     * @throws DatabaseClosedException if the database is closed
+     * @throws EntityFlushException if the INSERT fails
      */
     public function add(Entity $entity) : Generator{
         $this->persist($entity);
@@ -396,6 +400,9 @@ final class EntityStore{
      * @return Generator<mixed, mixed, mixed, void>
      * @throws LogicException if the entity does not belong to this store, or this is called from the body of a
      *                        transaction for an entity that another transaction uses
+     * @throws DatabaseClosedException if the database is closed
+     * @throws EntityFlushException if the write fails
+     * @throws StaleEntityException if the row has another version
      */
     public function save(Entity $entity) : Generator{
         $blocker = $this->blockingTransaction($entity);
@@ -421,6 +428,8 @@ final class EntityStore{
      *
      * @return Generator<mixed, mixed, mixed, void>
      * @throws LogicException if the entity does not belong to this store
+     * @throws DatabaseClosedException if the database is closed
+     * @throws EntityFlushException if the DELETE fails for good
      */
     public function remove(Entity $entity) : Generator{
         $blocker = $this->blockingTransaction($entity);
@@ -558,6 +567,8 @@ final class EntityStore{
      * @return Generator<mixed, mixed, mixed, int> the number of deleted rows
      * @throws InvalidArgumentException if there is no criterion or one does not fit
      * @throws LogicException if a matching entity is used by a running transaction
+     * @throws DatabaseClosedException if the database is closed
+     * @throws SqlException if the DELETE is rejected
      */
     public function deleteBy(array $criteria) : Generator{
         $this->assertOpen();
@@ -645,6 +656,7 @@ final class EntityStore{
      *
      * @throws LogicException if the entity has unsaved changes or a write in flight (and is not forced), is not
      *                        stored by this store, or this is a transaction
+     * @throws DatabaseClosedException if the database is closed
      */
     public function evict(Entity $entity, bool $force = false) : bool{
         if($this->base !== null){
@@ -672,6 +684,7 @@ final class EntityStore{
      * Drops the changes that were not sent: the entity shows what the database holds again.
      *
      * @throws LogicException if the entity is not stored by this store
+     * @throws DatabaseClosedException if the database is closed
      */
     public function discardChanges(Entity $entity) : void{
         $state = $this->known($entity)

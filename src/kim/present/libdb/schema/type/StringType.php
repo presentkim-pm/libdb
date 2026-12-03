@@ -33,6 +33,8 @@ use kim\present\libdb\DialectType;
  * A string column with a maximum length (VARCHAR, TEXT on SQLite).
  *
  * @implements ColumnType<string>
+ *
+ * @internal
  */
 final class StringType implements ColumnType{
     public function __construct(private readonly int $length){

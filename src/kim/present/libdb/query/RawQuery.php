@@ -48,6 +48,8 @@ final class RawQuery{
     private readonly array $params;
 
     /**
+     * @internal use `$db->raw()` or `$tx->raw()`
+     *
      * @param array<int|string, int|float|string|bool|null|list<int|float|string|bool|null>> $arguments a list for `?` placeholders, a map for
      *                                                                                          `:name`
      * @param bool $ignoreUnused whether entries of a `:name` map that the SQL does not use are skipped, which is what
@@ -79,6 +81,8 @@ final class RawQuery{
 
     /**
      * Creates the query from SQL that may differ per dialect.
+     *
+     * @internal use `$db->raw()` or `$tx->raw()`
      *
      * @param string|array<string, string>                  $sql    one SQL for every dialect, or a map keyed by
      *                                                              dialect name (`sqlite`, `mysql`)
@@ -113,7 +117,8 @@ final class RawQuery{
      * Runs the query and returns all rows.
      *
      * @return Generator<mixed, mixed, mixed, list<array<string, int|float|string|null>>>
-     * @throws \kim\present\libdb\SqlException
+     * @throws \kim\present\libdb\SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      */
     public function fetchAll() : Generator{
         $result = yield from $this->runner->run(new CompiledQuery($this->sql, $this->params, QueryMode::SELECT));
@@ -125,7 +130,8 @@ final class RawQuery{
      * yourself if the query may return many rows.
      *
      * @return Generator<mixed, mixed, mixed, array<string, int|float|string|null>|null>
-     * @throws \kim\present\libdb\SqlException
+     * @throws \kim\present\libdb\SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      */
     public function fetchOne() : Generator{
         $result = yield from $this->runner->run(new CompiledQuery($this->sql, $this->params, QueryMode::SELECT));
@@ -136,7 +142,8 @@ final class RawQuery{
      * Runs an UPDATE, DELETE or similar statement and returns the number of affected rows.
      *
      * @return Generator<mixed, mixed, mixed, int>
-     * @throws \kim\present\libdb\SqlException
+     * @throws \kim\present\libdb\SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      */
     public function execute() : Generator{
         $result = yield from $this->runner->run(new CompiledQuery($this->sql, $this->params, QueryMode::CHANGE));
@@ -148,7 +155,8 @@ final class RawQuery{
      * Handy for `SELECT COUNT(*) ...` and `SELECT MAX(x) ...`.
      *
      * @return Generator<mixed, mixed, mixed, int|float|string|null>
-     * @throws \kim\present\libdb\SqlException
+     * @throws \kim\present\libdb\SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      */
     public function fetchValue() : Generator{
         $result = yield from $this->runner->run(new CompiledQuery($this->sql, $this->params, QueryMode::SELECT));
@@ -160,7 +168,8 @@ final class RawQuery{
      * Runs an INSERT statement and returns the generated id (0 if no row was inserted).
      *
      * @return Generator<mixed, mixed, mixed, int>
-     * @throws \kim\present\libdb\SqlException
+     * @throws \kim\present\libdb\SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      */
     public function insertId() : Generator{
         $result = yield from $this->runner->run(new CompiledQuery($this->sql, $this->params, QueryMode::INSERT));
@@ -171,7 +180,8 @@ final class RawQuery{
      * Runs a statement whose result does not matter, such as DDL.
      *
      * @return Generator<mixed, mixed, mixed, void>
-     * @throws \kim\present\libdb\SqlException
+     * @throws \kim\present\libdb\SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      */
     public function run() : Generator{
         yield from $this->runner->run(new CompiledQuery($this->sql, $this->params, QueryMode::GENERIC));

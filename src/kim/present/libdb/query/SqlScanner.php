@@ -29,6 +29,8 @@ namespace kim\present\libdb\query;
 /**
  * Finds the parts of a hand-written SQL string that are not code: quoted text, quoted names and comments.
  * MySQL and SQLite differ in what counts as one, so the dialect matters.
+ *
+ * @internal
  */
 final class SqlScanner{
     private function __construct(){}

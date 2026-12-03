@@ -36,6 +36,8 @@ use kim\present\libdb\schema\type\ColumnType;
  *
  * @template-covariant T
  * @extends Expression<T>
+ *
+ * @internal
  */
 final class RawExpression extends Expression{
     /**

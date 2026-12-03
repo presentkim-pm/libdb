@@ -28,7 +28,11 @@ namespace kim\present\libdb\schema\type;
 
 use InvalidArgumentException;
 
-/** Converts a PHP value for binding and names the column in the error when the value has the wrong type. */
+/**
+ * Converts a PHP value for binding and names the column in the error when the value has the wrong type.
+ *
+ * @internal
+ */
 final class ValueCheck{
     private function __construct(){}
 

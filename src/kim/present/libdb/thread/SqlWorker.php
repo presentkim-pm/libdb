@@ -39,6 +39,8 @@ use pocketmine\thread\Thread;
  * Jobs travel through `$input` and results through `$output` (shared by all workers) as serialized strings, see
  * {@link JobCodec}. The worker waits on `$input` and the main thread waits on `$output`; both sides change the
  * array and notify inside synchronized(), so a wakeup can never be lost between the check and the wait.
+ *
+ * @internal
  */
 final class SqlWorker extends Thread{
     /** @var ThreadSafeArray<int, string> */

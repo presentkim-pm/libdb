@@ -33,6 +33,8 @@ use kim\present\libdb\dialect\Dialect;
  *
  * @template-covariant T
  * @implements ColumnType<T|null>
+ *
+ * @internal
  */
 final class NullableType implements ColumnType{
     /** @param ColumnType<T> $inner */

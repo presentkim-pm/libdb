@@ -35,6 +35,8 @@ use kim\present\libdb\schema\type\ColumnType;
  * portable (MySQL reads the backslash as an escape inside the quotes).
  *
  * @extends Expression<bool>
+ *
+ * @internal
  */
 final class LikeExpression extends Expression{
     /**

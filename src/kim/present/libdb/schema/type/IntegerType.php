@@ -29,7 +29,11 @@ namespace kim\present\libdb\schema\type;
 use kim\present\libdb\dialect\Dialect;
 use kim\present\libdb\DialectType;
 
-/** @implements ColumnType<int> */
+/**
+ * @implements ColumnType<int>
+ *
+ * @internal
+ */
 final class IntegerType implements ColumnType{
     /** @param bool $big whether the column is 64-bit (BIGINT on MySQL) */
     public function __construct(private readonly bool $big = false){}

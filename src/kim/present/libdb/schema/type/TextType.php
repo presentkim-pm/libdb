@@ -33,6 +33,8 @@ use kim\present\libdb\DialectType;
  * A long text column (TEXT) or a binary column (BLOB, LONGBLOB on MySQL).
  *
  * @implements ColumnType<string>
+ *
+ * @internal
  */
 final class TextType implements ColumnType{
     /** @param bool $binary whether the column holds binary data */

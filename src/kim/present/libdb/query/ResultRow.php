@@ -32,6 +32,8 @@ use kim\present\libdb\schema\Column;
 /** One row returned by a {@link SelectQuery}, read by passing the expressions that were selected. */
 final class ResultRow{
     /**
+     * @internal created by the query
+     *
      * @param list<Expression<mixed>>                 $selected expressions of the select list, the i-th has the alias `c<i>`
      * @param array<string, int|float|string|null>    $values   the row as returned by the database, keyed by alias
      */

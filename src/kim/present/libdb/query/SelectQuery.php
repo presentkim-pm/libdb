@@ -59,6 +59,8 @@ final class SelectQuery{
     private bool $forUpdate = false;
 
     /**
+     * @internal use `$db->select()`
+     *
      * @param list<Expression<mixed>> $columns the expressions to select, or empty to select every column of $from
      */
     public function __construct(
@@ -151,7 +153,9 @@ final class SelectQuery{
     }
 
     /**
-     * Locks the selected rows until the end of the transaction. Does nothing on SQLite, which locks the whole database.
+     * Locks the selected rows until the end of the transaction (`FOR UPDATE`), so that a read-modify-write inside
+     * `$db->transaction()` cannot be interleaved with another writer. Does nothing on SQLite, where the transaction
+     * already holds the write lock of the whole database. Outside a transaction the lock is released at once.
      *
      * @return $this
      */
@@ -169,7 +173,8 @@ final class SelectQuery{
      * Runs the query and returns every row.
      *
      * @return Generator<mixed, mixed, mixed, list<ResultRow>>
-     * @throws SqlException
+     * @throws SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      */
     public function fetchAll() : Generator{
         $result = yield from $this->runner->run($this->compile());
@@ -180,7 +185,8 @@ final class SelectQuery{
      * Runs the query with a limit of one row and returns that row, or null if there is none.
      *
      * @return Generator<mixed, mixed, mixed, ResultRow|null>
-     * @throws SqlException
+     * @throws SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      */
     public function fetchOne() : Generator{
         $result = yield from $this->runner->run($this->compileSelect(1, false));
@@ -197,7 +203,8 @@ final class SelectQuery{
      * @param Expression<T>|null $column a selected expression, the first one if null
      *
      * @return Generator<mixed, mixed, mixed, T|null>
-     * @throws SqlException
+     * @throws SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      * @throws \InvalidArgumentException if the expression was not selected or has no result type
      */
     public function fetchValue(?Expression $column = null) : Generator{
@@ -212,7 +219,8 @@ final class SelectQuery{
      * Returns how many rows the query returns. A limit and offset of the query are applied before counting.
      *
      * @return Generator<mixed, mixed, mixed, int>
-     * @throws SqlException
+     * @throws SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      */
     public function count() : Generator{
         $dialect = $this->runner->getDialect();
@@ -226,7 +234,8 @@ final class SelectQuery{
      * Returns whether the query returns at least one row.
      *
      * @return Generator<mixed, mixed, mixed, bool>
-     * @throws SqlException
+     * @throws SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      */
     public function exists() : Generator{
         $result = yield from $this->runner->run($this->compileSelect(1, true));

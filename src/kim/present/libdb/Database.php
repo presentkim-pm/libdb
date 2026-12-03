@@ -57,6 +57,12 @@ use Throwable;
 /**
  * An async database. Queries run on worker threads and are awaited from await-generator coroutines:
  * `$rows = yield from $db->raw("SELECT * FROM t")->fetchAll();`.
+ *
+ * Open it with {@link create()} in `onEnable()` and call {@link close()} in `onDisable()`. Use it only on the server
+ * thread: callbacks and generators run there, and entities and repositories must not be passed to other threads.
+ *
+ * The query builders `select()`, `insert()`, `upsert()`, `batchInsert()`, `update()` and `delete()` and the schema
+ * method `createMissing()` come from {@link QueryBuilderTrait}; the same methods exist on {@link Transaction}.
  */
 final class Database implements QueryRunner{
     use QueryBuilderTrait;
@@ -111,7 +117,8 @@ final class Database implements QueryRunner{
     }
 
     /**
-     * Opens a database on worker threads.
+     * Opens a database on worker threads. Call it from `onEnable()`. The tables are not created yet: call
+     * `createMissing()` or `$db->entities(...)->createTable()` and wait for it before you use them.
      *
      * @param mixed $config a {@link DatabaseConfig}, or the config section of the plugin as read from its config
      *                      (the sqlite file is resolved against the plugin data folder); anything else, such as a
@@ -142,7 +149,9 @@ final class Database implements QueryRunner{
     }
 
     /**
-     * Opens a database that runs every query synchronously in the current thread. For tests and tools.
+     * Opens a database that runs every query synchronously in the current thread. For tests and tools. Unlike
+     * {@link create()} it does not resolve a relative SQLite path against a data folder, has no end-of-tick flush (call
+     * {@link flush()} or {@link waitAll()}) and no worker watchdog.
      *
      * @throws SqlException if the connection cannot be established
      */
@@ -171,13 +180,17 @@ final class Database implements QueryRunner{
         );
     }
 
+    /**
+     * @internal
+     */
     public function getDialect() : Dialect{
         return $this->dialect;
     }
 
     /**
-     * Runs the query on any free connection.
+     * Runs a compiled query on any free connection. Plugins use the builders ({@link raw()}, `select()`, ...) instead.
      *
+     * @internal
      * @return Generator<mixed, mixed, mixed, QueryResult>
      * @throws SqlException when the database rejects the query
      * @throws DatabaseClosedException if the database is closed
@@ -195,8 +208,10 @@ final class Database implements QueryRunner{
 
     /**
      * Runs the queries in order on one free connection, in their own transaction, with one round trip to the worker.
-     * If one of them fails, every change of the batch is rolled back.
+     * If one of them fails, every change of the batch is rolled back. Plugins use {@link namedBatch()} or
+     * {@link transaction()} instead.
      *
+     * @internal
      * @param list<CompiledQuery> $queries
      *
      * @return Generator<mixed, mixed, mixed, list<QueryResult>> the result of each query, in the same order
@@ -218,14 +233,16 @@ final class Database implements QueryRunner{
     }
 
     /**
-     * Creates a raw SQL query.
+     * Creates a raw SQL query. Nothing is sent until you run it with one of its terminals (`fetchAll()`, `execute()`,
+     * `insertId()`, `fetchValue()`, `run()`).
      *
      * @param string|array<string, string>                  $sql    one SQL, or a map keyed by dialect name
      *                                                              (`["sqlite" => "...", "mysql" => "..."]`)
      * @param array<int|string, int|float|string|bool|null|list<int|float|string|bool|null>> $params list for `?`, map for
      *                                                         `:name`; a list value expands to `(?, ?, ?)` for `IN :ids`
      *
-     * @throws InvalidArgumentException if the parameters do not match the SQL or no SQL fits the dialect
+     * @throws InvalidArgumentException if the parameters do not match the SQL (a map for `?` or a list for `:name`, or a
+     *                                  missing or unknown name) or no SQL fits the dialect
      */
     public function raw(string|array $sql, array $params = []) : RawQuery{
         return RawQuery::create($this, $sql, $params);
@@ -247,6 +264,7 @@ final class Database implements QueryRunner{
      *
      * @param array<string, string|resource|null> $files the text of each file, or an open stream such as the result of
      *                                                   `PluginBase::getResource()`, by dialect name
+     *                                                   (`sqlite`, `mysql`)
      *
      * @throws InvalidArgumentException if a file is malformed (the message names the line), or there is no file for
      *                                  the dialect of this database
@@ -313,6 +331,13 @@ final class Database implements QueryRunner{
      * {@link Transaction}. A query (or a nested transaction) sent to this database from inside the body would have to
      * wait for the very transaction that is waiting for it, so it throws a LogicException instead of hanging.
      *
+     * The body runs on the server thread between yields. SQLite takes the write lock when the transaction begins
+     * (`BEGIN IMMEDIATE`), so other connections wait until it ends; MySQL uses `BEGIN` and the isolation level of the
+     * server (REPEATABLE READ by default). Use `select(...)->forUpdate()` to lock rows on MySQL. If the connection is
+     * lost or MySQL reports a deadlock, the transaction cannot continue: later statements and the COMMIT throw. A
+     * {@link SqlException} with {@link SqlException::isOutcomeUnknown()} means the COMMIT may or may not have been
+     * applied.
+     *
      * @template T
      *
      * @param Closure(Transaction) : Generator<mixed, mixed, mixed, T> $body
@@ -321,6 +346,7 @@ final class Database implements QueryRunner{
      * @throws SqlException when BEGIN or COMMIT fails
      * @throws DatabaseClosedException if the database is closed
      * @throws LogicException if this is called from the body of a transaction
+     * @throws \Throwable whatever the body throws, after the rollback
      */
     public function transaction(Closure $body) : Generator{
         $this->assertOpen();
@@ -382,6 +408,7 @@ final class Database implements QueryRunner{
      * @return Generator<mixed, mixed, mixed, int> the highest applied version
      * @throws SqlException when a step or the bookkeeping fails
      * @throws InvalidArgumentException if a version is lower than 1
+     * @throws DatabaseClosedException if the database is closed
      */
     public function migrate(string $name, array $steps) : Generator{
         return yield from Migrator::migrate($this, $name, $steps);
@@ -400,7 +427,8 @@ final class Database implements QueryRunner{
      *
      * @return EntityRepository<E>
      * @throws InvalidArgumentException if the class does not extend {@link Entity}
-     * @throws LogicException if the entity class cannot be mapped to a table, or the database is closed
+     * @throws LogicException if the entity class cannot be mapped to a table (the message names the property)
+     * @throws DatabaseClosedException if the database is closed
      */
     public function entities(string $entityClass) : EntityRepository{
         return $this->entityContext->repository($entityClass);
@@ -410,6 +438,7 @@ final class Database implements QueryRunner{
      * Sends the unsaved changes and the queued new entities of every repository now, in one batch.
      *
      * @return Generator<mixed, mixed, mixed, void>
+     * @throws DatabaseClosedException if the database is closed
      * @throws EntityFlushException if an entity could not be written; it names the entities. A new entity that the
      *                              database rejected is dropped, an entity that failed because of a temporary error
      *                              (a lock timeout, a lost connection) is queued again and retried after a growing
@@ -433,7 +462,7 @@ final class Database implements QueryRunner{
      *
      * @param Generator<mixed, mixed, mixed, T> $generator
      *
-     * @return Async<T>
+     * @return Async<T> an error that no error callback handles is logged and given to {@link onError()}
      */
     public function async(Generator $generator) : Async{
         return new Async($generator, fn(Throwable $e) => $this->telemetry->reportError($e));
@@ -464,7 +493,9 @@ final class Database implements QueryRunner{
         $this->telemetry->addErrorHandler($handler);
     }
 
-    /** Returns a snapshot of the queues, the entities that wait to be written and the history of the database. */
+    /**
+     * Returns a snapshot of the queues, the entities that wait to be written and the history of the database.
+     */
     public function getStats() : DatabaseStats{
         [$run, $failed, $flushes, $averageMs, $lastError, $lastErrorAt] = $this->telemetry->snapshot();
         $load = $this->executor->getWorkerLoad();
@@ -487,7 +518,8 @@ final class Database implements QueryRunner{
 
     /**
      * Blocks the server thread until every query has finished and its callback ran. Unsaved entity changes are sent
-     * first. Only for shutdown or tests.
+     * first. Only for shutdown or tests: the server does not tick while it waits. There is no timeout, so it waits
+     * as long as the queries take (a worker that dies fails its queries and does not block it forever).
      *
      * @throws EntityFlushException if saving an entity failed, after everything else has finished
      */
@@ -500,11 +532,13 @@ final class Database implements QueryRunner{
     }
 
     /**
-     * Saves the unsaved entity changes, waits for the pending queries and closes the connections.
-     * Safe to call twice; running queries afterwards throws.
+     * Saves the unsaved entity changes, waits for the pending queries and closes the connections. Call it in
+     * `onDisable()`. It blocks the server thread like {@link waitAll()} (no timeout) and may throw, so catch and log
+     * the {@link EntityFlushException}. Safe to call twice; sending a query afterwards throws a
+     * {@link DatabaseClosedException}, and so do transactions that still waited for a connection.
      *
      * After this, the loaded entities can still be read, but changing, persisting or saving one throws a
-     * LogicException.
+     * {@link DatabaseClosedException}.
      *
      * @throws EntityFlushException if entities could not be saved, naming them; the database is closed anyway
      */

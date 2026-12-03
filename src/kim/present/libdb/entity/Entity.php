@@ -68,6 +68,7 @@ abstract class Entity{
         $state->write($this, $name, $value);
     }
 
+    /** Returns whether the property is a persisted property of a managed entity. */
     public function __isset(string $name) : bool{
         return EntityLink::state($this)?->has($name) ?? false;
     }

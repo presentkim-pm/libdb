@@ -26,7 +26,11 @@ declare(strict_types=1);
 
 namespace kim\present\libdb;
 
-/** How the worker reads the result of a query. */
+/**
+ * How the worker reads the result of a query.
+ *
+ * @internal
+ */
 enum QueryMode{
     /** Returns the selected rows. */
     case SELECT;

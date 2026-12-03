@@ -33,7 +33,11 @@ use kim\present\libdb\SqlException;
 use SQLite3;
 use SQLite3Stmt;
 
-/** Driver for SQLite files and in-memory databases. */
+/**
+ * Driver for SQLite files and in-memory databases.
+ *
+ * @internal
+ */
 final class SqliteDriver implements Driver{
     private SQLite3 $db;
     /** @var StatementCache<SQLite3Stmt> */

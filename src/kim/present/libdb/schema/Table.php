@@ -47,8 +47,10 @@ abstract class Table{
     /** @var list<Index> */
     private array $indexes = [];
 
+    /** @param string $name the name of the table in the database */
     public function __construct(private readonly string $name){}
 
+    /** Returns the name of the table in the database. */
     public function getName() : string{
         return $this->name;
     }
@@ -74,12 +76,20 @@ abstract class Table{
         return array_values(array_filter($this->columns, static fn(Column $column) : bool => $column->isPrimaryKey()));
     }
 
-    /** @return list<Index> */
+    /**
+     * @internal
+     *
+     * @return list<Index>
+     */
     public function getIndexes() : array{
         return $this->indexes;
     }
 
-    /** @return list<ForeignKey> */
+    /**
+     * @internal
+     *
+     * @return list<ForeignKey>
+     */
     public function getForeignKeys() : array{
         $keys = [];
         foreach($this->columns as $column){
@@ -94,7 +104,7 @@ abstract class Table{
     /**
      * Puts a replacement column in the place of a column of this table.
      *
-     * @internal called by {@link Column::nullable()}
+     * @internal called by {@link Column::nullable()}; not for plugins
      *
      * @param Column<covariant mixed> $old
      * @param Column<covariant mixed> $new
@@ -219,6 +229,8 @@ abstract class Table{
      * Adds an index over the columns, named `idx_<table>_<columns>`.
      *
      * @param Column<covariant mixed> ...$columns
+     *
+     * @throws \InvalidArgumentException if there is no column, or a column belongs to another table
      */
     protected function index(Column ...$columns) : void{
         $this->addIndex("idx", $columns, false);
@@ -228,6 +240,8 @@ abstract class Table{
      * Adds a unique index over the columns, named `uq_<table>_<columns>`.
      *
      * @param Column<covariant mixed> ...$columns
+     *
+     * @throws \InvalidArgumentException if there is no column, or a column belongs to another table
      */
     protected function uniqueIndex(Column ...$columns) : void{
         $this->addIndex("uq", $columns, true);
@@ -237,6 +251,8 @@ abstract class Table{
      * Sets a composite primary key over the columns.
      *
      * @param Column<covariant mixed> ...$columns
+     *
+     * @throws \InvalidArgumentException if there is no column, or a column belongs to another table
      */
     protected function primaryKey(Column ...$columns) : void{
         if($columns === []){

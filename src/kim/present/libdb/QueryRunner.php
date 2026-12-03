@@ -29,13 +29,22 @@ namespace kim\present\libdb;
 use Generator;
 use kim\present\libdb\dialect\Dialect;
 
-/** Something that can run compiled queries: the database itself or a transaction pinned to one connection. */
+/**
+ * Something that can run queries: the {@link Database} itself or a {@link Transaction} pinned to one connection.
+ * Plugins only pass it around (for example to {@link query\RawQuery::using()}); the methods are for libdb.
+ */
 interface QueryRunner{
-    /** Returns the dialect used to compile queries for this runner. */
+    /**
+     * Returns the dialect used to compile queries for this runner.
+     *
+     * @internal
+     */
     public function getDialect() : Dialect;
 
     /**
      * Runs the query and returns its result.
+     *
+     * @internal
      *
      * @return Generator<mixed, mixed, mixed, QueryResult>
      * @throws SqlException when the database rejects the query
@@ -46,6 +55,8 @@ interface QueryRunner{
      * Runs the queries in order on one connection as a single unit: inside a transaction (or inside the current one
      * when this runner already is a transaction), with one round trip to the worker. If any query fails, every change
      * of the batch is rolled back and the error is thrown.
+     *
+     * @internal
      *
      * @param list<CompiledQuery> $queries
      *

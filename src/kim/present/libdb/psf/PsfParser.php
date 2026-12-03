@@ -47,6 +47,8 @@ use InvalidArgumentException;
  * `-- #    :name type [default]` with the types `string`, `int`, `float` and `bool`, a `list:` prefix for a list
  * (`list:int`, used as `IN :ids`) and a `?` prefix for NULL (`?string`). Not supported: `-- #  { dialect` blocks inside
  * a query (use one file for each dialect), `timestamp`, defaults of lists.
+ *
+ * @internal
  */
 final class PsfParser{
     private function __construct(){}

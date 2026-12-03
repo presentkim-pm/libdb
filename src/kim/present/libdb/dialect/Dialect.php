@@ -34,6 +34,8 @@ use kim\present\libdb\schema\Table;
 /**
  * Turns the schema and query objects into SQL for one database.
  * Implementations are stateless and can be shared freely.
+ *
+ * @internal
  */
 interface Dialect{
     public function getType() : DialectType;

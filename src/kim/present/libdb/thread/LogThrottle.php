@@ -32,6 +32,8 @@ use Closure;
  * Keeps one problem from filling the log: a message that was logged is not logged again for a while, and the next
  * log line says how many times it happened in between. A database that is down fails every second, which would
  * otherwise write a stack trace every second.
+ *
+ * @internal
  */
 final class LogThrottle{
     /** The most distinct messages that are remembered. */

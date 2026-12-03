@@ -34,6 +34,8 @@ use kim\present\libdb\schema\type\ColumnType;
  * `(value IN (a, b, ...))`. An empty list compiles to a constant: false for IN, true for NOT IN.
  *
  * @extends Expression<bool>
+ *
+ * @internal
  */
 final class InListExpression extends Expression{
     /**

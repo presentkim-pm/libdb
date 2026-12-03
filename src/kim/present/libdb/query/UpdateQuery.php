@@ -44,6 +44,7 @@ final class UpdateQuery{
     private array $values = [];
     private bool $all = false;
 
+    /** @internal use `$db->update()` */
     public function __construct(
         private readonly QueryRunner $runner,
         private readonly Table $table
@@ -101,7 +102,8 @@ final class UpdateQuery{
      * Runs the query and returns the number of affected rows.
      *
      * @return Generator<mixed, mixed, mixed, int>
-     * @throws SqlException
+     * @throws SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      * @throws \LogicException see {@link compile()}
      */
     public function execute() : Generator{

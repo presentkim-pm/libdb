@@ -49,7 +49,11 @@ final class UpsertQuery{
     /** @var array<string, Expression<mixed>> */
     private array $updates = [];
 
-    /** @param list<Column<covariant mixed>> $conflictKeys */
+    /**
+     * @internal use `$db->upsert()`
+     *
+     * @param list<Column<covariant mixed>> $conflictKeys
+     */
     public function __construct(
         private readonly QueryRunner $runner,
         private readonly Table $table,
@@ -129,7 +133,8 @@ final class UpsertQuery{
      * Runs the query and returns the number of affected rows.
      *
      * @return Generator<mixed, mixed, mixed, int>
-     * @throws SqlException
+     * @throws SqlException if the database rejects the query
+     * @throws \kim\present\libdb\DatabaseClosedException if the database is closed
      */
     public function execute() : Generator{
         $result = yield from $this->runner->run($this->compile());

@@ -56,6 +56,7 @@ final class SchemaMismatchException extends DatabaseException{
         );
     }
 
+    /** Returns the name of the table that does not match. */
     public function getTable() : string{
         return $this->table;
     }

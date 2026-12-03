@@ -32,6 +32,7 @@ namespace kim\present\libdb;
  * database ({@link DatabaseClosedException}) and so on.
  */
 abstract class DatabaseException extends \RuntimeException{
+    /** @param string $message what went wrong */
     public function __construct(string $message = "", ?\Throwable $previous = null){
         parent::__construct($message, 0, $previous);
     }
