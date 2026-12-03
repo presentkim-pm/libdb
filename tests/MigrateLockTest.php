@@ -107,7 +107,7 @@ final class MigrateLockTest extends TestCase{
         self::assertSame(1, $this->calls);
 
         self::assertSame([
-            "CREATE TABLE IF NOT EXISTS `libdb_migrations` (`name` VARCHAR(64) NOT NULL, `version` INT NOT NULL, `applied_at` BIGINT NOT NULL, PRIMARY KEY (`name`, `version`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            "CREATE TABLE IF NOT EXISTS `libdb_migrations` (`name` VARCHAR(64) COLLATE utf8mb4_bin NOT NULL, `version` INT NOT NULL, `applied_at` BIGINT NOT NULL, PRIMARY KEY (`name`, `version`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
             "SELECT DATABASE() AS d",
             "SELECT GET_LOCK(?, ?) AS l",
             "SELECT version FROM `libdb_migrations` WHERE name = ?",
@@ -360,5 +360,28 @@ final class MigrateLockTest extends TestCase{
         self::assertIsString($schema);
         GeneratorRunner::await($a->raw("SELECT GET_LOCK(?, 5)", ["libdb_migrate_" . $schema . "_plugin"])->run());
         self::assertSame(1, GeneratorRunner::await($b->migrate("other-plugin", $this->steps(), 1)));
+    }
+
+    public function testTheNameColumnIsCaseSensitiveSoNamesThatDifferByCaseAreSeparateMigrations() : void{
+        $db = TestDatabase::open();
+        $this->open[] = $db;
+        $step = [1 => function(Transaction $tx) : Generator{
+            ++$this->calls;
+            yield from $tx->raw("SELECT 1")->run();
+        }];
+        self::assertSame(1, GeneratorRunner::await($db->migrate("Homes", $step)));
+        //the server default of MySQL 8 (utf8mb4_0900_ai_ci) would find "Homes" for "homes" and skip this step
+        self::assertSame(1, GeneratorRunner::await($db->migrate("homes", $step)));
+        self::assertSame(2, $this->calls);
+        $rows = GeneratorRunner::await($db->raw("SELECT name FROM libdb_migrations ORDER BY name")->fetchAll());
+        self::assertIsArray($rows);
+        self::assertSame(["Homes", "homes"], array_column($rows, "name"));
+        if(TestDatabase::isMysql()){
+            $collation = GeneratorRunner::await($db->raw(
+                "SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                . "AND TABLE_NAME = 'libdb_migrations' AND COLUMN_NAME = 'name'"
+            )->fetchValue());
+            self::assertSame("utf8mb4_bin", $collation);
+        }
     }
 }

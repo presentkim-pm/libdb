@@ -219,7 +219,10 @@ final class Migrator{
         $integer = $dialect->getType() === DialectType::SQLITE ? "INTEGER" : "INT";
         $bigInteger = $dialect->getType() === DialectType::SQLITE ? "INTEGER" : "BIGINT";
         $options = $dialect->getType() === DialectType::SQLITE ? "" : " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
-        return "CREATE TABLE IF NOT EXISTS $table ($name VARCHAR(" . self::MAX_NAME_LENGTH . ") NOT NULL, $version $integer NOT NULL, "
+        //the server default of MySQL 8 (utf8mb4_0900_ai_ci) ignores case and accents, so "Homes" and "homes" would be
+        //one migration. Pin the same case-sensitive behaviour as every other text column of libdb (SQLite is BINARY)
+        $collation = $dialect->getType() === DialectType::SQLITE ? "" : " COLLATE utf8mb4_bin";
+        return "CREATE TABLE IF NOT EXISTS $table ($name VARCHAR(" . self::MAX_NAME_LENGTH . ")$collation NOT NULL, $version $integer NOT NULL, "
             . "$appliedAt $bigInteger NOT NULL, PRIMARY KEY ($name, $version))$options";
     }
 }
