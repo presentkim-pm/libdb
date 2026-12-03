@@ -84,30 +84,29 @@ Measured on a real Axolotl-PM 5.51.3 server with `pmmpthread` by `tests/server/r
 the call to the result in the server thread (the first 20 are left out as warm-up). Flush: 1000 entities of
 `final class Counter` (`id`, `value`).
 
-> **These are local numbers** (a 4-core Intel Xeon @ 2.30 GHz container, PHP 8.4.16 ZTS, SQLite 3.51.1, MariaDB 10.11
-> on the same machine standing in for MySQL, two runs, the second in brackets). Replace them with the numbers of the CI
-> job (the markdown table in its log, step "Run the server with the shaded plugin") when the job has run: MySQL 8.4 there
-> is a Docker service.
+These numbers come from the CI job "Real server (PocketMine)" (step "Run the server with the shaded plugin", markdown
+table in its log): GitHub-hosted runner, PHP 8.4.16 ZTS (the PocketMine PM5 binary) with `pmmpthread`, MySQL 8.4 as a
+Docker service on the same runner. Runner machines differ from run to run, so read them as orders of magnitude.
 
-| Measurement (idle server) | SQLite (1 worker) | MySQL (3 workers, local MariaDB 10.11) |
+| Measurement (idle server) | SQLite (1 worker) | MySQL 8.4 (3 workers) |
 |---|---|---|
-| Awaited `SELECT`, median | 0.060 ms (0.065) | 0.154 ms (0.144) |
-| Awaited `SELECT`, 95th percentile | 0.087 ms (0.084) | 0.207 ms (0.175) |
-| Awaited `SELECT`, slowest of 200 | 0.178 ms (0.122) | 1.545 ms (0.198) |
-| `flush()` of 1000 new entities (call to done) | 3.8 ms (2.8) | 7.9 ms (10.3) |
-| `flush()` of 1000 changed entities (call to done) | 9.7 ms (7.5) | 10.6 ms (14.5) |
-| 1000 changed entities, left to the end-of-tick flush: until a raw `SELECT` on the next tick sees all of them | 25 ms, 1 tick (24 ms) | 69 ms, 2 ticks (73 ms) |
+| Awaited `SELECT`, median | 0.096 ms | 0.442 ms |
+| Awaited `SELECT`, 95th percentile | 0.121 ms | 0.539 ms |
+| Awaited `SELECT`, slowest of 200 | 0.174 ms | 5.1 ms |
+| `flush()` of 1000 new entities (call to done) | 7.2 ms | 25.6 ms |
+| `flush()` of 1000 changed entities (call to done) | 17.2 ms | 31.6 ms |
+| 1000 changed entities, left to the end-of-tick flush: until a raw `SELECT` on the next tick sees all of them | 59 ms, 1 tick | 79 ms, 2 ticks |
 
 What this says:
 
-- **The hand-over is cheap when the server is idle.** An awaited query costs the statement plus about 0.05 ms for the
-  trip to the worker thread and back: the worker wakes the server's sleeper, and the server runs your `yield from`
+- **The hand-over is cheap when the server is idle.** An awaited query costs the statement plus a few hundredths of a
+  millisecond for the trip to the worker thread and back: the worker wakes the server's sleeper, and the server runs your `yield from`
   immediately. This is the best case. On a busy server the answer waits for the tick that is running, up to one tick
   (about 50 ms), as explained [above](#what-the-table-does-not-include-the-latency-of-a-real-server); this run does not
   measure that.
-- **A flush of 1000 changed entities is 8 to 15 ms from the call to the answer** on both databases. The SQLite numbers of the
-  table above (about 6 ms) are the same work without the thread: the thread adds a few ms (serialising the batch,
-  the hand-over) to a batch this size.
+- **A flush of 1000 changed entities is about 17 ms (SQLite) to 32 ms (MySQL) from the call to the answer.** The SQLite
+  numbers of the table above (about 6 ms) are the same work without the thread: the thread adds serialising the batch
+  and the hand-over. Either way it runs on a worker thread, not in your tick.
 - **The end-of-tick flush sends the changes within one tick.** The last row is dominated by the tick: it includes the wait
   for the next tick (the delayed task of the test) and one more `SELECT` after the flush ran; it says that the changes were
   in the database one or two ticks after they were made, which is what [Entities](entities.md#when-is-sql-sent) promises.
