@@ -1,12 +1,18 @@
 <?php
 
 /**
- * Micro-benchmark of libdb on SQLite, for docs/performance.md: what the library costs on top of the database, measured
- * with `Database::createDirect()` (no worker threads, no inter-thread copy: a real server adds the thread hand-over,
- * and on MySQL the network round trip, which dominate these numbers).
+ * Micro-benchmark of libdb on SQLite or MySQL, for docs/performance.md: what the library costs on top of the database,
+ * measured with `Database::createDirect()` (no worker threads, no inter-thread copy: a real server adds the thread
+ * hand-over, which these numbers do not include).
  *
- *   php tools/benchmark.php            prints a markdown report
- *   php tools/benchmark.php --quick    fewer iterations, for a smoke test
+ *   php tools/benchmark.php                    SQLite: prints a markdown report
+ *   php tools/benchmark.php --quick            fewer iterations, for a smoke test
+ *   php tools/benchmark.php --mysql            MySQL instead of SQLite (the table `bench_players` of the schema is
+ *                                              dropped and created)
+ *
+ * `--mysql` reads the same environment variables as tests/TestDatabase.php: LIBDB_MYSQL_HOST (default 127.0.0.1),
+ * LIBDB_MYSQL_USER (root), LIBDB_MYSQL_PASSWORD (empty) and LIBDB_MYSQL_SCHEMA (libdb_test). It needs ext-mysqli and
+ * a schema that exists. The MySQL numbers include the network round trip to that server.
  *
  * Each scenario runs several rounds and reports the median. The numbers are indicative: they depend on the CPU, the
  * PHP build (opcache and JIT are off for the CLI by default) and the SQLite version, so compare scenarios with each
@@ -116,8 +122,28 @@ function fmt(float $seconds, int $operations) : string{
     return $micro >= 1000 ? sprintf("%.2f ms", $micro / 1000) : sprintf("%.1f us", $micro);
 }
 
-function openDatabase(string $file) : Database{
-    $db = Database::createDirect(DatabaseConfig::sqlite($file));
+/** The config of the MySQL server of a `--mysql` run, from the LIBDB_MYSQL_* variables that the tests use. */
+function mysqlConfig() : DatabaseConfig{
+    $env = static function(string $name, string $default) : string{
+        $value = getenv($name);
+        return $value === false || $value === "" ? $default : $value;
+    };
+    return DatabaseConfig::mysql(
+        host: $env("LIBDB_MYSQL_HOST", "127.0.0.1"),
+        username: $env("LIBDB_MYSQL_USER", "root"),
+        password: $env("LIBDB_MYSQL_PASSWORD", ""),
+        schema: $env("LIBDB_MYSQL_SCHEMA", "libdb_test")
+    );
+}
+
+/** @param string $target a SQLite file name (or ":memory:"), or "mysql" for the server of mysqlConfig() */
+function openDatabase(string $target) : Database{
+    if($target === "mysql"){
+        $db = Database::createDirect(mysqlConfig());
+        run($db->raw("DROP TABLE IF EXISTS bench_players")->run());
+    }else{
+        $db = Database::createDirect(DatabaseConfig::sqlite($target));
+    }
     run($db->entities(BenchPlayer::class)->createTable());
     return $db;
 }
@@ -137,10 +163,10 @@ function fill(Database $db, EntityRepository $players, int $rows) : void{
 /**
  * @return list<array{string, string, string}> scenario, time, per operation
  */
-function scenarios(string $file, bool $quick) : array{
+function scenarios(string $target, bool $quick) : array{
     $rows = $quick ? 1000 : 10000;
     $rounds = $quick ? 3 : 7;
-    $db = openDatabase($file);
+    $db = openDatabase($target);
     $players = $db->entities(BenchPlayer::class);
     fill($db, $players, $rows);
     $table = new BenchTable();
@@ -237,13 +263,16 @@ function scenarios(string $file, bool $quick) : array{
     });
     $out[] = ["findAll(), " . $rows . " rows hydrated into entities", sprintf("%.1f ms", $t * 1000), "per call (" . fmt($t, $rows) . " per entity)"];
 
+    if($target === "mysql"){
+        run($db->raw("DROP TABLE IF EXISTS bench_players")->run());
+    }
     $db->close();
     return $out;
 }
 
 /** Memory held per loaded entity, and what is released when nothing refers to it. */
-function memory() : string{
-    $db = openDatabase(":memory:");
+function memory(string $target) : string{
+    $db = openDatabase($target);
     $players = $db->entities(BenchPlayer::class);
     fill($db, $players, 10000);
     gc_collect_cycles();
@@ -254,6 +283,9 @@ function memory() : string{
     unset($held);
     gc_collect_cycles();
     $after = memory_get_usage();
+    if($target === "mysql"){
+        run($db->raw("DROP TABLE IF EXISTS bench_players")->run());
+    }
     $db->close();
     return sprintf(
         "10000 entities loaded and held: +%.1f MB (%.0f bytes per entity); after dropping the references: %+.2f MB relative to before the load",
@@ -264,20 +296,40 @@ function memory() : string{
 }
 
 $quick = in_array("--quick", $argv, true);
+$mysql = in_array("--mysql", $argv, true);
 $cpu = "unknown CPU";
 if(is_readable("/proc/cpuinfo") && preg_match('/model name\s*:\s*(.+)/', (string) file_get_contents("/proc/cpuinfo"), $m) === 1){
     $cpu = trim($m[1]);
 }
-$sqlite = (new \SQLite3(":memory:"))->version()["versionString"];
+$opcache = function_exists("opcache_get_status") && ini_get("opcache.enable_cli") ? "on" : "off";
+
+/** @var array<string, string> $targets what to run: the target given to openDatabase() => its heading */
+$targets = [];
+$file = sys_get_temp_dir() . "/libdb-bench-" . getmypid() . ".sqlite";
+if($mysql){
+    if(!extension_loaded("mysqli")){
+        fwrite(STDERR, "--mysql needs ext-mysqli\n");
+        exit(1);
+    }
+    $probe = Database::createDirect(mysqlConfig());
+    $rows = run($probe->raw("SELECT VERSION() AS version")->fetchAll());
+    $version = is_array($rows) && isset($rows[0]["version"]) && is_string($rows[0]["version"]) ? $rows[0]["version"] : "unknown";
+    $probe->close();
+    $database = "MySQL " . $version . " (one connection, direct mode)";
+    $targets["mysql"] = "MySQL";
+}else{
+    $database = "SQLite " . (new \SQLite3(":memory:"))->version()["versionString"];
+    $targets[":memory:"] = "SQLite :memory:";
+    $targets[$file] = "SQLite file (WAL, synchronous=NORMAL)";
+}
 
 echo "Machine: " . $cpu . ", " . php_uname("s") . " " . php_uname("r") . "\n";
-echo "PHP " . PHP_VERSION . " (opcache " . (function_exists("opcache_get_status") && ini_get("opcache.enable_cli") ? "on" : "off") . "), SQLite " . $sqlite . "\n";
+echo "PHP " . PHP_VERSION . " (opcache " . $opcache . "), " . $database . "\n";
 echo "Mode: " . ($quick ? "quick (1000 rows)" : "full (10000 rows, median of 7 rounds)") . "\n\n";
 
-$file = sys_get_temp_dir() . "/libdb-bench-" . getmypid() . ".sqlite";
-foreach([":memory:" => "SQLite :memory:", $file => "SQLite file (WAL, synchronous=NORMAL)"] as $path => $label){
+foreach($targets as $target => $label){
     echo "### " . $label . "\n\n| Scenario | Time | Unit |\n|---|---|---|\n";
-    foreach(scenarios((string) $path, $quick) as [$name, $time, $unit]){
+    foreach(scenarios((string) $target, $quick) as [$name, $time, $unit]){
         echo "| " . $name . " | " . $time . " | " . $unit . " |\n";
     }
     echo "\n";
@@ -287,4 +339,4 @@ foreach(["", "-wal", "-shm"] as $suffix){
         unlink($file . $suffix);
     }
 }
-echo "### Memory\n\n" . memory() . "\n";
+echo "### Memory\n\n" . memory($mysql ? "mysql" : ":memory:") . "\n";

@@ -38,6 +38,12 @@ jobs:
         if: matrix.php == '8.4'
         run: composer docs:check
 
+      # Prints the markdown tables of docs/performance.md on the PHP that libdb supports (about 10 seconds). The numbers
+      # are in the log of the run: paste them into docs/performance.md. Not a pass/fail check.
+      - name: Benchmark (SQLite)
+        if: matrix.php == '8.4'
+        run: php tools/benchmark.php
+
   mysql:
     name: MySQL (PHP 8.4)
     runs-on: ubuntu-latest
@@ -77,3 +83,8 @@ jobs:
       # the classes tagged #[Group("mysql")]: the MySQL driver tests, the DSL, the batches and the entities
       - name: Run tests on MySQL
         run: composer test -- --group mysql
+
+      # The same tables on MySQL, with the round trip to the service container. --quick (1000 rows) keeps the run short
+      # because every query is a network call; drop it for a full run when the job time allows.
+      - name: Benchmark (MySQL)
+        run: php tools/benchmark.php --mysql --quick
