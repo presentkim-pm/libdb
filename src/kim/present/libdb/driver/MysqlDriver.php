@@ -188,27 +188,46 @@ final class MysqlDriver implements Driver{
             $flags = 0;
             $ssl = $this->config->ssl;
             if($ssl !== null){
+                if($ssl->ca !== "" && !is_file($ssl->ca)){
+                    throw new SqlException("mysql.ssl.ca is not a readable file: " . $ssl->ca);
+                }
+                [$caFile, $caDir] = $ssl->trustAnchors();
                 $mysqli->ssl_set(
                     $ssl->key === "" ? null : $ssl->key,
                     $ssl->cert === "" ? null : $ssl->cert,
-                    $ssl->ca === "" ? null : $ssl->ca,
-                    null,
+                    $caFile,
+                    $caDir,
                     null
                 );
+                //verification is asked for in both ways: the option, and the flag of the connection
+                $mysqli->options(MYSQLI_OPT_SSL_VERIFY_SERVER_CERT, $ssl->verify ? 1 : 0);
                 $flags = MYSQLI_CLIENT_SSL | ($ssl->verify
                     ? MYSQLI_CLIENT_SSL_VERIFY_SERVER_CERT
                     : MYSQLI_CLIENT_SSL_DONT_VERIFY_SERVER_CERT);
             }
             $socket = $this->config->socket;
-            $mysqli->real_connect(
-                $socket === "" ? $this->config->host : "localhost",
-                $this->config->username,
-                $this->config->password,
-                $this->config->schema,
-                $this->config->port,
-                $socket === "" ? null : $socket,
-                $flags
-            );
+            //a failed TLS handshake is only reported as a warning with the reason ("certificate verify failed"), next
+            //to a generic exception: keep the reason for the message, and keep the warning out of the server log
+            $warning = null;
+            set_error_handler(static function(int $severity, string $message) use (&$warning) : bool{
+                $warning ??= $message;
+                return true;
+            });
+            try{
+                $mysqli->real_connect(
+                    $socket === "" ? $this->config->host : "localhost",
+                    $this->config->username,
+                    $this->config->password,
+                    $this->config->schema,
+                    $this->config->port,
+                    $socket === "" ? null : $socket,
+                    $flags
+                );
+            }catch(mysqli_sql_exception $e){
+                throw $warning === null ? $e : new mysqli_sql_exception($e->getMessage() . " (" . $warning . ")", $e->getCode());
+            }finally{
+                restore_error_handler();
+            }
             $mysqli->set_charset("utf8mb4");
             foreach($this->config->initCommands as $command){
                 $mysqli->query($command);

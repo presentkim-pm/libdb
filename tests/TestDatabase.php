@@ -34,7 +34,7 @@ use PHPUnit\Framework\SkippedWithMessageException;
 /**
  * Opens the database that the tests run on. It is an in-memory SQLite database unless the environment says
  * `LIBDB_TEST_DIALECT=mysql`, in which case it is the MySQL server described by the `LIBDB_MYSQL_*` variables
- * (host, user, password, schema). A MySQL schema is emptied before every test.
+ * (host, user, password, schema, port). A MySQL schema is emptied before every test.
  */
 final class TestDatabase{
     private function __construct(){}
@@ -83,7 +83,8 @@ final class TestDatabase{
             host: self::env("LIBDB_MYSQL_HOST", "127.0.0.1"),
             username: self::env("LIBDB_MYSQL_USER", "root"),
             password: self::env("LIBDB_MYSQL_PASSWORD", ""),
-            schema: self::env("LIBDB_MYSQL_SCHEMA", "libdb_test")
+            schema: self::env("LIBDB_MYSQL_SCHEMA", "libdb_test"),
+            port: (int) self::env("LIBDB_MYSQL_PORT", "3306")
         );
     }
 
