@@ -50,8 +50,8 @@ use Throwable;
 final class EntityContext{
     /** Ticks until the first retry of a failed flush. */
     private const int RETRY_TICKS = 20;
-    /** The longest wait between two retries: 20 seconds. */
-    private const int RETRY_MAX_TICKS = 400;
+    /** The longest wait between two retries: 5 seconds. New changes are sent sooner, see {@link FlushScheduler}. */
+    private const int RETRY_MAX_TICKS = 100;
 
     /** @var array<class-string<Entity>, EntityStore> */
     private array $stores = [];
@@ -63,6 +63,8 @@ final class EntityContext{
     private readonly bool $groupUpdates;
     /** @var array<int, TransactionRecord> the entities a transaction touched, by spl_object_id */
     private array $records = [];
+    /** @var list<Closure(mixed) : void> */
+    private array $endWaiters = [];
 
     /**
      * @param (Closure() : void)|null          $onDirty         called whenever there is something to flush, to schedule it
@@ -79,6 +81,12 @@ final class EntityContext{
      * @param bool|null                        $groupUpdates    whether updates of several entities that changed the same
      *                                                          columns share one statement. Null: on MySQL only
      * @param string                           $endedMessage    what to say when the context is used after it ended
+     * @param (Closure() : void)|null          $lockGuard       called before the context waits for its lock: throws a
+     *                                                          LogicException when waiting could never end, because
+     *                                                          the caller is the body of a transaction that holds the
+     *                                                          only connection
+     * @param (Closure() : void)|null          $waitGuard       called before the context waits for a transaction to end:
+     *                                                          throws when the caller is the body of a transaction
      */
     public function __construct(
         private readonly QueryRunner $runner,
@@ -88,7 +96,9 @@ final class EntityContext{
         private readonly ?Closure $onRetry = null,
         private readonly ?Closure $onError = null,
         ?bool $groupUpdates = null,
-        private readonly string $endedMessage = "The database is closed"
+        private readonly string $endedMessage = "The database is closed",
+        private readonly ?Closure $lockGuard = null,
+        private readonly ?Closure $waitGuard = null
     ){
         $this->groupUpdates = $groupUpdates ?? $runner->getDialect()->getType() === DialectType::MYSQL;
     }
@@ -104,6 +114,40 @@ final class EntityContext{
 
     public function isGroupingUpdates() : bool{
         return $this->groupUpdates;
+    }
+
+    /** Whether the last flush failed for a temporary reason and the next one has not succeeded yet. */
+    public function isBackingOff() : bool{
+        return $this->retryTicks > 0;
+    }
+
+    /** Whether the context has ended: a closed database, or a transaction that finished. */
+    public function hasEnded() : bool{
+        return $this->closed;
+    }
+
+    /**
+     * Waits until the context has ended.
+     *
+     * @return Generator<mixed, mixed, mixed, void>
+     */
+    public function awaitEnd() : Generator{
+        if($this->closed){
+            return;
+        }
+        yield from Await::promise(function(Closure $resolve) : void{
+            $this->endWaiters[] = $resolve;
+        });
+    }
+
+    /**
+     * @throws LogicException if the caller is the body of a transaction: waiting for another transaction from there
+     *                        could wait for the caller itself
+     */
+    public function assertMayWaitForTransaction() : void{
+        if($this->waitGuard !== null){
+            ($this->waitGuard)();
+        }
     }
 
     /**
@@ -187,7 +231,7 @@ final class EntityContext{
      * @throws Throwable the first failure, naming the entities that were not written
      */
     public function flush(bool $explicit = true) : Generator{
-        yield from $this->run(fn(FlushReport $report) : array => $this->collectAll($report, $explicit), true);
+        yield from $this->run(fn(FlushReport $report) : array => $this->collectAll($report, $explicit));
     }
 
     /**
@@ -205,7 +249,7 @@ final class EntityContext{
         $report = new FlushReport();
         yield from $this->acquire();
         try{
-            yield from $this->sendWrites($this->collectAll($report, false), $report, true);
+            yield from $this->sendWrites($this->collectAll($report, false), $report);
         }finally{
             $this->release();
         }
@@ -236,17 +280,15 @@ final class EntityContext{
      * inside the lock means that inserts of a flush in flight are finished first.
      *
      * @param Closure(FlushReport) : list<PendingWrite> $collect
-     * @param bool                                      $requeue whether temporary failures put the new entities back
-     *                                                           into the queue
      *
      * @return Generator<mixed, mixed, mixed, void>
      * @throws Throwable
      */
-    public function run(Closure $collect, bool $requeue) : Generator{
+    public function run(Closure $collect) : Generator{
         $report = new FlushReport();
         yield from $this->acquire();
         try{
-            yield from $this->sendWrites($collect($report), $report, $requeue);
+            yield from $this->sendWrites($collect($report), $report);
         }finally{
             $this->release();
         }
@@ -302,11 +344,10 @@ final class EntityContext{
      * Must be called with the lock.
      *
      * @param list<PendingWrite> $writes
-     * @param bool               $requeue see {@link run()}
      *
      * @return Generator<mixed, mixed, mixed, void>
      */
-    public function sendWrites(array $writes, FlushReport $report, bool $requeue) : Generator{
+    public function sendWrites(array $writes, FlushReport $report) : Generator{
         if($writes === []){
             return;
         }
@@ -316,7 +357,7 @@ final class EntityContext{
                 $writes
             ));
         }catch(Throwable $e){
-            yield from $this->failed($writes, $e, $report, $requeue);
+            yield from $this->failed($writes, $e, $report);
             $this->afterFailure($report);
             return;
         }
@@ -335,8 +376,8 @@ final class EntityContext{
      *
      * @return Generator<mixed, mixed, mixed, void>
      */
-    private function failed(array $writes, Throwable $e, FlushReport $report, bool $requeue) : Generator{
-        $kind = self::classify($e, $this->isolateFailures && $requeue);
+    private function failed(array $writes, Throwable $e, FlushReport $report) : Generator{
+        $kind = self::classify($e, $this->isolateFailures);
         if($kind !== WriteFailure::PERMANENT || !$this->isolateFailures || !$e instanceof SqlException){
             // a temporary failure is not split: every statement would wait for the same lock again
             foreach($writes as $write){
@@ -377,7 +418,9 @@ final class EntityContext{
 
     private static function classify(Throwable $e, bool $retryable) : WriteFailure{
         if(!$e instanceof SqlException){
-            return WriteFailure::PERMANENT;
+            // an error of the library or of its use (a misused API, a malformed answer) says nothing about the
+            // entities: they are kept and sent again, never dropped or left stuck because of it
+            return $retryable ? WriteFailure::TRANSIENT : WriteFailure::PERMANENT;
         }
         if($e->isOutcomeUnknown()){
             return WriteFailure::UNKNOWN;
@@ -400,6 +443,9 @@ final class EntityContext{
      * @return Generator<mixed, mixed, mixed, void>
      */
     public function acquire() : Generator{
+        if($this->lockGuard !== null){
+            ($this->lockGuard)();
+        }
         if($this->locked){
             yield from Await::promise(function(Closure $resolve) : void{
                 $this->waiters[] = $resolve;
@@ -470,5 +516,10 @@ final class EntityContext{
         }
         $this->records = [];
         $this->close();
+        $waiters = $this->endWaiters;
+        $this->endWaiters = [];
+        foreach($waiters as $resume){
+            $resume(null);
+        }
     }
 }

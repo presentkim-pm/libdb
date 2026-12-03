@@ -168,7 +168,8 @@ final class EntityRepository{
      *
      * @return Generator<mixed, mixed, mixed, void>
      * @throws EntityFlushException if the INSERT fails, for example on a unique violation, naming the entity. The
-     *                              entity stays a plain object and is not retried
+     *                              entity stays a plain object and is not retried; after a temporary error (a lock
+     *                              timeout, a lost connection) it stays queued and is retried, and the message says so
      * @throws LogicException see {@link persist()}
      */
     public function add(Entity $entity) : Generator{
@@ -196,8 +197,10 @@ final class EntityRepository{
      * @param E $entity
      *
      * @return Generator<mixed, mixed, mixed, void>
-     * @throws EntityFlushException the entity stays changed, so a later flush tries again
-     * @throws LogicException if the entity is not stored by this repository
+     * @throws EntityFlushException the entity stays changed (or queued, after a temporary error that is retried by
+     *                              itself), so a later flush tries again
+     * @throws LogicException if the entity is not stored by this repository, or an entity of a running transaction is
+     *                        saved from the body of a transaction (outside of one, save() waits for the transaction)
      */
     public function save(Entity $entity) : Generator{
         yield from $this->store->save($entity);

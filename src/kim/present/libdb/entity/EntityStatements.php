@@ -33,6 +33,7 @@ use kim\present\libdb\QueryRunner;
 use kim\present\libdb\query\InsertQuery;
 use kim\present\libdb\query\SelectQuery;
 use kim\present\libdb\query\UpdateQuery;
+use kim\present\libdb\schema\type\ColumnType;
 
 /**
  * The SQL of the statements that an entity class needs over and over, built once per shape: the UPDATE of a set of
@@ -51,6 +52,10 @@ final class EntityStatements{
     private const int MAX_SHAPES = 512;
 
     private readonly Dialect $dialect;
+    /** @var array<string, ColumnType<mixed>> property name => column type, to avoid walking to it for every value */
+    private readonly array $types;
+    /** @var ColumnType<mixed> */
+    private readonly ColumnType $idType;
     private ?string $selectSql = null;
     /** @var array<string, string> changed property names => SQL */
     private array $updates = [];
@@ -62,6 +67,12 @@ final class EntityStatements{
         private readonly QueryRunner $runner
     ){
         $this->dialect = $runner->getDialect();
+        $types = [];
+        foreach($meta->properties as $name => $property){
+            $types[$name] = $property->column->getType();
+        }
+        $this->types = $types;
+        $this->idType = $meta->id->column->getType();
     }
 
     /** The SELECT of the row with the id. */
@@ -88,22 +99,23 @@ final class EntityStatements{
      * @return array<string, mixed>
      */
     public function sortChanges(array $changes) : array{
-        if(count($changes) > 1){
-            $order = $this->meta->order;
-            uksort($changes, static fn(string $a, string $b) : int => $order[$a] <=> $order[$b]);
+        if(count($changes) < 2){
+            return $changes;
         }
-        return $changes;
+        // the keys of the order map come in declaration order, and array_replace keeps the order of its first array
+        return array_replace(array_intersect_key($this->meta->order, $changes), $changes);
     }
 
     /**
      * The UPDATE of the changed properties of one row.
      *
      * @param array<string, mixed> $changes property name => value, sorted by {@link sortChanges()}
+     * @param string|null          $key     the names of the changes joined by a comma, if the caller has it already
      */
-    public function update(array $changes, int|string $id) : CompiledQuery{
-        $key = implode(",", array_keys($changes));
+    public function update(array $changes, int|string $id, ?string $key = null) : CompiledQuery{
+        $key ??= implode(",", array_keys($changes));
         $params = $this->params($changes);
-        $params[] = $this->meta->id->column->getType()->toDatabase($id);
+        $params[] = $this->idType->toDatabase($id);
         $sql = $this->updates[$key] ?? null;
         if($sql === null){
             $query = new UpdateQuery($this->runner, $this->meta->table);
@@ -247,7 +259,7 @@ final class EntityStatements{
     private function params(array $values) : array{
         $params = [];
         foreach($values as $name => $value){
-            $params[] = $this->meta->properties[$name]->column->getType()->toDatabase($value);
+            $params[] = $this->types[$name]->toDatabase($value);
         }
         return $params;
     }

@@ -47,6 +47,10 @@ final class EntityState{
     /** Whether an array was handed out by reference since the last flush, so it may have been changed in place. */
     private bool $exposed = false;
     private ?string $detachedBecause = null;
+    /** How many times {@link takeChanges()} handed out changes: the write number of the last one. */
+    private int $takes = 0;
+    /** @var array<string, int> property name => number of the last take that handed the property out */
+    private array $takenAt = [];
 
     /** @param array<string, mixed> $values */
     public function __construct(
@@ -133,6 +137,10 @@ final class EntityState{
                     : $entity::class . " is detached (" . $this->detachedBecause . ") and cannot be changed"
             );
         }
+        if($property->isJson() && $this->values[$name] === $value){
+            // the same array again: it was checked when it came in, so skip the JSON check
+            return;
+        }
         $value = $property->coerce($value, $entity::class);
         if($this->values[$name] === $value){
             return;
@@ -211,11 +219,43 @@ final class EntityState{
         }
         $this->dirty = [];
         $this->exposed = false;
+        ++$this->takes;
         $values = [];
         foreach($changed as $name => $_){
             $values[$name] = $this->values[$name] ?? null;
+            $this->takenAt[$name] = $this->takes;
         }
         return $values;
+    }
+
+    /** The write number of the last {@link takeChanges()}: ask for it right after taking, to tag that write. */
+    public function lastTake() : int{
+        return $this->takes;
+    }
+
+    /**
+     * Marks the properties as changed again that a write which was built at `$take` may have overwritten with an
+     * older value. That is the case when a later write took the same property before the first one finished, for
+     * example a transaction that committed the entity while a flush of the database was still on its way: the
+     * database now holds the older value of the earlier write. Writing the current value once more is harmless when
+     * the later write won after all.
+     *
+     * @param list<string> $names the properties the finished write contained
+     *
+     * @return bool whether something was marked, so the entity needs another flush
+     */
+    public function remarkOverwritten(array $names, int $take) : bool{
+        if($this->detachedBecause !== null){
+            return false;
+        }
+        $marked = false;
+        foreach($names as $name){
+            if(($this->takenAt[$name] ?? 0) > $take){
+                $this->dirty[$name] = true;
+                $marked = true;
+            }
+        }
+        return $marked;
     }
 
     /**

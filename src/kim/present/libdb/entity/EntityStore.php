@@ -203,12 +203,7 @@ final class EntityStore{
                     "A list cannot be the value of " . $name . " of a new " . $this->meta->entityClass
                 );
             }
-            $property = $this->meta->properties[$name];
-            if($property->readonly){
-                $property->initialize($entity, $value);
-            }else{
-                $entity->$name = $value;
-            }
+            $this->meta->properties[$name]->initialize($entity, $value);
         }
         return $entity;
     }
@@ -352,28 +347,55 @@ final class EntityStore{
             fn(FlushReport $report) : array => [
                 ...$this->collectInserts($report, null),
                 ...$this->collectUpdates($report, null, true)
-            ],
-            true
+            ]
         );
     }
 
     /**
      * Sends the changes of one entity, or inserts it if it is queued, and waits for the result. An entity whose INSERT
-     * is on its way is saved after the INSERT finished.
+     * is on its way is saved after the INSERT finished, and one that a running transaction uses after that
+     * transaction ended. If the failure is temporary, the entity stays queued (or unsaved) and is retried later: the
+     * thrown error says so.
      *
      * @return Generator<mixed, mixed, mixed, void>
      * @throws Throwable
-     * @throws LogicException if the entity does not belong to this store
+     * @throws LogicException if the entity does not belong to this store, or this is called from the body of a
+     *                        transaction for an entity that another transaction uses
      */
     public function save(Entity $entity) : Generator{
+        yield from $this->awaitTransactionOf($entity);
         $this->known($entity);
         yield from $this->context->run(
             fn(FlushReport $report) : array => [
                 ...$this->collectInserts($report, $entity),
                 ...$this->collectUpdates($report, $entity, true)
-            ],
-            false
+            ]
         );
+    }
+
+    /**
+     * Waits until the transaction that uses the entity has ended, if there is one: from then on the database owns it
+     * again. A transaction store enlists the entity instead of waiting.
+     *
+     * @return Generator<mixed, mixed, mixed, void>
+     * @throws LogicException if called from the body of a transaction, which would wait for itself
+     */
+    private function awaitTransactionOf(Entity $entity) : Generator{
+        if($this->base !== null){
+            return;
+        }
+        while(true){
+            $state = EntityLink::state($entity);
+            if($state === null || $state->isDetached()){
+                return;
+            }
+            $current = $state->getStore();
+            if($current === $this || $current->ownerStore() !== $this->ownerStore() || $current->getContext()->hasEnded()){
+                return;
+            }
+            $this->context->assertMayWaitForTransaction();
+            yield from $current->getContext()->awaitEnd();
+        }
     }
 
     /**
@@ -385,6 +407,7 @@ final class EntityStore{
      * @throws LogicException if the entity does not belong to this store
      */
     public function remove(Entity $entity) : Generator{
+        yield from $this->awaitTransactionOf($entity);
         $this->known($entity);
         $key = spl_object_id($entity);
         if(isset($this->pending[$key])){
@@ -416,6 +439,7 @@ final class EntityStore{
      * @throws LogicException if the entity is not stored in this store
      */
     public function refresh(Entity $entity) : Generator{
+        yield from $this->awaitTransactionOf($entity);
         $this->known($entity);
         if(isset($this->inserting[spl_object_id($entity)])){
             yield from $this->context->awaitIdle();
@@ -468,7 +492,7 @@ final class EntityStore{
         $query = (new DeleteQuery($this->context->getRunner(), $this->meta->table))->where($where);
         $affected = yield from $this->context->locked(function(FlushReport $report) use ($query) : Generator{
             // what waits for its INSERT or UPDATE is written first, so that the DELETE sees it
-            yield from $this->context->sendWrites($this->context->collectAll($report, false), $report, true);
+            yield from $this->context->sendWrites($this->context->collectAll($report, false), $report);
             return yield from $query->execute();
         });
         $owner = $this->ownerStore();
@@ -528,7 +552,6 @@ final class EntityStore{
 
         $statements = $this->statements();
         $multiRowGenerated = $this->getRunner()->getDialect()->getType() === DialectType::SQLITE;
-        $requeue = $only === null;
         $writes = [];
         foreach($groups as $group){
             $names = $group["names"];
@@ -542,8 +565,7 @@ final class EntityStore{
                         [$entity],
                         [$group["values"][$index]],
                         $generated,
-                        null,
-                        $requeue
+                        null
                     );
                 }
                 continue;
@@ -562,13 +584,12 @@ final class EntityStore{
                             [$entity],
                             [$chunkValues[$index]],
                             $generated,
-                            null,
-                            true
+                            null
                         );
                     }
                     return $parts;
                 };
-                $writes[] = $this->insertWrite($query, $chunkEntities, $chunkValues, $generated, $split, $requeue);
+                $writes[] = $this->insertWrite($query, $chunkEntities, $chunkValues, $generated, $split);
             }
         }
         return $writes;
@@ -611,23 +632,23 @@ final class EntityStore{
                 throw new LogicException($this->meta->entityClass . " has no usable id");
             }
             $changes = $statements->sortChanges($changes);
-            $groups[implode(",", array_keys($changes))][] = [$entity, $state, $changes, $id];
+            $groups[implode(",", array_keys($changes))][] = [$entity, $state, $changes, $id, $state->lastTake()];
         }
 
         $writes = [];
-        foreach($groups as $items){
+        foreach($groups as $key => $items){
             $chunks = $this->context->isGroupingUpdates() && $statements->canGroup(array_keys($items[0][2]))
                 ? array_chunk($items, EntityStatements::UPDATE_GROUP)
                 : [];
             if($chunks === []){
                 foreach($items as $item){
-                    $writes[] = $this->updateWrite([$item], $statements->update($item[2], $item[3]));
+                    $writes[] = $this->updateWrite([$item], $statements->update($item[2], $item[3], $key));
                 }
                 continue;
             }
             foreach($chunks as $chunk){
                 if(count($chunk) === 1){
-                    $writes[] = $this->updateWrite($chunk, $statements->update($chunk[0][2], $chunk[0][3]));
+                    $writes[] = $this->updateWrite($chunk, $statements->update($chunk[0][2], $chunk[0][3], $key));
                     continue;
                 }
                 $rows = [];
@@ -641,12 +662,20 @@ final class EntityStore{
     }
 
     /**
-     * @param list<array{Entity, EntityState, array<string, mixed>, int|string}> $items
+     * @param list<array{Entity, EntityState, array<string, mixed>, int|string, int}> $items entity, state, changes, id and
+     *                                                                                       the write number of the take
      */
     private function updateWrite(array $items, CompiledQuery $query) : PendingWrite{
         return new PendingWrite(
             $query,
-            static function(QueryResult $result) : void{
+            function(QueryResult $result) use ($items) : void{
+                // a transaction may have taken the entity and written a newer value while this statement was waiting
+                // for its turn: if it ran later, it put the older value back, so the current one is sent again
+                foreach($items as [$entity, $state, $changes, , $take]){
+                    if($state->remarkOverwritten(array_keys($changes), $take)){
+                        $state->getStore()->markDirty($entity);
+                    }
+                }
             },
             function(WriteFailure $kind, Throwable $error, FlushReport $report) use ($items) : void{
                 foreach($items as [$entity, $state, $changes]){
@@ -713,27 +742,24 @@ final class EntityStore{
      * @param list<Entity>                         $entities the entities of the statement, in row order
      * @param list<array<string, mixed>>           $sent     the values of each entity that the statement inserts
      * @param (Closure() : list<PendingWrite>)|null $split   statements that insert the entities one by one
-     * @param bool                                 $requeue  whether the entities go back into the queue when the
-     *                                                       failure is temporary
      */
     private function insertWrite(
         CompiledQuery $query,
         array $entities,
         array $sent,
         bool $generated,
-        ?Closure $split,
-        bool $requeue
+        ?Closure $split
     ) : PendingWrite{
         return new PendingWrite(
             $query,
             function(QueryResult $result) use ($entities, $sent, $generated) : void{
                 $this->finishInsert($entities, $sent, $generated, $result);
             },
-            function(WriteFailure $kind, Throwable $error, FlushReport $report) use ($entities, $requeue) : void{
+            function(WriteFailure $kind, Throwable $error, FlushReport $report) use ($entities) : void{
                 foreach($entities as $entity){
                     $key = spl_object_id($entity);
                     unset($this->inserting[$key]);
-                    if($kind === WriteFailure::TRANSIENT && $requeue && !$this->closed){
+                    if($kind === WriteFailure::TRANSIENT && !$this->closed){
                         $this->pending[$key] = $entity;
                         $report->queued($this->describe($entity), $error);
                         continue;

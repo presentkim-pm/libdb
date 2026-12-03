@@ -61,7 +61,7 @@ final readonly class EntityProperty{
         return $this->reflection->isInitialized($entity);
     }
 
-    /** Initializes the readonly property of an entity that was created without its constructor. */
+    /** Sets the property of a plain entity, such as a readonly one of an entity that was created without its constructor. */
     public function initialize(Entity $entity, mixed $value) : void{
         $this->reflection->setValue($entity, $value);
     }

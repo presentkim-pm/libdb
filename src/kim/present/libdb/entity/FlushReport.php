@@ -90,7 +90,7 @@ final class FlushReport{
         foreach([
             "dropped" => $this->dropped,
             "kept unsaved, saved again by the next flush() or save()" => $this->retained,
-            "queued again, retried later" => $this->queued
+            "queued again, it will be retried by a later flush" => $this->queued
         ] as $label => $list){
             if($list !== []){
                 $shown = array_slice($list, 0, self::LISTED);

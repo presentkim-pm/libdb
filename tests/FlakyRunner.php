@@ -31,7 +31,6 @@ use kim\present\libdb\CompiledQuery;
 use kim\present\libdb\Database;
 use kim\present\libdb\dialect\Dialect;
 use kim\present\libdb\QueryRunner;
-use kim\present\libdb\SqlException;
 
 /** Forwards to a database, but lets chosen batches fail first, to test how the entity layer treats failures. */
 final class FlakyRunner implements QueryRunner{
@@ -39,13 +38,13 @@ final class FlakyRunner implements QueryRunner{
     public array $batches = [];
     /** How many single statements were sent: a failed batch must not be split when its error is temporary. */
     public int $singles = 0;
-    /** @var list<SqlException> the failures of the next batches, in order */
+    /** @var list<\Throwable> the failures of the next batches, in order */
     private array $failures = [];
 
     public function __construct(private readonly Database $database){}
 
-    /** Makes the next batch fail with the exception. */
-    public function failNext(SqlException $e) : void{
+    /** Makes the next batch fail with the error. */
+    public function failNext(\Throwable $e) : void{
         $this->failures[] = $e;
     }
 

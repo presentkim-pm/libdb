@@ -27,16 +27,13 @@ declare(strict_types=1);
 namespace kim\present\libdb;
 
 use Generator;
+use InvalidArgumentException;
 use kim\present\libdb\dialect\Dialect;
 use kim\present\libdb\entity\Entity;
-use kim\present\libdb\entity\EntityContext;
 use kim\present\libdb\entity\EntityRepository;
 use kim\present\libdb\query\QueryBuilderTrait;
 use kim\present\libdb\query\RawQuery;
-use kim\present\libdb\thread\Executor;
-use InvalidArgumentException;
 use LogicException;
-use SOFe\AwaitGenerator\Await;
 
 /**
  * The queries of one database transaction, all running on the same connection.
@@ -46,30 +43,13 @@ use SOFe\AwaitGenerator\Await;
 final class Transaction implements QueryRunner{
     use QueryBuilderTrait;
 
-    private bool $finished = false;
-    private bool $committed = false;
-    private readonly EntityContext $entityContext;
-
     /**
      * @internal created by {@link Database::transaction()}
      */
-    public function __construct(
-        private readonly Executor $executor,
-        private readonly Dialect $dialect,
-        private readonly int $slot,
-        EntityContext $databaseContext
-    ){
-        $this->entityContext = new EntityContext(
-            $this,
-            null,
-            false,
-            $databaseContext,
-            endedMessage: "The transaction has already finished"
-        );
-    }
+    public function __construct(private readonly TransactionSession $session){}
 
     public function getDialect() : Dialect{
-        return $this->dialect;
+        return $this->session->getDialect();
     }
 
     /**
@@ -80,15 +60,7 @@ final class Transaction implements QueryRunner{
      * @throws LogicException if the transaction has already finished
      */
     public function run(CompiledQuery $query) : Generator{
-        if($this->finished){
-            throw new LogicException("The transaction has already finished");
-        }
-        $result = yield from Await::promise(
-            function(\Closure $resolve, \Closure $reject) use ($query) : void{
-                $this->executor->submit($query, $this->slot, $resolve, $reject);
-            }
-        );
-        return $result instanceof QueryResult ? $result : throw new LogicException("The executor returned no result");
+        return yield from $this->session->run($query);
     }
 
     /**
@@ -103,27 +75,7 @@ final class Transaction implements QueryRunner{
      * @throws LogicException if the transaction has already finished
      */
     public function runBatch(array $queries) : Generator{
-        if($this->finished){
-            throw new LogicException("The transaction has already finished");
-        }
-        if(count($queries) === 0){
-            return [];
-        }
-        $results = yield from Await::promise(
-            function(\Closure $resolve, \Closure $reject) use ($queries) : void{
-                $this->executor->submitBatch($queries, false, $this->slot, $resolve, $reject);
-            }
-        );
-        $list = [];
-        if(is_array($results)){
-            foreach($results as $result){
-                if(!$result instanceof QueryResult){
-                    throw new LogicException("The executor returned a malformed batch result");
-                }
-                $list[] = $result;
-            }
-        }
-        return count($list) === count($queries) ? $list : throw new LogicException("The executor returned a malformed batch result");
+        return yield from $this->session->runBatch($queries);
     }
 
     /**
@@ -155,27 +107,6 @@ final class Transaction implements QueryRunner{
      * @throws LogicException if the entity or its table cannot be used, or the transaction has finished
      */
     public function entities(string $entityClass) : EntityRepository{
-        return $this->entityContext->repository($entityClass);
-    }
-
-    /**
-     * @internal called by {@link Database::transaction()} before COMMIT
-     *
-     * @return Generator<mixed, mixed, mixed, void>
-     * @throws SqlException
-     */
-    public function flushEntities() : Generator{
-        yield from $this->entityContext->flush();
-    }
-
-    /** @internal called by {@link Database::transaction()} after COMMIT succeeded */
-    public function markCommitted() : void{
-        $this->committed = true;
-    }
-
-    /** @internal called by {@link Database::transaction()} when the transaction ends */
-    public function finish() : void{
-        $this->finished = true;
-        $this->entityContext->end($this->committed);
+        return $this->session->getEntityContext()->repository($entityClass);
     }
 }

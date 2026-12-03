@@ -7,7 +7,12 @@ parameters:
 	level: 9
 	checkMissingCallableSignature: true
 	treatPhpDocTypesAsCertain: false
-	# Entity routes the access to its persisted properties through __get and __set, and libdb unsets them by name
+	# Needed for one line: EntityStore::manage() does `unset($entity->$name)` for every persisted property, which is
+	# what makes PHP route later reads and writes of it through Entity::__get() and __set(). PHP offers no other way to
+	# do this: ReflectionProperty cannot unset a property (nor can a Closure::bind, which stays a variable property
+	# access), and a typed property that was never unset does not reach __get(). The only other dynamic access that
+	# existed (assigning a criterion in EntityStore::newEntity()) goes through ReflectionProperty now. Entity keeps
+	# no other variable property access, so this list is exactly this class.
 	universalObjectCratesClasses:
 		- kim\present\libdb\entity\Entity
 	scanFiles:

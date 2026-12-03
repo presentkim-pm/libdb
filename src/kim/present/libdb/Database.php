@@ -37,6 +37,7 @@ use kim\present\libdb\entity\Entity;
 use kim\present\libdb\entity\EntityContext;
 use kim\present\libdb\entity\EntityFlushException;
 use kim\present\libdb\entity\EntityRepository;
+use kim\present\libdb\entity\FlushScheduler;
 use kim\present\libdb\migration\Migrator;
 use kim\present\libdb\query\QueryBuilderTrait;
 use kim\present\libdb\query\RawQuery;
@@ -66,7 +67,8 @@ final class Database implements QueryRunner{
     /** @var TaskHandler<ClosureTask>|null checks the workers regularly, only on a threaded database */
     private ?TaskHandler $watchdog = null;
     private readonly EntityContext $entityContext;
-    private bool $flushScheduled = false;
+    /** Decides when the entities are flushed, null without a plugin. */
+    private readonly ?FlushScheduler $scheduler;
 
     private function __construct(
         private readonly Executor $executor,
@@ -77,14 +79,22 @@ final class Database implements QueryRunner{
             DialectType::SQLITE => new SqliteDialect(),
             DialectType::MYSQL => new MysqlDialect()
         };
+        $this->scheduler = $plugin === null ? null : new FlushScheduler(
+            static fn(int $ticks, Closure $run) : Closure => self::scheduleTask($plugin, $ticks, $run),
+            fn() => $this->flushOfTheTick($plugin),
+            static fn() : float => hrtime(true) / 1e9,
+            fn() : bool => $this->isBackingOff()
+        );
         $this->entityContext = new EntityContext(
             $this,
-            $this->scheduleFlush(...),
+            fn() => $this->scheduler?->requestSoon(),
             true,
-            onRetry: $this->scheduleFlush(...),
+            onRetry: fn(int $ticks) => $this->scheduler?->retryAfter($ticks),
             onError: $plugin === null ? null : static function(Throwable $e) use ($plugin) : void{
                 $plugin->getLogger()->logException($e);
-            }
+            },
+            lockGuard: $this->assertNotInsideTransactionBody(...),
+            waitGuard: $this->assertNotInTransactionBody(...)
         );
     }
 
@@ -214,26 +224,27 @@ final class Database implements QueryRunner{
             });
             $slot = is_int($waited) ? $waited : throw new LogicException("No slot was handed over");
         }
-        $transaction = new Transaction($this->executor, $this->dialect, $slot, $this->entityContext);
+        $session = new TransactionSession($this->executor, $this->dialect, $slot, $this->entityContext);
+        $transaction = new Transaction($session);
         try{
             $begin = $this->dialect->getType() === DialectType::SQLITE ? "BEGIN IMMEDIATE" : "BEGIN";
-            yield from $transaction->run(new CompiledQuery($begin, [], QueryMode::GENERIC));
+            yield from $session->run(new CompiledQuery($begin, [], QueryMode::GENERIC));
             try{
                 $result = yield from $this->guardBody($body($transaction), $slot);
-                yield from $transaction->flushEntities();
-                yield from $transaction->run(new CompiledQuery("COMMIT", [], QueryMode::GENERIC));
-                $transaction->markCommitted();
+                yield from $session->flushEntities();
+                yield from $session->run(new CompiledQuery("COMMIT", [], QueryMode::GENERIC));
+                $session->markCommitted();
                 return $result;
             }catch(Throwable $e){
                 try{
-                    yield from $transaction->run(new CompiledQuery("ROLLBACK", [], QueryMode::GENERIC));
+                    yield from $session->run(new CompiledQuery("ROLLBACK", [], QueryMode::GENERIC));
                 }catch(SqlException){
                     //the original error is the one worth reporting
                 }
                 throw $e;
             }
         }finally{
-            $transaction->finish();
+            $session->finish();
             $this->releaseSlot($slot);
         }
     }
@@ -326,6 +337,7 @@ final class Database implements QueryRunner{
         $this->entityContext->close();
         $this->watchdog?->cancel();
         $this->watchdog = null;
+        $this->scheduler?->stop();
         //transactions that waited for a slot will never get one
         $waiters = $this->slotWaiters;
         $this->slotWaiters = [];
@@ -364,31 +376,37 @@ final class Database implements QueryRunner{
         };
     }
 
-    /**
-     * Schedules one flush for the next tick, or after a delay when the last one failed for a temporary reason, if
-     * there is a plugin and none is scheduled yet.
-     */
-    private function scheduleFlush(int $delayTicks = 0) : void{
-        if($this->plugin === null || $this->flushScheduled || $this->closed){
+    private function isBackingOff() : bool{
+        return $this->entityContext->isBackingOff();
+    }
+
+    /** The scheduled flush: entities whose last UPDATE was rejected are left alone, or every tick would fail again. */
+    private function flushOfTheTick(PluginBase $plugin) : void{
+        if($this->closed){
             return;
         }
-        $plugin = $this->plugin;
-        $this->flushScheduled = true;
-        $task = new ClosureTask(function() use ($plugin) : void{
-            $this->flushScheduled = false;
-            if($this->closed){
-                return;
-            }
-            // entities whose last UPDATE was rejected are left alone, or every tick would fail again
-            Await::g2c($this->entityContext->flush(false), null, static function(Throwable $e) use ($plugin) : void{
-                $plugin->getLogger()->logException($e);
-            });
+        Await::g2c($this->entityContext->flush(false), null, static function(Throwable $e) use ($plugin) : void{
+            $plugin->getLogger()->logException($e);
         });
-        if($delayTicks > 0){
-            $plugin->getScheduler()->scheduleDelayedTask($task, $delayTicks);
-        }else{
-            $plugin->getScheduler()->scheduleTask($task);
-        }
+    }
+
+    /**
+     * Runs the callback after the ticks on the server thread.
+     *
+     * @param Closure() : void $run
+     *
+     * @return Closure() : void cancels the task
+     */
+    private static function scheduleTask(PluginBase $plugin, int $ticks, Closure $run) : Closure{
+        $task = new ClosureTask(static function() use ($run) : void{
+            $run();
+        });
+        $handler = $ticks > 0
+            ? $plugin->getScheduler()->scheduleDelayedTask($task, $ticks)
+            : $plugin->getScheduler()->scheduleTask($task);
+        return static function() use ($handler) : void{
+            $handler->cancel();
+        };
     }
 
     /**
@@ -421,6 +439,18 @@ final class Database implements QueryRunner{
         if($this->bodySlot !== null && !$this->executor->hasFreeSlot()){
             throw new LogicException(
                 "This query would wait for the running transaction, which waits for it: "
+                . "use the Transaction that was given to transaction() inside its body"
+            );
+        }
+    }
+
+    /**
+     * Rejects waiting for a transaction while the body of one is running: the body is waiting for this very call.
+     */
+    private function assertNotInTransactionBody() : void{
+        if($this->bodySlot !== null){
+            throw new LogicException(
+                "This would wait for a transaction to end, but it is called from the body of a transaction: "
                 . "use the Transaction that was given to transaction() inside its body"
             );
         }
