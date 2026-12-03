@@ -180,9 +180,14 @@ final class EntityTest extends TestCase{
 
         GeneratorRunner::await($repo->flush());
         self::assertCount(1, $counter->roundTrips);
-        // a, b and c have the same shape and share one multi-row INSERT, d has its own id and its own statement
-        self::assertCount(2, $counter->roundTrips[0]);
-        self::assertSame(2, substr_count($counter->roundTrips[0][0], "), (")); // three rows
+        if(TestDatabase::isMysql()){
+            // MySQL does not promise consecutive ids in one multi-row INSERT, so each generated id has its own statement
+            self::assertCount(4, $counter->roundTrips[0]);
+        }else{
+            // a, b and c have the same shape and share one multi-row INSERT, d has its own id and its own statement
+            self::assertCount(2, $counter->roundTrips[0]);
+            self::assertSame(2, substr_count($counter->roundTrips[0][0], "), (")); // three rows
+        }
         self::assertSame([1, 2, 3, 10], array_map(static fn(User $user) : int => $user->id, [...$users, $other]));
         self::assertSame("c", $this->row(3, ["name"])["name"] ?? null);
         self::assertSame("d", $this->row(10, ["name"])["name"] ?? null);
@@ -458,7 +463,9 @@ final class EntityTest extends TestCase{
         }
         self::assertSame(9, $this->row(1, ["coins"])["coins"] ?? null);
         self::assertSame("Alex", $fine->name);
-        self::assertSame(2, $fine->id);
+        // MySQL spends an auto-increment value on the rejected row, SQLite does not
+        self::assertGreaterThan(1, $fine->id);
+        self::assertSame("Alex", $this->row($fine->id, ["name"])["name"] ?? null);
         // the duplicate stays a plain object and is not retried
         GeneratorRunner::await($this->db->flush());
         self::assertSame(2, GeneratorRunner::await($this->users->count()));
