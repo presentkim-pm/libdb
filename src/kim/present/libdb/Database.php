@@ -521,7 +521,7 @@ final class Database implements QueryRunner{
      *                                  $lockTimeout is negative
      * @throws DatabaseClosedException if the database is closed
      */
-    public function migrate(string $name, array $steps, ?int $lockTimeout = Migrator::DEFAULT_LOCK_TIMEOUT) : Generator{
+    public function migrate(string $name, array $steps, ?int $lockTimeout = 30) : Generator{
         return yield from Migrator::migrate($this, $name, $steps, $lockTimeout);
     }
 

@@ -286,7 +286,7 @@ Throws:
 - `LogicException`: if this is called from the body of a transaction
 - `\Throwable`: whatever the body throws, after the rollback
 
-#### `migrate(string $name, array $steps, ?int $lockTimeout = Migrator::DEFAULT_LOCK_TIMEOUT): Generator`
+#### `migrate(string $name, array $steps, ?int $lockTimeout = 30): Generator`
 
 Applies the steps that were not applied yet, each in its own transaction, in ascending version order.
 Applied versions are remembered in the `libdb_migrations` table, per name.

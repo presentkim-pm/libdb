@@ -60,8 +60,8 @@ in `run.sh`, here and in `ci.yml` together.
 
 ## The floating versions job
 
-A weekly job and a manual one (the "Latest inputs" jobs of `ci.yml`, `schedule` and `workflow_dispatch`) run the real server
-checks with the **newest** release of the server, the PHP binary (`pm5-php-8.4-latest`) and php-scoper
+A weekly job and a manual one (the "Latest inputs" jobs of `ci.yml`, `schedule` and `workflow_dispatch`) run the single-server checks of the real
+server job (the `shaded` and `quick` builds; not `docs` or `multi`) with the **newest** release of the server, the PHP binary (`pm5-php-8.4-latest`) and php-scoper
 (`LIBDB_INPUTS=latest tests/server/run.sh`), and the unit tests after a `composer update`. They have
 `continue-on-error`: a red run never blocks a push or a release, it tells the maintainer that something changed upstream and
 that the pins (and this page) need a look. A release should not be tagged while that job is red without a reason in the Changelog.
