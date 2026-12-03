@@ -191,7 +191,12 @@ final class EntityMetadata{
             if($property->getAttributes(Unique::class) !== []){
                 $column->unique();
             }
-            if($property->hasDefaultValue()){
+            //TEXT and BLOB columns get no SQL default (MySQL rejects one): inserts always send the PHP default
+            if(
+                $property->hasDefaultValue()
+                && $property->getAttributes(Text::class) === []
+                && $property->getAttributes(Blob::class) === []
+            ){
                 $default = $property->getDefaultValue();
                 if(
                     is_int($default) || is_float($default) || is_string($default) || is_bool($default)
