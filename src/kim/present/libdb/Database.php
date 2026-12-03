@@ -388,6 +388,23 @@ final class Database implements QueryRunner{
             // more was queued while the transaction waited for its connection: that has to go first
             $this->releaseSlot($slot);
         }
+        return yield from $this->transactionOnSlot($slot, $body, fn() => $this->releaseSlot($slot));
+    }
+
+    /**
+     * Runs the body in a transaction on a connection that is reserved already: BEGIN, the body, the entity flush and
+     * COMMIT, or ROLLBACK when something throws.
+     *
+     * @template T
+     *
+     * @param Closure(Transaction) : Generator<mixed, mixed, mixed, T> $body
+     * @param (Closure() : void)|null                                  $release gives the connection back, after the
+     *                                                                 transaction ended and before the coroutines that
+     *                                                                 wait for it go on; null when the caller keeps it
+     *
+     * @return Generator<mixed, mixed, mixed, T>
+     */
+    private function transactionOnSlot(int $slot, Closure $body, ?Closure $release = null) : Generator{
         $session = new TransactionSession($this->executor, $this->dialect, $slot, $this->entityContext);
         $transaction = new Transaction($session);
         try{
@@ -411,27 +428,101 @@ final class Database implements QueryRunner{
             try{
                 $session->finish();
             }finally{
-                $this->releaseSlot($slot);
+                if($release !== null){
+                    $release();
+                }
                 $session->resumeWaiters();
             }
         }
     }
 
     /**
+     * Runs the body with one connection of its own, which stays reserved until the body ends. The body gets a
+     * {@link PinnedConnection}: it runs plain statements on that connection (for a session lock such as `GET_LOCK`) and
+     * transactions on it, one after the other. Used by {@link migrate()}; a transaction started with
+     * {@link transaction()} from the body would wait for a second connection, which a pool of one never has.
+     *
+     * @internal
+     *
+     * @template T
+     *
+     * @param Closure(PinnedConnection) : Generator<mixed, mixed, mixed, T> $body
+     *
+     * @return Generator<mixed, mixed, mixed, T>
+     * @throws DatabaseClosedException if the database is closed
+     * @throws LogicException if this is called from the body of a transaction
+     */
+    public function pinned(Closure $body) : Generator{
+        $this->assertOpen();
+        if($this->bodySlot !== null){
+            throw new LogicException("A pinned connection cannot be requested from the body of a transaction");
+        }
+        while(true){
+            yield from $this->entityContext->syncForRead();
+            $this->assertOpen();
+            $slot = $this->executor->reserve();
+            if($slot === null){
+                $this->assertNotInsideTransactionBody();
+                $waited = yield from Await::promise(function(Closure $resolve, Closure $reject) : void{
+                    $this->slotWaiters[] = [$resolve, $reject];
+                });
+                $slot = is_int($waited) ? $waited : throw new LogicException("No slot was handed over");
+            }
+            if(!$this->entityContext->hasQueuedWork()){
+                break;
+            }
+            $this->releaseSlot($slot);
+        }
+        try{
+            $connection = new PinnedConnection(
+                function(CompiledQuery $query) use ($slot) : Generator{
+                    $result = yield from Await::promise(
+                        function(Closure $resolve, Closure $reject) use ($query, $slot) : void{
+                            $this->executor->submit($query, $slot, $resolve, $reject);
+                        }
+                    );
+                    return $result instanceof QueryResult ? $result : throw new LogicException("The executor returned no result");
+                },
+                fn(Closure $transactionBody) : Generator => $this->transactionOnSlot($slot, $transactionBody)
+            );
+            return yield from $this->guardBody($body($connection), $slot);
+        }finally{
+            $this->releaseSlot($slot);
+        }
+    }
+
+    /**
      * Applies the steps that were not applied yet, each in its own transaction, in ascending version order.
      * Applied versions are remembered in the `libdb_migrations` table, per name.
-     * Note that MySQL commits implicitly after DDL statements, so a failing step may leave its DDL applied.
+     *
+     * **Two servers at once.** On MySQL the whole run happens under a named lock (`GET_LOCK('libdb_migrate_<schema>_<name>')`,
+     * released with `RELEASE_LOCK`) on one connection. A second server that calls `migrate()` with the same name waits
+     * for the first, then finds every step applied and does nothing. If the lock is not free within `$lockTimeout`
+     * seconds it throws {@link MigrationLockException}. The waiting connection counts as one of the `worker-limit`
+     * connections for that time. Keep `$lockTimeout` below the `read-timeout` of the MySQL config (60 s by default), or
+     * the client gives up first. Pass null to run without the lock. On SQLite there is no lock option: a step starts
+     * with `BEGIN IMMEDIATE`, which takes the write lock of the file and waits for it up to the busy timeout (5 s), and
+     * the step is skipped when the other process applied it meanwhile.
+     *
+     * Note that MySQL commits implicitly after DDL statements, so a failing step may leave its DDL applied and a rerun
+     * starts that step again: write steps so that running them twice does no harm (`IF NOT EXISTS`,
+     * `addMissingColumns()`, an `INSERT IGNORE`). See docs/schema.md.
      *
      * @param string                              $name  identifies the owner of the steps, e.g. the plugin name
      * @param array<int, Closure(Transaction) : Generator<mixed, mixed, mixed, mixed>> $steps version (1 or more) => step
+     * @param int|null                            $lockTimeout MySQL only: seconds to wait for the lock (0 does not wait),
+     *                                                         null for no lock
      *
      * @return Generator<mixed, mixed, mixed, int> the highest applied version
      * @throws SqlException when a step or the bookkeeping fails
-     * @throws InvalidArgumentException if the name is empty or longer than 64 characters, or a version is lower than 1
+     * @throws MigrationLockException on MySQL, when the lock is held by another server for longer than $lockTimeout, or
+     *                                is lost while the steps run (the connection dropped)
+     * @throws InvalidArgumentException if the name is empty or longer than 64 characters, a version is lower than 1, or
+     *                                  $lockTimeout is negative
      * @throws DatabaseClosedException if the database is closed
      */
-    public function migrate(string $name, array $steps) : Generator{
-        return yield from Migrator::migrate($this, $name, $steps);
+    public function migrate(string $name, array $steps, ?int $lockTimeout = Migrator::DEFAULT_LOCK_TIMEOUT) : Generator{
+        return yield from Migrator::migrate($this, $name, $steps, $lockTimeout);
     }
 
     /**
