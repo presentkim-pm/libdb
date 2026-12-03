@@ -79,6 +79,12 @@ This also installs [`sof3/await-generator`](https://packagist.org/packages/sof3/
 
 > Using it in a plugin: plugins built from [presentkim-pm/plugin-template][plugin-template-url] bundle Composer
 > libraries into the phar with shaded namespaces at release, so `composer require` is all a plugin needs.
+>
+> Without that template, bundle libdb yourself: install it with Composer, pack `vendor/` into your phar, and shade
+> `kim\present\libdb` and `SOFe\AwaitGenerator` into a namespace of your own (for example with
+> [humbug/php-scoper](https://github.com/humbug/php-scoper)), so that two plugins that bundle different versions do
+> not clash. Do not shade `pocketmine\*`, `pmmp\thread\*` or the PHP extensions: libdb uses them from the server.
+> Entities are plain classes of your plugin, so they are shaded with it.
 
 -----
 
@@ -278,13 +284,24 @@ How a class is read:
     `UPDATE` keeps its change and is sent again by the next explicit `flush()` or `save()` (the flush of the tick
     leaves it alone, or every tick would fail again)
   - the failure was **temporary** (`SqlException::isTransient()`: lock timeout, deadlock, a lost connection): the batch
-    is not split. New entities are queued again and changed ones stay unsaved, and libdb flushes again after 20 ticks,
-    then 40, 80 and so on up to 400 ticks
+    is not split, also for `save()` and `add()`. New entities stay queued and changed ones stay unsaved (the exception
+    you get says they will be retried), and libdb flushes again after 20 ticks, then 40 and 80, never waiting more
+    than 100 ticks (5 seconds). A change made in the meantime does not wait that long: the next flush is at most one
+    second after the failure, however much changes, so a database that is down is tried about once a second
+  - an **internal error** (a `LogicException` of libdb or of the way it was used) is never treated as a rejected
+    write: the entities are kept and sent again like after a temporary failure
   - the outcome is **unknown** (`isOutcomeUnknown()`: the connection broke while the server worked): an `INSERT` that
     may have gone through is dropped and named, never repeated; an `UPDATE` is idempotent and is retried
 
   Inside a transaction the batch is rolled back to where it started and the error is thrown to your body, which decides
   what happens to the transaction
+- An entity that a running transaction has loaded or enlisted belongs to that transaction until it ends: everything that
+  changes it meanwhile, including code outside the transaction, is written by the transaction and undone by its
+  rollback (the values go back to what they were before the transaction). Keep other code away from such entities.
+  `save()`, `remove()` and `refresh()` on the database repository wait for the transaction to end instead of failing
+  (from inside a transaction body they throw, because the body would wait for itself). If a flush of the database is on
+  its way for an entity that a transaction then commits, libdb notices and sends the committed value again, so a
+  transaction is never overwritten by an older flush
 - After `$db->close()` the loaded entities can be read, but changing, persisting or saving one throws a
   `LogicException` ("The database is closed")
 
@@ -564,8 +581,11 @@ The transaction commits when the body returns and rolls back when it throws, and
 
 > [!WARNING]
 > Inside the body, run every query on `$tx`, never on `$db`. A transaction holds one connection until it ends, and a
-> query sent to `$db` waits for a free one. With SQLite there is only one worker, so the body would wait for itself and
-> deadlock forever.
+> query sent to `$db` waits for a free one. With SQLite there is only one worker, so the body would wait for itself.
+> libdb refuses it with a `LogicException` before it waits: any query, `$db->flush()`, finder or other repository call
+> on the database that would have to wait for the transaction (or for a flush that is queued behind it) throws, and
+> the entities that were queued are not lost. With several MySQL workers, a call that finds a free connection is not
+> an error, but still not what you want: it is not part of the transaction.
 
 `$tx` offers the same builders as `$db`: `select`, `insert`, `update`, `delete`, `upsert`, `batchInsert` and `raw`, and
 `$tx->entities()` for entities (see the quick start).
@@ -578,9 +598,13 @@ Do not keep `$tx` after the body ends, it throws a `LogicException`.
   `isOutcomeUnknown()` (the connection broke while the server was working, so the statement may have been applied; a lost
   `COMMIT` is the typical case). Never re-run an outcome-unknown statement blindly.
 - MySQL reconnects once when the connection was already gone before a statement was sent (error 2006) and the connection
-  was not inside a transaction. A connection lost during a statement (2013) is never retried.
+  was not inside a transaction. A connection lost during a statement (2013) is never retried. A connection lost inside
+  a transaction aborts it: every later statement of that transaction fails, `COMMIT` fails, and the rollback that ends
+  it does nothing (the server rolled it back already). Nothing runs on the new connection as if it were still in the
+  transaction.
 - A worker thread that crashes is noticed within half a second: its running queries fail with `isOutcomeUnknown()`, and the
-  worker is replaced (at most 3 times per connection). A transaction that was running on it is aborted.
+  worker is replaced (at most 3 times in a row per connection; a replacement that runs for ten minutes gives the
+  connection its restarts back). A transaction that was running on it is aborted.
 - Using `$db` instead of the given `Transaction` inside a `transaction()` body throws a `LogicException` rather than
   waiting forever for the transaction that waits for it.
 - Only queries you await in sequence are ordered. With several MySQL workers, two queries you start without awaiting the

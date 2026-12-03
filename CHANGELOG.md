@@ -15,6 +15,17 @@
 - Entities: `Entity::onLoad()` hook after a row is loaded or refreshed; `EntityRepository::isStored()`, `findOrNew()`, `deleteBy()` and `evict()`; `EntityFlushException`
 
 ### 🐛 Fixes
+- Using `$db` (a repository, finder, `flush()` or `save()`) from the body of a transaction when it would wait for that transaction now throws a `LogicException` before it waits for the entity lock, instead of deadlocking on SQLite; the queued entities are kept
+- An internal error (such as that `LogicException`) is no longer treated as a rejected write: queued INSERTs are no longer dropped and UPDATEs no longer stick; they are sent again
+- A transaction that commits an entity while an older flush of the database is in flight or queued is no longer overwritten by it: the committed value is sent again after that flush
+- `save()`, `remove()` and `refresh()` of an entity that a running transaction uses wait for the transaction (and throw from a transaction body); changes by other code to such an entity belong to the transaction and are documented as such
+- After a temporary failure, new changes no longer wait the whole backoff (at most one second after the failure); the backoff is capped at 5 seconds
+- `save()` / `add()` keep the entity queued on a temporary error and say it will be retried; the batch is not split
+- A restarted worker gets its restarts back after running for ten minutes
+- MySQL: a connection lost inside a transaction poisons it; later statements and `COMMIT` fail instead of running outside the transaction
+- `raw()` says which style it expected when the parameters are a map for `?` or a list for `:name`
+- `Transaction` no longer has public internal methods; they moved to the internal `TransactionSession`
+- Faster `collectUpdates` (cached column types, no sort callback, one key per shape) and no JSON check when the same array is assigned again
 - `SqlException` now carries `getErrorCode()`, `isTransient()` and `isOutcomeUnknown()`; the drivers classify SQLite BUSY/LOCKED and MySQL 1205, 1213, 2006, 2013 and 2002
 - MySQL reconnects and retries only on error 2006 outside a transaction; a connection lost mid-statement (2013, a lost COMMIT) reports "outcome unknown" instead of risking a double apply
 - A crashed worker thread fails its running queries at once, is replaced (bounded), and no longer leaves transactions, `waitAll()` or the flush stuck; a throwing callback no longer stops the delivery of the other results; a malformed job no longer kills the worker
