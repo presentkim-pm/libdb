@@ -89,10 +89,10 @@ final class ThreadedExecutor implements Executor{
         private readonly DatabaseConfig $config,
         private readonly ?Closure $logger = null
     ){
+        $this->serializedConfig = $config->toSerialized();
         $this->restarts = new RestartBudget(self::MAX_RESTARTS, self::HEALTHY_SECONDS);
         $this->output = new ThreadSafeArray();
         $this->sleeperEntry = Server::getInstance()->getTickSleeper()->addNotifier(fn() => $this->collect());
-        $this->serializedConfig = $config->toSerialized();
         for($slot = 0; $slot < $config->workers; ++$slot){
             try{
                 $this->workers[] = $this->startWorker();

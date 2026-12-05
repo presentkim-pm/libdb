@@ -78,8 +78,8 @@ final class Database implements QueryRunner{
     /** @var TaskHandler<ClosureTask>|null checks the workers regularly, only on a threaded database */
     private ?TaskHandler $watchdog = null;
     private readonly EntityContext $entityContext;
-    /** Decides when the entities are flushed, null without a plugin. */
-    private readonly ?FlushScheduler $scheduler;
+    /** Decides when the entities are flushed, null without a plugin. Set in the constructor after the entity context, which its callbacks read. */
+    private ?FlushScheduler $scheduler = null;
 
     private readonly Executor $executor;
     private readonly Telemetry $telemetry;
@@ -101,12 +101,6 @@ final class Database implements QueryRunner{
             DialectType::SQLITE => new SqliteDialect(),
             DialectType::MYSQL => new MysqlDialect()
         };
-        $this->scheduler = $plugin === null ? null : new FlushScheduler(
-            static fn(int $ticks, Closure $run) : Closure => self::scheduleTask($plugin, $ticks, $run),
-            fn() => $this->flushOfTheTick(),
-            static fn() : float => hrtime(true) / 1e9,
-            fn() : bool => $this->isBackingOff()
-        );
         $this->entityContext = new EntityContext(
             $this,
             fn() => $this->scheduler?->requestSoon(),
@@ -115,6 +109,12 @@ final class Database implements QueryRunner{
             onError: $plugin === null ? null : fn(Throwable $e) => $this->telemetry->reportError($e),
             lockGuard: $this->assertNotInsideTransactionBody(...),
             waitGuard: $this->assertNotInTransactionBody(...)
+        );
+        $this->scheduler = $plugin === null ? null : new FlushScheduler(
+            static fn(int $ticks, Closure $run) : Closure => self::scheduleTask($plugin, $ticks, $run),
+            fn() => $this->flushOfTheTick(),
+            static fn() : float => hrtime(true) / 1e9,
+            fn() : bool => $this->isBackingOff()
         );
     }
 
