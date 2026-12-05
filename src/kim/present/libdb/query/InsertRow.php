@@ -44,9 +44,8 @@ final class InsertRow{
      * with the row's item still at hand. Setting a column again replaces its value.
      *
      * @template T
-     * @template V of T
      * @param Column<T> $column
-     * @param V         $value
+     * @param T         $value
      * @return $this
      * @throws \InvalidArgumentException if the value does not have the PHP type of the column
      */

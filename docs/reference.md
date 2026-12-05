@@ -2170,7 +2170,7 @@ Sets the value of a column. Setting a column again replaces its value.
 Parameters:
 
 - `Column<T> $column`
-- `V|Expression<V> $value`
+- `T|Expression<T> $value`
 
 Returns `$this`
 
@@ -2228,7 +2228,7 @@ with the row's item still at hand. Setting a column again replaces its value.
 Parameters:
 
 - `Column<T> $column`
-- `V $value`
+- `T $value`
 
 Returns `$this`
 
@@ -2568,7 +2568,7 @@ Sets a column to a value or to an expression of the row's columns, such as `$coi
 Parameters:
 
 - `Column<T> $column`
-- `V|Expression<V> $value`
+- `T|Expression<T> $value`
 
 Returns `$this`
 
@@ -2627,7 +2627,7 @@ unless `update()` gives it another expression.
 Parameters:
 
 - `Column<T> $column`
-- `V|Expression<V> $value`
+- `T|Expression<T> $value`
 
 Returns `$this`
 
@@ -2643,7 +2643,7 @@ Overrides what a column is updated to when the key already exists, for example `
 Parameters:
 
 - `Column<T> $column`
-- `V|Expression<V> $value`
+- `T|Expression<T> $value`
 
 Returns `$this`
 

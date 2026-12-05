@@ -52,9 +52,8 @@ final class InsertQuery{
      * Sets the value of a column. Setting a column again replaces its value.
      *
      * @template T
-     * @template V of T
      * @param Column<T>       $column
-     * @param V|Expression<V> $value
+     * @param T|Expression<T> $value
      * @return $this
      * @throws \InvalidArgumentException if the value does not have the PHP type of the column
      */
