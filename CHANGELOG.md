@@ -6,10 +6,12 @@ All notable changes to libdb are listed here. The format follows [Keep a Changel
 
 What is public API, which data formats libdb writes, and how deprecations work are described in
 [docs/stability.md](docs/stability.md). In short: until 1.0 a minor version (0.x to 0.y) may contain breaking changes
-and a patch version only fixes bugs. From the first tag on, every breaking change is listed under "Changed" with a "Breaking:" prefix, and every
+and a patch version only fixes bugs. Every breaking change is listed under "Changed" with a "Breaking:" prefix, and every
 deprecation under "Deprecated".
 
-## 0.1.0 (unreleased)
+## Unreleased
+
+## 0.1.0 (2026-12-05)
 
 The first release. Everything below is new; the "Changed", "Deprecated" and "Fixed" sections start with the next
 release.

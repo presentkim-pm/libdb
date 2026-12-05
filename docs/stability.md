@@ -11,10 +11,8 @@ libdb follows [semantic versioning](https://semver.org/) with one change for as 
 use a tilde constraint (`~0.1.0`) to receive patches only. From 1.0 on, breaking changes happen in major versions only.
 
 The [Changelog](../CHANGELOG.md) lists every breaking change under "Changed" with a `Breaking:` prefix, and every
-deprecation under "Deprecated". Nothing is released that is not in it. The first release has not been tagged yet: until it
-is, everything is listed under "0.1.0 (unreleased)", and a `~0.1.0` constraint finds nothing. Until `0.1.0` exists, require
-`dev-main` (see [Getting started](getting-started.md#step-0-require-libdb-before-and-after-the-first-release)) and switch
-to `~0.1.0` once it is tagged.
+deprecation under "Deprecated". Nothing is released that is not in it. Require `~0.1.0` (see
+[Getting started](getting-started.md#step-0-require-libdb)).
 
 ## The public API
 
@@ -207,7 +205,7 @@ Whoever tags goes through this list, in order. Nothing is skipped because "it is
    pass.
 4. **The pages that name a version are right.** [Compatibility](compatibility.md) (its table is checked against `ci.yml`
    and `run.sh` by a test), the install lines of the README and of
-   [Getting started](getting-started.md#step-0-require-libdb-before-and-after-the-first-release), and, for the **first**
+   [Getting started](getting-started.md#step-0-require-libdb), and, for the **first**
    release, the sentences on this page and in the Changelog that say it is not tagged yet.
 5. **Tag** the commit with the bare version, no `v` (`0.1.0`), as an annotated tag, and push it. The version is in the tag
    and the Changelog only: `composer.json` carries no `version` key.

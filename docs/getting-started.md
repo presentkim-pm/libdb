@@ -35,7 +35,7 @@ If you only want to see CoinsHomes run, do these eight steps. Each step says whe
    too, but its PHP version does not matter much (see step 3).
 2. **Create the plugin folder `CoinsHomes/`** and put in it the files of [section 1](#1-the-files),
    [section 2](#2-the-entities) and [section 3](#3-mainphp-the-whole-file) (`plugin.yml`, `resources/config.yml` and the
-   three PHP files in `src/coinshomes/`), and the `composer.json` of [Step 0](#step-0-require-libdb-before-and-after-the-first-release).
+   three PHP files in `src/coinshomes/`), and the `composer.json` of [Step 0](#step-0-require-libdb).
 3. **Install the libraries:** in the folder `CoinsHomes/` run
    `composer install --no-dev --ignore-platform-req=php --ignore-platform-req='ext-*'`. The two flags tell Composer not to
    check the PHP of *your computer* (its version, and extensions such as `pmmpthread` or `bcmath` that only the server's
@@ -56,7 +56,7 @@ The plugin that you build is the one to keep: its code has no demo parts to remo
 
 - **PHP 8.4** for the server: libdb needs it, so the PHP that **starts your server** must be 8.4 or newer.
   [Getting PHP 8.4](#getting-php-84) shows how to check and get it.
-- **Composer** on your development computer, to download libdb into the plugin ([Step 0](#step-0-require-libdb-before-and-after-the-first-release)).
+- **Composer** on your development computer, to download libdb into the plugin ([Step 0](#step-0-require-libdb)).
 - libdb is a [*virion*](glossary.md#virion): a library that is packed inside your plugin's `.phar` file (the single-file
   form of a PocketMine plugin). A plain folder of `.php` files does not contain libdb and cannot load it, so
   [section 5](#5-build-it-and-run-it) packs the folder with a short script.
@@ -661,17 +661,15 @@ PocketMine only knows the classes of the plugin itself. Without them the server 
 with `Class "kim\present\libdb\Database" not found`. This section downloads them (Step 0), packs everything into one
 `.phar` file (Step 1) and starts it (Step 2).
 
-### Step 0: require libdb (before and after the first release)
+### Step 0: require libdb
 
-Create `composer.json` in the plugin folder. **There is no tagged libdb release yet** (see
-[Stability](stability.md#versions)), so `"~0.1.0"` finds nothing until `0.1.0` is tagged: Composer answers
-`Could not find a matching version of package presentkim/libdb`. Until then require the development branch:
+Create `composer.json` in the plugin folder:
 
 ```json
 {
   "name": "yourname/coinshomes",
   "require": {
-    "presentkim/libdb": "dev-main"
+    "presentkim/libdb": "~0.1.0"
   },
   "replace": {
     "pocketmine/pocketmine-mp": "*"
@@ -679,11 +677,10 @@ Create `composer.json` in the plugin folder. **There is no tagged libdb release 
 }
 ```
 
-- `dev-main` is the `main` branch of the repository. If your Composer version still complains about stability, add
-  `"minimum-stability": "dev"` and `"prefer-stable": true` to the same file.
-- **When `0.1.0` is tagged,** change `"dev-main"` to `"~0.1.0"` (patch releases only, see
-  [Stability](stability.md#versions)), delete `minimum-stability` if you added it, and run
-  `composer update presentkim/libdb`. A plugin that you publish should depend on a tag, not on `dev-main`.
+- `~0.1.0` takes patch releases (`0.1.x`) only, see [Stability](stability.md#versions). A minor release (`0.2.0`) may
+  contain breaking changes: read the Changelog before you raise the constraint.
+- If you followed this guide before `0.1.0` was tagged and have `"dev-main"`, change it to `"~0.1.0"`, delete
+  `minimum-stability` if you added it, and run `composer update presentkim/libdb`.
 - `replace` tells Composer that the server provides PocketMine-MP (libdb lists it as a requirement), so Composer does not
   download PocketMine into your plugin. A side effect: your editor will not know the PocketMine classes. For
   autocomplete, add `pocketmine/pocketmine-mp` (or `axolotl-pm/pocketmine-mp`) under `require-dev` in a separate copy of
@@ -697,7 +694,7 @@ and went on. It is only a problem if the command ends with an error and no `vend
 
 **If your development computer has PHP below 8.4.** Composer checks the PHP of the machine where you run it, not the PHP
 of your server. A typical beginner has PHP 8.3 on the laptop and 8.4 binaries on the server, and then Composer stops with
-`presentkim/libdb dev-main requires php ^8.4`. Tell Composer to skip that one check, and the check for extensions that
+`presentkim/libdb 0.1.0 requires php ^8.4`. Tell Composer to skip that one check, and the check for extensions that
 your laptop may lack (`ext-sqlite3`, `ext-mysqli`, `ext-pmmpthread`: the server has them):
 
 ```sh

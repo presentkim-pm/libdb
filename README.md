@@ -82,23 +82,13 @@ back as [await-generator][await-generator-url] generators, so the server thread 
 
 ## Install
 
-**libdb has no tagged release yet**, so the usual `composer require presentkim/libdb:~0.1.0` finds no version
-until `0.1.0` is tagged. Until then:
-
-```sh
-composer require presentkim/libdb:dev-main
-```
-
-The package is on [Packagist][packagist-url] (listed as `dev-main`, no version is tagged yet), and Composer accepts an explicit `dev-main` for a direct requirement. If
-it still complains about stability, add `"minimum-stability": "dev"` and `"prefer-stable": true` to your `composer.json`.
-
-**After `0.1.0` is tagged**, depend on the tag, not on the branch: replace `dev-main` with `~0.1.0` (patch releases only,
-see [Stability](docs/stability.md#versions)), remove `minimum-stability` again if you added it, and run
-`composer update presentkim/libdb`:
-
 ```sh
 composer require presentkim/libdb:~0.1.0
 ```
+
+The package is on [Packagist][packagist-url]. `~0.1.0` takes patch releases only (see
+[Stability](docs/stability.md#versions)). If you required `dev-main` before the first release, replace it with `~0.1.0`,
+remove `minimum-stability` if you added it, and run `composer update presentkim/libdb`.
 
 libdb is a [*virion*](docs/glossary.md#virion): a library that is packed into your plugin's phar. How to pack it is part of
 [Getting started](docs/getting-started.md#5-build-it-and-run-it) (a short `build.php`, no extra tools). To **publish** a
@@ -106,7 +96,7 @@ plugin, [shade](docs/glossary.md#shading) the libraries into a namespace of your
 [Publishing your plugin](docs/getting-started.md#publishing-your-plugin-optional) explains, or build it from
 [presentkim-pm/plugin-template][plugin-template-url], whose release workflow does it for you. Do not shade `pocketmine\*`,
 `pmmp\thread\*` or the PHP extensions. (If your development computer does not have the PocketMine PHP 8.4, add
-`--ignore-platform-req=php --ignore-platform-req='ext-*'` to `composer install`, see [Step 0](docs/getting-started.md#step-0-require-libdb-before-and-after-the-first-release).)
+`--ignore-platform-req=php --ignore-platform-req='ext-*'` to `composer install`, see [Step 0](docs/getting-started.md#step-0-require-libdb).)
 
 -----
 
